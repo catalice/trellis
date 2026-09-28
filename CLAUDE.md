@@ -268,6 +268,14 @@ never names that column, so a resync structurally cannot touch their words. Runs
 are a filtered view (`recent_runs`) for baseline math; reviews read every sport
 (`recent_workouts`).
 
+**The logbook is read by date, as far back as the record goes.** A workout is
+found by date ONE way (`MoveService._workout_on`: the day, plus the sport when
+the day holds several — never guessed), for reading it (`move_get run_detail`)
+and for writing on it (`move_update what='workout'`). `move_get history` reads
+any stretch of days (`workouts_between`). Days are cut on the user's clock, in
+the repository, where each row's date is read. A read of "the latest N" is for
+what is recent — never the way to reach a date.
+
 **A change to the week is their decision (migration 032).** Nothing is read
 from their words — two attempts at that were each broken in review. Every
 `move_update what=plan` is HELD as a proposal; the model has no way to store a

@@ -191,6 +191,49 @@ class TestWatchPushRecord:
         assert repo.get_watch_push(pg_user, wednesday, "Easy Run") == "w3"
 
 
+class TestWorkoutsByDay:
+    """The logbook read by date, at the storage boundary: the day is the
+    user's, so a run either side of midnight lands on the day it was run."""
+
+    def _record(self, database, user, activity_id, local: str, tz):
+        from datetime import datetime
+        epoch = int(datetime.fromisoformat(local).replace(tzinfo=tz).timestamp())
+        with database.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO garmin_activities (user_id, activity_id, name, activity_type, start_time_epoch_seconds)"
+                " VALUES (%s, %s, %s, 'running', %s)", (user, activity_id, activity_id, epoch))
+
+    def test_a_late_night_run_stays_on_its_own_day(self, pg_database, pg_user):
+        from datetime import date as _date
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_repo import PostgresMoveRepository
+        tz = ZoneInfo("Asia/Tokyo")                                  # nine hours ahead: UTC's date differs
+        repo = PostgresMoveRepository(pg_database, tz)
+        self._record(pg_database, pg_user, "late", "2026-03-10T23:30:00", tz)
+        self._record(pg_database, pg_user, "after-midnight", "2026-03-11T00:30:00", tz)
+        tenth = repo.workouts_between(pg_user, _date(2026, 3, 10), _date(2026, 3, 10), limit=10)
+        eleventh = repo.workouts_between(pg_user, _date(2026, 3, 11), _date(2026, 3, 11), limit=10)
+        assert [(w.name, w.ran_on) for w in tenth] == [("late", _date(2026, 3, 10))]
+        assert [(w.name, w.ran_on) for w in eleventh] == [("after-midnight", _date(2026, 3, 11))]
+
+    def test_a_stretch_includes_both_its_ends_newest_first_and_nobody_elses(self, pg_database, pg_user):
+        from datetime import date as _date
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_repo import PostgresMoveRepository
+        tz = ZoneInfo("UTC")
+        repo = PostgresMoveRepository(pg_database, tz)
+        other = pg_database.ensure_user(987654321, "UTC")
+        for name, local in (("before", "2026-04-30T12:00:00"), ("first", "2026-05-01T00:00:00"),
+                            ("middle", "2026-05-15T12:00:00"), ("last", "2026-05-31T23:59:59"),
+                            ("after", "2026-06-01T00:00:00")):
+            self._record(pg_database, pg_user, name, local, tz)
+        self._record(pg_database, other, "theirs", "2026-05-15T12:00:00", tz)
+        found = repo.workouts_between(pg_user, _date(2026, 5, 1), _date(2026, 5, 31), limit=10)
+        assert [w.name for w in found] == ["last", "middle", "first"]
+        assert [w.name for w in repo.workouts_between(
+            pg_user, _date(2026, 5, 1), _date(2026, 5, 31), limit=2)] == ["last", "middle"]
+
+
 class TestReminderDeliveryStates:
     def _reminder(self, database, user):
         from datetime import datetime, timedelta, timezone

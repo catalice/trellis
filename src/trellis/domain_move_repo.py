@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Protocol
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from uuid import UUID
 
 from psycopg2.extras import Json, RealDictCursor
@@ -28,6 +28,7 @@ class TrainingRepository(Protocol):
     def upsert(self, record: TrainingPlan) -> TrainingPlan: ...
     def recent_runs(self, user_id: UUID, *, limit: int) -> list[RunLog]: ...
     def recent_workouts(self, user_id: UUID, *, limit: int) -> list[RunLog]: ...
+    def workouts_between(self, user_id: UUID, first: date, last: date, *, limit: int) -> list[RunLog]: ...
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool: ...
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None: ...
     def record_watch_push(self, user_id: UUID, on_date: date, name: str, workout_id: str) -> None: ...
@@ -89,14 +90,27 @@ class PostgresMoveRepository:
         """Every sport the watch recorded — the whole-body logbook."""
         return self._recent(user_id, limit=limit, runs_only=False)
 
-    def _recent(self, user_id: UUID, *, limit: int, runs_only: bool) -> list[RunLog]:
+    def workouts_between(self, user_id: UUID, first: date, last: date, *, limit: int) -> list[RunLog]:
+        """Every sport recorded from `first` to `last`, both days included,
+        newest first. The days are the USER's — cut on the same clock that
+        dates each row, so a late-night run stays on the day it was run."""
+        return self._recent(user_id, limit=limit, runs_only=False, days=(first, last))
+
+    def _recent(
+        self, user_id: UUID, *, limit: int, runs_only: bool,
+        days: tuple[date, date] | None = None,
+    ) -> list[RunLog]:
         type_filter = " AND activity_type ILIKE '%%run%%'" if runs_only else ""
+        span, bounds = "", ()
+        if days is not None:
+            span = " AND start_time_epoch_seconds >= %s AND start_time_epoch_seconds < %s"
+            bounds = (_day_starts(days[0], self._tz), _day_starts(days[1] + timedelta(days=1), self._tz))
         with self._db.connect() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
-                    f"{_ACTIVITY_COLS} WHERE user_id = %s AND start_time_epoch_seconds IS NOT NULL{type_filter}"
+                    f"{_ACTIVITY_COLS} WHERE user_id = %s AND start_time_epoch_seconds IS NOT NULL{type_filter}{span}"
                     " ORDER BY start_time_epoch_seconds DESC NULLS LAST LIMIT %s",
-                    (user_id, limit),
+                    (user_id, *bounds, limit),
                 )
                 return [_run_row(r, self._tz) for r in cur.fetchall()]
 
@@ -213,12 +227,15 @@ def _row(row: dict) -> TrainingPlan:
     )
 
 
+def _day_starts(day: date, tz) -> int:
+    """The epoch second a calendar day begins, on the user's clock."""
+    return int(datetime.combine(day, time.min, tzinfo=tz).timestamp())
+
+
 def _run_row(row: dict, tz) -> RunLog:
     """A logbook view over an activity row: note = the Garmin name plus the
     user's words, exactly the shape every consumer has always read. Dates are
     the USER's local date — a 00:30 run belongs to that day, not UTC's."""
-    from datetime import datetime
-
     epoch = row.get("start_time_epoch_seconds")
     ran_on = datetime.fromtimestamp(epoch, tz=tz).date() if epoch else None
     note = (row.get("name") or "").strip()

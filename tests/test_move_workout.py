@@ -197,7 +197,7 @@ class TestActivityVisibility(unittest.TestCase):
             self._act("strength_training", "Strength", 1785492678, hr=116),
             self._act("running", "Morning Running", 1785446606, distance=3255.0),
         ])
-        detail = svc.review_run(uuid.uuid4(), which=0)
+        detail = svc.review_run(uuid.uuid4())
         self.assertEqual(detail["overall"]["name"], "Strength")
         self.assertIsNone(detail["overall"]["distance_km"])
         self.assertEqual(detail["overall"]["avg_hr"], 116)
@@ -286,6 +286,9 @@ class TestAnnotateWorkout(unittest.TestCase):
 
         def recent_workouts(self, user_id, *, limit):
             return list(self._w.values())
+
+        def workouts_between(self, user_id, first, last, *, limit):
+            return [w for w in self._w.values() if first <= w.ran_on <= last][:limit]
 
         def recent_runs(self, user_id, *, limit):
             return [w for w in self._w.values()
@@ -762,6 +765,8 @@ class TestMoveUpdateFold(unittest.TestCase):
                 self.plan = record
                 return record
             def recent_workouts(self, user_id, *, limit): return self.workouts
+            def workouts_between(self, user_id, first, last, *, limit):
+                return [x for x in self.workouts if first <= x.ran_on <= last][:limit]
             def recent_runs(self, user_id, *, limit): return self.workouts
             def set_user_note(self, user_id, activity_id, note):
                 import dataclasses
@@ -914,3 +919,193 @@ class TestFirstReviewOfAnActivitySaysWhatFailed:
         detail = svc.review_run(uuid.uuid4())
         assert detail["not_fetched"] == ["splits"]
         assert "Not fetched from Garmin" in _fmt_run_detail(detail)
+
+
+class TestReadingTheLogbookByDate:
+    """The logbook is read by DATE, as far back as the record goes. Reading
+    only "the latest few" hid every workout older than a fortnight from the
+    coach, though all of it was stored."""
+
+    class _Logbook:
+        def __init__(self, workouts):
+            self.workouts = sorted(workouts, key=lambda w: w.ran_on, reverse=True)
+            self.notes = {}
+
+        def recent_workouts(self, user_id, *, limit):
+            return self.workouts[:limit]
+
+        def workouts_between(self, user_id, first, last, *, limit):
+            return [w for w in self.workouts if first <= w.ran_on <= last][:limit]
+
+        def set_user_note(self, user_id, activity_id, note):
+            self.notes[activity_id] = note
+            return True
+
+        def get(self, user_id): return None
+
+    @staticmethod
+    def _workout(day, name, kind="running", aid=None, km=5.0):
+        from uuid import uuid4
+        from trellis.domain_move_models import RunLog
+        return RunLog(id=uuid4(), user_id=uuid4(), ran_on=day, note=name, name=name,
+                      distance_km=km, garmin_activity_id=aid or f"{day}-{kind}",
+                      activity_type=kind)
+
+    def _service(self, workouts):
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_service import MoveService
+
+        class _Goals:
+            def list_training_goals(self, uid): return []
+
+        self.repo = self._Logbook(workouts)
+        return MoveService(self.repo, _Goals(), ZoneInfo("UTC"))
+
+    def _get(self, svc, **asked):
+        from trellis.domain_move_tool import handle_move_get
+        return handle_move_get(uuid.uuid4(), asked, _NOON, move_service=svc)
+
+    def _months(self):
+        """A workout every third day for four months, newest 10 Mar 2026."""
+        from datetime import timedelta
+        return [self._workout(_NOON.date() - timedelta(days=3 * i), f"Run {i}") for i in range(40)]
+
+    # -- one workout ----------------------------------------------------------
+
+    def test_a_workout_months_old_is_read_by_its_date(self):
+        months = self._months()
+        old = months[-1]
+        out = self._get(self._service(months), what="run_detail", date=old.ran_on.isoformat())
+        assert out.startswith(f"{old.name} — {old.ran_on.isoformat()}")
+
+    def test_no_date_still_reads_the_most_recent(self):
+        out = self._get(self._service(self._months()), what="run_detail")
+        assert out.startswith("Run 0 — 2026-03-10")
+
+    def test_a_day_with_two_activities_is_never_guessed(self):
+        import datetime as dt
+        day = dt.date(2026, 2, 3)
+        svc = self._service([self._workout(day, "Morning Run"),
+                             self._workout(day, "Gym", kind="strength_training", km=None)])
+        out = self._get(svc, what="run_detail", date="2026-02-03")
+        assert "several activities" in out and "Morning Run" in out and "Gym" in out
+        assert "sport" in out
+        named = self._get(svc, what="run_detail", date="2026-02-03", sport="strength")
+        assert named.startswith("Gym — 2026-02-03")
+
+    def test_two_of_the_same_sport_on_a_day_says_it_cannot_tell_them_apart(self):
+        import datetime as dt
+        day = dt.date(2026, 2, 3)
+        svc = self._service([self._workout(day, "Morning Run", aid="a"),
+                             self._workout(day, "Evening Run", aid="b")])
+        out = self._get(svc, what="run_detail", date="2026-02-03", sport="run")
+        assert "can't tell them apart" in out and "none was read" in out
+
+    def test_a_sport_not_on_record_that_day_names_what_the_day_holds(self):
+        import datetime as dt
+        svc = self._service([self._workout(dt.date(2026, 2, 3), "Gym", kind="strength_training")])
+        out = self._get(svc, what="run_detail", date="2026-02-03", sport="run")
+        assert out.startswith("No run activity is recorded on 2026-02-03") and "Gym" in out
+
+    def test_an_empty_day_says_so(self):
+        out = self._get(self._service(self._months()), what="run_detail", date="2025-01-01")
+        assert out == "Nothing is recorded on 2025-01-01."
+
+    def test_a_sport_without_a_date_is_the_latest_of_that_sport(self):
+        import datetime as dt
+        svc = self._service([self._workout(dt.date(2026, 3, 9), "Gym", kind="strength_training"),
+                             self._workout(dt.date(2026, 3, 7), "Easy Run")])
+        assert self._get(svc, what="run_detail").startswith("Gym")
+        assert self._get(svc, what="run_detail", sport="run").startswith("Easy Run — 2026-03-07")
+
+    # -- a stretch of days ----------------------------------------------------
+
+    def test_history_for_a_stretch_lists_those_days_and_no_others(self):
+        out = self._get(self._service(self._months()), what="history",
+                        date="2025-12-01", until="2025-12-31")
+        listed = [line.split(":")[0].strip() for line in out.splitlines()[1:]]
+        assert out.startswith("Workouts 2025-12-01 to 2025-12-31")
+        assert listed and all("2025-12-01" <= d[:10] <= "2025-12-31" for d in listed)
+        assert listed == sorted(listed, reverse=True)
+
+    def test_history_for_one_day_needs_only_the_date(self):
+        out = self._get(self._service(self._months()), what="history", date="2026-03-10")
+        assert out.splitlines() == ["Workouts 2026-03-10, every sport (most recent first):",
+                                    "  2026-03-10 — 5.0km: Run 0"]
+
+    def test_history_without_a_date_is_the_latest_as_before(self):
+        out = self._get(self._service(self._months()), what="history")
+        assert out.startswith("Recent workouts, every sport")
+        assert len(out.splitlines()) == 1 + 12
+
+    def test_a_stretch_holding_more_than_is_listed_says_so(self):
+        import datetime as dt
+        from trellis.domain_move_tool import _HISTORY_SHOWN
+        day = dt.date(2026, 1, 1)
+        many = [self._workout(day + dt.timedelta(days=i), f"Run {i}") for i in range(_HISTORY_SHOWN + 5)]
+        out = self._get(self._service(many), what="history", date="2026-01-01", until="2026-12-31")
+        lines = out.splitlines()
+        assert len(lines) == 1 + _HISTORY_SHOWN + 1
+        oldest_listed = (day + dt.timedelta(days=5)).isoformat()
+        assert "holds more" in lines[-1] and f"until={oldest_listed}" in lines[-1]
+
+    def test_an_empty_stretch_says_so(self):
+        out = self._get(self._service(self._months()), what="history",
+                        date="2024-01-01", until="2024-01-31")
+        assert out == "Nothing is recorded for 2024-01-01 to 2024-01-31."
+
+    def test_dates_that_cannot_be_read_are_refused_by_name(self):
+        svc = self._service(self._months())
+        assert "Invalid date '3 March'" in self._get(svc, what="history", date="3 March")
+        assert "Invalid until 'soon'" in self._get(svc, what="history", date="2026-03-01", until="soon")
+        assert "is before date" in self._get(svc, what="history", date="2026-03-05", until="2026-03-01")
+        assert "until needs date" in self._get(svc, what="history", until="2026-03-01")
+
+    # -- one way of finding a workout ------------------------------------------
+
+    def test_a_note_reaches_a_workout_however_many_came_after_it(self):
+        """The note used to search the latest 200 activities for the day: past
+        that, an older workout could not be written on."""
+        import datetime as dt
+        first = dt.date(2025, 1, 1)
+        many = [self._workout(first + dt.timedelta(days=i), f"Run {i}") for i in range(260)]
+        svc = self._service(many)
+        updated = svc.annotate_workout(uuid.uuid4(), first, "the first one")
+        assert updated is not None and updated.user_note == "the first one"
+        assert self.repo.notes == {many[0].garmin_activity_id: "the first one"}
+
+    def test_reading_and_writing_choose_the_same_activity(self):
+        import datetime as dt
+        day = dt.date(2026, 2, 3)
+        svc = self._service([self._workout(day, "Morning Run", aid="run-1"),
+                             self._workout(day, "Gym", kind="strength_training", aid="gym-1")])
+        svc.annotate_workout(uuid.uuid4(), day, "heavy legs", sport="strength")
+        assert list(self.repo.notes) == ["gym-1"]
+        assert svc.review_run(uuid.uuid4(), on_date=day, sport="strength")["overall"]["name"] == "Gym"
+
+    def test_the_read_tool_names_a_workout_as_the_write_tool_does(self):
+        from trellis.domain_move_tool import MOVE_GET_TOOL, MOVE_UPDATE_TOOL
+        reads = MOVE_GET_TOOL["input_schema"]["properties"]
+        writes = MOVE_UPDATE_TOOL["input_schema"]["properties"]
+        assert {"date", "sport"} <= set(reads) and {"date", "sport"} <= set(writes)
+        assert set(reads) == {"what", "date", "until", "sport"}      # a position number is not a name
+
+
+class TestWhereADayBegins:
+    """A day is cut on the user's clock — including the two days a year that
+    are not 24 hours long."""
+
+    def test_a_day_begins_at_local_midnight(self):
+        from datetime import date
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_repo import _day_starts
+        utc = _day_starts(date(2026, 3, 11), ZoneInfo("UTC"))
+        assert _day_starts(date(2026, 3, 11), ZoneInfo("Asia/Tokyo")) == utc - 9 * 3600
+
+    def test_the_day_the_clocks_change_is_its_real_length(self):
+        from datetime import date
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_repo import _day_starts
+        tz = ZoneInfo("Europe/London")
+        assert _day_starts(date(2026, 3, 30), tz) - _day_starts(date(2026, 3, 29), tz) == 23 * 3600
+        assert _day_starts(date(2026, 10, 26), tz) - _day_starts(date(2026, 10, 25), tz) == 25 * 3600

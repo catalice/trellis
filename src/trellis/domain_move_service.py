@@ -77,6 +77,10 @@ class NoSuchWorkout(LookupError):
         self.sport, self.that_day = sport, that_day
 
 
+_MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
+_LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
+
+
 def _is_sport(workout: RunLog, sport: str) -> bool:
     """'run' fits 'running' and 'trail_running'; 'strength' fits 'strength_training'."""
     want = sport.strip().lower().replace(" ", "_")
@@ -262,6 +266,27 @@ class MoveService:
         """Every sport, not just runs — the whole-body logbook."""
         return self._repo.recent_workouts(user_id, limit=limit)
 
+    def workouts_between(self, user_id: UUID, first: date, last: date, *, limit: int) -> list[RunLog]:
+        """The logbook for a stretch of days, both included, newest first —
+        as far back as the record goes."""
+        return self._repo.workouts_between(user_id, first, last, limit=limit)
+
+    def _workout_on(self, user_id: UUID, on_date: date, sport: str | None) -> RunLog | None:
+        """The ONE activity recorded that day — the single way a workout is
+        found by date, for reading it and for writing on it. Never guessed.
+        One activity that day (of that sport, if a sport is named) is the one;
+        several raise AmbiguousWorkout; a named sport that isn't on record that
+        day raises NoSuchWorkout. None if nothing at all is recorded that day."""
+        day = self._repo.workouts_between(user_id, on_date, on_date, limit=_MOST_IN_A_DAY)
+        if not day:
+            return None
+        matches = [w for w in day if _is_sport(w, sport)] if sport else day
+        if not matches:
+            raise NoSuchWorkout(sport or "", day)
+        if len(matches) > 1:
+            raise AmbiguousWorkout(matches)
+        return matches[0]
+
     def annotate_workout(
         self, user_id: UUID, on_date: date, annotation: str,
         *, sport: str | None = None, remove: str | None = None,
@@ -271,22 +296,13 @@ class MoveService:
         words, never replaces. Returns the updated view, or None if nothing at
         all is recorded that day.
 
-        The activity is never guessed. One activity that day (of that sport, if
-        a sport is named) is the one; several raise AmbiguousWorkout; a named
-        sport that isn't on record that day raises NoSuchWorkout — typically a
-        session that hasn't synced yet, which must not land on whatever else
-        the day holds. `remove` takes a fragment of their words back off (a
-        note that was filed on the wrong activity)."""
-        day = [w for w in self._repo.recent_workouts(user_id, limit=200)
-               if w.ran_on == on_date]
-        if not day:
+        The activity is never guessed (`_workout_on`). NoSuchWorkout here is
+        typically a session that hasn't synced yet, which must not land on
+        whatever else the day holds. `remove` takes a fragment of their words
+        back off (a note that was filed on the wrong activity)."""
+        workout = self._workout_on(user_id, on_date, sport)
+        if workout is None:
             return None
-        matches = [w for w in day if _is_sport(w, sport)] if sport else day
-        if not matches:
-            raise NoSuchWorkout(sport or "", day)
-        if len(matches) > 1:
-            raise AmbiguousWorkout(matches)
-        workout = matches[0]
         if remove and remove.strip():
             kept = [part for part in (workout.user_note or "").split(" — ")
                     if part.strip().lower() != remove.strip().lower()]
@@ -374,17 +390,24 @@ class MoveService:
             "unavailable": dict(getattr(summary, "unavailable", None) or {}),
         }
 
-    def review_run(self, user_id: UUID, *, which: int = 0) -> dict | None:
-        """Full detail for one recent activity of ANY type (which=0 is the most
-        recent — runs, strength, whatever the watch recorded): the overall summary
-        + for runs a per-split breakdown (pace + HR per lap/rep). Fetch-through:
-        the list and any stored detail come from the DB; a missing detail is
-        fetched from Garmin ONCE, stored, then read — one truth path, cached
+    def review_run(
+        self, user_id: UUID, *, on_date: date | None = None, sport: str | None = None,
+    ) -> dict | None:
+        """Full detail for one activity of ANY type (runs, strength, whatever
+        the watch recorded): the overall summary + for runs a per-split
+        breakdown (pace + HR per lap/rep). With a date, the activity recorded
+        that day (`_workout_on` — never guessed, raises as it does). Without
+        one, the most recent — of that sport, if one is named. Fetch-through:
+        the activity and any stored detail come from the DB; a missing detail
+        is fetched from Garmin ONCE, stored, then read — one truth path, cached
         forever after. None if nothing is recorded."""
-        workouts = self._repo.recent_workouts(user_id, limit=max(which + 1, 1))
-        if not workouts or which >= len(workouts):
+        if on_date is not None:
+            act = self._workout_on(user_id, on_date, sport)
+        else:
+            latest = self._repo.recent_workouts(user_id, limit=_LATEST_SEARCHED if sport else 1)
+            act = next((w for w in latest if not sport or _is_sport(w, sport)), None)
+        if act is None:
             return None
-        act = workouts[which]
         overall: dict[str, Any] = {
             "name": act.name or "workout",
             "date": act.ran_on.isoformat() if act.ran_on else None,
