@@ -73,6 +73,40 @@ class TestActivitySplitsSurviveStorage:
         assert repo.get_activity_detail(pg_user, "a2")["splits"] == raw["splits"]
 
 
+class TestActivityHeartRateIsNotErased:
+    """An activity's heart rate has two writers: the activity list, and the
+    detail's summary. A sync that arrives with no heart rate is a sync that has
+    nothing to say about it — it must not blank what the other stored."""
+
+    @staticmethod
+    def _activity(user, **readings):
+        from trellis.infra_tracking import GarminActivityRecord
+        return GarminActivityRecord(user_id=user, activity_id="h1", name="Morning Run",
+                                    activity_type="running", start_time_epoch_seconds=1_770_000_000, **readings)
+
+    @staticmethod
+    def _stored(database, user):
+        with database.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT average_heart_rate, maximum_heart_rate FROM garmin_activities"
+                        " WHERE user_id = %s AND activity_id = 'h1'", (user,))
+            return cur.fetchone()
+
+    def test_a_later_sync_without_heart_rate_keeps_what_the_detail_stored(self, pg_database, pg_user):
+        repo = PostgresHealthRepository(pg_database)
+        repo.upsert_activity(self._activity(pg_user))
+        repo.upsert_activity_detail(user_id=pg_user, activity_id="h1", sync_run_id=None,
+                                    raw_data={"activity": {"summaryDTO": {"averageHR": 150, "maxHR": 171}}})
+        assert self._stored(pg_database, pg_user) == (150, 171)
+        repo.upsert_activity(self._activity(pg_user))                       # the next routine sync
+        assert self._stored(pg_database, pg_user) == (150, 171)
+
+    def test_a_real_reading_always_replaces(self, pg_database, pg_user):
+        repo = PostgresHealthRepository(pg_database)
+        repo.upsert_activity(self._activity(pg_user, average_heart_rate=150, maximum_heart_rate=171))
+        repo.upsert_activity(self._activity(pg_user, average_heart_rate=152, maximum_heart_rate=174))
+        assert self._stored(pg_database, pg_user) == (152, 174)
+
+
 class TestPartialActivityDetail:
     """The worker names a failed section as '<key>Error' and leaves the section
     out. A failed section must keep what is stored — laps AND the raw payload

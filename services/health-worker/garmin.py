@@ -273,8 +273,9 @@ def _normalize_activity(activity: dict[str, Any]) -> dict[str, Any]:
         ),
         "duration": activity.get("duration"),
         "calories": activity.get("calories"),
-        "avgHeartRate": activity.get("averageHeartRate"),
-        "maxHeartRate": activity.get("maxHeartRate"),
+        # Garmin's activity list names these averageHR / maxHR, and sends floats.
+        "avgHeartRate": _whole(activity.get("averageHR")),
+        "maxHeartRate": _whole(activity.get("maxHR")),
         "distance": activity.get("distance"),
         "elevationGain": activity.get("elevationGain"),
         "elevationLoss": activity.get("elevationLoss"),
@@ -352,6 +353,14 @@ def _cleanup_expired() -> None:
         ]
         for session_id in expired:
             del _pending[session_id]
+
+
+def _whole(value: Any) -> int | None:
+    """Beats per minute as a whole number. Trellis refuses a fraction where it
+    expects an integer, and one refused field fails the whole sync."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return round(value)
 
 
 def _seconds_to_minutes(value: Any) -> int | None:

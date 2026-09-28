@@ -83,8 +83,8 @@ class HealthWorkerContractTest(unittest.TestCase):
                 "startTimeLocal": "2026-06-07 09:15:00.0",
                 "duration": 3600,
                 "calories": 500,
-                "averageHeartRate": 151,
-                "maxHeartRate": 176,
+                "averageHR": 151.0,        # Garmin's own names for these two —
+                "maxHR": 176.0,            # checked against a live activity list
                 "distance": 10000.0,
                 "elevationGain": 20.0,
                 "elevationLoss": 15.0,
@@ -115,6 +115,17 @@ class HealthWorkerContractTest(unittest.TestCase):
         )
         self.assertEqual("running", normalized["activityType"])
         self.assertEqual(151, normalized["avgHeartRate"])
+        self.assertEqual(176, normalized["maxHeartRate"])
+
+    def test_heart_rate_reaches_trellis_as_a_whole_number(self):
+        module = _load_worker_garmin()
+        activity = {"activityId": 1, "activityType": {"typeKey": "running"},
+                    "averageHR": 159.6, "maxHR": 176.0}
+        normalized = module._normalize_activity(activity)
+        self.assertEqual((160, 176), (normalized["avgHeartRate"], normalized["maxHeartRate"]))
+        self.assertIsInstance(normalized["avgHeartRate"], int)
+        without = module._normalize_activity({"activityId": 2, "activityType": {"typeKey": "yoga"}})
+        self.assertEqual((None, None), (without["avgHeartRate"], without["maxHeartRate"]))
 
     def test_garmin_error_redaction(self):
         module = _load_worker_garmin()

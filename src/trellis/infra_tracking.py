@@ -311,6 +311,10 @@ class PostgresHealthRepository:
                 return self._daily_health(row) if row else None
 
     def upsert_activity(self, record: GarminActivityRecord) -> GarminActivityRecord:
+        """Heart rate has two writers — this, and the detail's summary
+        (upsert_activity_detail). A record that arrives without one has nothing
+        to say about it: the stored reading is kept. A real value always
+        replaces."""
         with self.database.connect() as connection:
             with connection.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute(
@@ -331,8 +335,8 @@ class PostgresHealthRepository:
                         start_time_epoch_seconds = EXCLUDED.start_time_epoch_seconds,
                         duration_milliseconds = EXCLUDED.duration_milliseconds,
                         calories = EXCLUDED.calories,
-                        average_heart_rate = EXCLUDED.average_heart_rate,
-                        maximum_heart_rate = EXCLUDED.maximum_heart_rate,
+                        average_heart_rate = COALESCE(EXCLUDED.average_heart_rate, garmin_activities.average_heart_rate),
+                        maximum_heart_rate = COALESCE(EXCLUDED.maximum_heart_rate, garmin_activities.maximum_heart_rate),
                         distance_meters = EXCLUDED.distance_meters,
                         elevation_gain_meters = EXCLUDED.elevation_gain_meters,
                         elevation_loss_meters = EXCLUDED.elevation_loss_meters,
