@@ -52,3 +52,40 @@ class RunLog:
     duration_min: float | None = None
     avg_hr: int | None = None
     max_hr: int | None = None
+    climb_m: float | None = None            # elevation gained; None when not recorded
+
+
+@dataclass(frozen=True)
+class SportTotal:
+    """One sport's sessions added up. A session with no reading is left out of
+    that figure, never counted as zero — and the heart rate says how many
+    sessions it rests on."""
+    sport: str                    # as the watch names it: running, strength_training, ...
+    sessions: int
+    minutes: float | None         # over the sessions whose duration is known
+    distance_km: float | None     # None when the sport records no distance
+    climb_m: float | None
+    pace_secs: float | None       # per km, whole-session: total time over total distance
+    avg_hr: int | None            # duration-weighted, over the sessions with a heart rate
+    hr_known: int                 # how many sessions that average rests on
+
+
+@dataclass(frozen=True)
+class WeekTotal:
+    """A Monday-anchored week, as much of it as the stretch covers."""
+    monday: date
+    first_day: date               # the days of this week inside the stretch
+    last_day: date
+    whole: bool                   # False = the stretch covers only part of this week
+    sports: tuple[SportTotal, ...]
+
+
+@dataclass(frozen=True)
+class Logbook:
+    """What was done over a stretch of days: every workout, and the sums over
+    ALL of them — a caller that lists fewer still reports the whole."""
+    first: date
+    last: date
+    workouts: tuple[RunLog, ...]  # newest first
+    totals: tuple[SportTotal, ...]
+    weeks: tuple[WeekTotal, ...]  # newest first; every week of the stretch, empty ones too

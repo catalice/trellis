@@ -43,7 +43,7 @@ class TrainingRepository(Protocol):
 _ACTIVITY_COLS = (
     "SELECT id, user_id, activity_id, name, activity_type, "
     "start_time_epoch_seconds, distance_meters, average_heart_rate, "
-    "maximum_heart_rate, "
+    "maximum_heart_rate, elevation_gain_meters, "
     "duration_milliseconds, user_note, updated_at FROM garmin_activities"
 )
 
@@ -262,4 +262,8 @@ def _run_row(row: dict, tz) -> RunLog:
         ),
         avg_hr=row.get("average_heart_rate"),
         max_hr=row.get("maximum_heart_rate"),
+        climb_m=(
+            float(row["elevation_gain_meters"])
+            if row.get("elevation_gain_meters") is not None else None
+        ),
     )

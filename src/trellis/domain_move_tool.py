@@ -21,7 +21,10 @@ from uuid import UUID
 
 from trellis.core_actions import OnlyVersion, done, failed, partial, refused, unknown
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
-from trellis.domain_move_service import AmbiguousWorkout, MalformedProposal, NoSuchProposal, NoSuchWorkout, ProposalNotOpen
+from trellis.domain_move_service import (
+    AmbiguousWorkout, MalformedProposal, NoSuchProposal, NoSuchWorkout, ProposalNotOpen,
+    whole_session_pace,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -46,15 +49,15 @@ MOVE_GET_TOOL: dict = {
                     "week: this week's real dates + what's stored on each. "
                     "today: today's stored session. "
                     "baseline: stored fitness baseline. "
-                    "history: workouts, every sport — the latest, or the days from date to until. Overall averages only — the walks are blended in. "
-                    "run_detail: one workout from Garmin, any type — the latest, or the one on date. Runs: running portion (walks excluded) + laps with pace/HR. The review read. "
+                    "history: the logbook for a stretch of days — totals per sport and per week, then each workout with time, pace, heart rate, climb and their words. Whole-session figures: every walk and pause is in them. "
+                    "run_detail: one workout, any type — the latest, or the one on date. The whole session, what the watch detected (running / walking / standing), the workout's phases, then laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
                     "(Readiness is in context every turn — not here.)"
                 ),
             },
             "date": {
                 "type": "string",
-                "description": "history: YYYY-MM-DD, first day. run_detail: YYYY-MM-DD, the workout's day. Any day on record, however old.",
+                "description": "history: YYYY-MM-DD, first day. Default: the last 28 days. run_detail: YYYY-MM-DD, the workout's day. Any day on record, however old.",
             },
             "until": {
                 "type": "string",
@@ -62,7 +65,7 @@ MOVE_GET_TOOL: dict = {
             },
             "sport": {
                 "type": "string",
-                "description": "run_detail: 'run', 'strength', … With date: needed when the day has more than one; never guessed. Without: the latest of that sport.",
+                "description": "'run', 'strength', … history: only that sport. run_detail with date: needed when the day has more than one; never guessed. Without: the latest of that sport.",
             },
         },
         "required": ["what"],
@@ -171,7 +174,7 @@ SYNC_GARMIN_TOOL: dict = {
 # Handlers
 # ---------------------------------------------------------------------------
 
-_HISTORY_SHOWN = 40      # workouts listed for a stretch of days; more is said, not hidden
+_HISTORY_SHOWN = 40      # workouts LISTED for a stretch; the totals always cover all of them
 
 
 def _read_date(input_dict: dict, field: str) -> date | None:
@@ -228,33 +231,15 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         return f"Baseline: {plan.baseline}"
 
     if what == "history":
-        more = False
-        if first is None:
-            if last is not None:
-                return "until needs date — the first day of the stretch."
-            workouts = move_service.recent_workouts(user_id)
-            if not workouts:
-                return "Nothing recorded yet — sync_garmin pulls recent activities from their watch."
-            lines = ["Recent workouts, every sport (most recent first):"]
-        else:
-            last = last or first
-            if last < first:
-                return f"until ({last.isoformat()}) is before date ({first.isoformat()})."
-            span = first.isoformat() if last == first else f"{first.isoformat()} to {last.isoformat()}"
-            found = move_service.workouts_between(user_id, first, last, limit=_HISTORY_SHOWN + 1)
-            if not found:
-                return f"Nothing is recorded for {span}."
-            workouts, more = found[:_HISTORY_SHOWN], len(found) > _HISTORY_SHOWN
-            lines = [f"Workouts {span}, every sport (most recent first):"]
-        for w in workouts:
-            kind = (w.activity_type or "").replace("_", " ")
-            kind_bit = f" [{kind}]" if kind and "run" not in kind else ""
-            dist = f" — {w.distance_km}km" if w.distance_km is not None else ""
-            lines.append(f"  {w.ran_on.isoformat()}{kind_bit}{dist}: {w.note}")
-        if more:
-            lines.append(f"Only the newest {_HISTORY_SHOWN} are listed — the stretch holds more, earlier. "
-                         f"Read again with until={workouts[-1].ran_on.isoformat()} for those.")
-        return "\n".join(lines)
+        if first is None and last is not None:
+            return "until needs date — the first day of the stretch."
+        if first is not None and last is not None and last < first:
+            return f"until ({last.isoformat()}) is before date ({first.isoformat()})."
+        sport = str(input_dict.get("sport") or "").strip() or None
+        book = move_service.logbook(user_id, now=now, first=first, last=last, sport=sport)
+        if not book.workouts:
+            return _nothing_in(book, sport, move_service.recent_workouts(user_id, limit=1))
+        return _fmt_logbook(book, sport)
 
     if what == "watch":
         try:
@@ -625,6 +610,119 @@ def handle_sync_garmin(
 
 
 
+def _clock(minutes: float) -> str:
+    """Minutes as a stopwatch reads: 31:42, 1:02:18."""
+    secs = int(round(minutes * 60))
+    h, m, sec = secs // 3600, secs % 3600 // 60, secs % 60
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def _per_km(pace_secs: float) -> str:
+    secs = int(round(pace_secs))
+    return f"{secs // 60}:{secs % 60:02d}/km"
+
+
+def _span(first: date, last: date) -> str:
+    return first.isoformat() if first == last else f"{first.isoformat()} to {last.isoformat()}"
+
+
+def _of(sport: str | None) -> str:
+    return (sport or "unknown").replace("_", " ")
+
+
+def _fmt_workout(w) -> str:
+    """One workout, one line: the day, the sport when it isn't a run, what the
+    watch measured over the whole session, then its name and their words."""
+    kind = _of(w.activity_type)
+    facts = []
+    if w.distance_km is not None:
+        facts.append(f"{w.distance_km}km")
+    if w.duration_min:
+        facts.append(_clock(w.duration_min))
+    pace = whole_session_pace(w.activity_type, w.distance_km, w.duration_min)
+    if pace:
+        facts.append(_per_km(pace))
+    if w.avg_hr:
+        facts.append(f"avg HR {w.avg_hr}")
+    if w.climb_m:
+        facts.append(f"climb {round(w.climb_m)}m")
+    line = f"  {w.ran_on.isoformat()}" + (f" [{kind}]" if "run" not in kind else "")
+    if facts:
+        line += " — " + ", ".join(facts)
+    line += f": {w.name or kind}"
+    return line + (f" — {w.user_note}" if w.user_note else "")
+
+
+def _fmt_total(t) -> str:
+    facts = []
+    if t.distance_km:
+        facts.append(f"{t.distance_km}km")
+    if t.minutes:
+        facts.append(_clock(t.minutes))
+    if t.pace_secs:
+        facts.append(_per_km(t.pace_secs))
+    if t.climb_m:
+        facts.append(f"climb {round(t.climb_m)}m")
+    if t.avg_hr:
+        rests_on = "" if t.hr_known == t.sessions else f" (known for {t.hr_known} of {t.sessions})"
+        facts.append(f"avg HR {t.avg_hr}{rests_on}")
+    else:
+        facts.append("heart rate not recorded")
+    return f"{_of(t.sport)} ×{t.sessions}: " + ", ".join(facts)
+
+
+def _fmt_week(week) -> str:
+    one_day = week.first_day == week.last_day
+    days = week.first_day.strftime('%-d %b') + ("" if one_day else f" – {week.last_day.strftime('%-d %b')}")
+    if not week.whole:
+        which = week.first_day.strftime('%a') + ("" if one_day else f"–{week.last_day.strftime('%a')}")
+        days += f" (part week: {which} only)"
+    done = " · ".join(_fmt_total(t) for t in week.sports) if week.sports else "nothing recorded"
+    return f"  {days}: {done}"
+
+
+def _fmt_logbook(book, sport: str | None) -> str:
+    only = f", {sport} only" if sport else ""
+    count = len(book.workouts)
+    lines = [f"Logbook {_span(book.first, book.last)}{only} — {count} workout{'s' if count != 1 else ''}. "
+             "Whole-session figures: every walk and pause is in them."]
+    lines.append("Totals:")
+    lines.extend("  " + _fmt_total(t) for t in book.totals)
+    if len(book.weeks) > 1:
+        lines.append("By week (Monday to Sunday, newest first):")
+        lines.extend(_fmt_week(w) for w in book.weeks)
+    shown = book.workouts[:_HISTORY_SHOWN]
+    if count > len(shown):
+        lines.append(f"Workouts — the latest {len(shown)} of {count} (the totals above cover all {count}; "
+                     f"read again with until={shown[-1].ran_on.isoformat()} for the earlier ones):")
+    else:
+        lines.append("Workouts (most recent first):")
+    lines.extend(_fmt_workout(w) for w in shown)
+    return "\n".join(lines)
+
+
+def _nothing_in(book, sport: str | None, latest: list) -> str:
+    what = f"No {sport} is" if sport else "Nothing is"
+    said = f"{what} recorded for {_span(book.first, book.last)}."
+    if latest:
+        said += f" The latest workout on record is {latest[0].ran_on.isoformat()}."
+    else:
+        said += " Nothing is recorded at all yet — sync_garmin pulls recent activities from their watch."
+    return said
+
+
+def _fmt_type_total(row: dict) -> str:
+    facts = [_clock(row["secs"] / 60)]
+    if row.get("distance_km") is not None:
+        facts.append(f"{row['distance_km']}km")
+    if row.get("pace_secs"):
+        facts.append(_per_km(row["pace_secs"]))
+    if row.get("avg_hr"):
+        facts.append(f"avg HR {row['avg_hr']}")
+    times = f" ×{row['count']}" if row.get("count", 1) > 1 else ""
+    return f"{row['label']}{times} " + ", ".join(facts)
+
+
 def _fmt_run_detail(detail: dict) -> str:
     o = detail["overall"]
     head = o.get("name") or "run"
@@ -634,20 +732,26 @@ def _fmt_run_detail(detail: dict) -> str:
     if o.get("distance_km") is not None:
         bits.append(f"{o['distance_km']}km")
     if o.get("duration_min") is not None:
-        bits.append(f"{o['duration_min']}min")
+        bits.append(_clock(o["duration_min"]))
+    if o.get("pace_secs"):
+        bits.append(_per_km(o["pace_secs"]))
     if o.get("avg_hr"):
         bits.append(f"avg HR {o['avg_hr']}")
     if o.get("max_hr"):
         bits.append(f"max HR {o['max_hr']}")
+    if o.get("climb_m"):
+        bits.append(f"climb {round(o['climb_m'])}m")
     lines = [f"{head} — " + ", ".join(bits) if bits else head]
-    running = detail.get("running")
-    if running:
-        r = [f"Running portion (warm-up/cool-down excluded): {running['time']}"]
-        if running.get("distance_km") is not None:
-            r.append(f"{running['distance_km']}km")
-        if running.get("avg_hr"):
-            r.append(f"avg HR {running['avg_hr']}")
-        lines.append(", ".join(r) + " — judge the run on this, not the overall average")
+    if o.get("pace_secs"):
+        lines[0] += " — the whole session, every walk and pause in it"
+    if o.get("their_words"):
+        lines.append(f"Their words: {o['their_words']}")
+    if detail.get("moving"):
+        lines.append("Moving — what the watch detected the body doing: "
+                     + " · ".join(_fmt_type_total(r) for r in detail["moving"]))
+    if detail.get("phases"):
+        lines.append("Phases — what the workout set; a recovery or warm-up may be run, jogged or walked: "
+                     + " · ".join(_fmt_type_total(r) for r in detail["phases"]))
     if detail.get("not_fetched"):
         lines.append("Not fetched from Garmin at the last sync (request failed): "
                      + ", ".join(detail["not_fetched"]) + " — what's below may be incomplete.")

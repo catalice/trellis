@@ -250,6 +250,22 @@ class TestWorkoutsByDay:
         assert [(w.name, w.ran_on) for w in tenth] == [("late", _date(2026, 3, 10))]
         assert [(w.name, w.ran_on) for w in eleventh] == [("after-midnight", _date(2026, 3, 11))]
 
+    def test_what_the_watch_measured_comes_back_with_the_workout(self, pg_database, pg_user):
+        from datetime import date as _date
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_repo import PostgresMoveRepository
+        tz = ZoneInfo("UTC")
+        self._record(pg_database, pg_user, "hilly", "2026-07-01T09:00:00", tz)
+        self._record(pg_database, pg_user, "flat", "2026-07-02T09:00:00", tz)
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE garmin_activities SET elevation_gain_meters = 139.4, duration_milliseconds = 3738000,"
+                        " distance_meters = 8293, average_heart_rate = 160 WHERE user_id = %s AND activity_id = 'hilly'",
+                        (pg_user,))
+        flat, hilly = PostgresMoveRepository(pg_database, tz).workouts_between(
+            pg_user, _date(2026, 7, 1), _date(2026, 7, 2), limit=10)
+        assert (hilly.climb_m, hilly.duration_min, hilly.distance_km, hilly.avg_hr) == (139.4, 62.3, 8.29, 160)
+        assert flat.climb_m is None                                  # not recorded is not zero
+
     def test_a_stretch_includes_both_its_ends_newest_first_and_nobody_elses(self, pg_database, pg_user):
         from datetime import date as _date
         from zoneinfo import ZoneInfo

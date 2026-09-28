@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from trellis.domain_move_models import PlanProposal, RunLog, TrainingPlan
+from trellis.domain_move_models import Logbook, PlanProposal, RunLog, SportTotal, TrainingPlan, WeekTotal
 from trellis.domain_move_repo import TrainingRepository
 
 _log = logging.getLogger(__name__)
@@ -79,6 +79,13 @@ class NoSuchWorkout(LookupError):
 
 _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
+_LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
+_RECENT_DAYS = 28        # the stretch read when no days are named
+_PACED = ("run", "walk", "hik")   # the sports spoken of in minutes per km
+_WORTH_NAMING_SECS = 30  # a segment type totalling less is a button press, not a part of the session
+_PACE_NEEDS_M = 200      # a pace over less ground than this is noise
+_MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
+_PHASE_ORDER = ("warmup", "work", "recovery", "rest", "cooldown")
 
 
 def _is_sport(workout: RunLog, sport: str) -> bool:
@@ -266,10 +273,24 @@ class MoveService:
         """Every sport, not just runs — the whole-body logbook."""
         return self._repo.recent_workouts(user_id, limit=limit)
 
-    def workouts_between(self, user_id: UUID, first: date, last: date, *, limit: int) -> list[RunLog]:
-        """The logbook for a stretch of days, both included, newest first —
-        as far back as the record goes."""
-        return self._repo.workouts_between(user_id, first, last, limit=limit)
+    def logbook(
+        self, user_id: UUID, *, now: datetime,
+        first: date | None = None, last: date | None = None, sport: str | None = None,
+    ) -> Logbook:
+        """What was done from `first` to `last`, both days included, as far back
+        as the record goes — every workout, and the sums over all of them. No
+        days named: the last 28 up to today. One day named: that day. A sport
+        named: only that sport."""
+        if first is None:
+            last = now.astimezone(self._tz).date()
+            first = last - timedelta(days=_RECENT_DAYS - 1)
+        elif last is None:
+            last = first
+        found = self._repo.workouts_between(user_id, first, last, limit=_LOGBOOK_CEILING)
+        if sport:
+            found = [w for w in found if _is_sport(w, sport)]
+        return Logbook(first=first, last=last, workouts=tuple(found),
+                       totals=by_sport(found), weeks=by_week(found, first, last))
 
     def _workout_on(self, user_id: UUID, on_date: date, sport: str | None) -> RunLog | None:
         """The ONE activity recorded that day — the single way a workout is
@@ -411,13 +432,18 @@ class MoveService:
         overall: dict[str, Any] = {
             "name": act.name or "workout",
             "date": act.ran_on.isoformat() if act.ran_on else None,
+            "sport": act.activity_type,
             "distance_km": act.distance_km,
             "duration_min": act.duration_min,
+            "pace_secs": whole_session_pace(act.activity_type, act.distance_km, act.duration_min),
             "avg_hr": act.avg_hr,
             "max_hr": act.max_hr,
+            "climb_m": act.climb_m,
             "their_words": act.user_note,
         }
         splits: list[dict] = []
+        moving: list[dict] = []
+        phases: list[dict] = []
         first_fetch_failed: list[str] = []
         try:
             detail = None
@@ -445,15 +471,16 @@ class MoveService:
                         _log.warning("review_run: detail store failed", exc_info=True)
             if detail is not None:
                 splits = _extract_splits(detail)
+                moving, phases = type_totals(detail)
         except Exception:
             _log.warning("review_run: detail fetch/parse failed", exc_info=True)
-        running = running_portion(splits) if splits else None
         for e in splits:
             e.pop("_secs", None)
             e.pop("_dist_m", None)
         not_fetched = first_fetch_failed or (
             list((getattr(detail, "raw", None) or {}).get("unavailable") or []) if detail else [])
-        return {"overall": overall, "splits": splits, "running": running, "not_fetched": not_fetched}
+        return {"overall": overall, "moving": moving, "phases": phases,
+                "splits": splits, "not_fetched": not_fetched}
 
     def watch_workouts(self, user_id: UUID, *, limit: int = 15) -> list[dict]:
         """What's actually in their Garmin workout library (newest first) — so
@@ -631,34 +658,122 @@ def _is_container(entry: dict, rows: list[dict]) -> bool:
     return len(inside) >= 2
 
 
-_NOT_RUNNING = {"warmup", "cooldown", "warm up", "cool down"}
+def whole_session_pace(sport: str | None, distance_km: float | None, minutes: float | None) -> float | None:
+    """Seconds per km over the WHOLE session — every walk and pause is in it.
+    Only for the sports spoken of that way."""
+    if not distance_km or not minutes or not any(p in (sport or "").lower() for p in _PACED):
+        return None
+    return minutes * 60 / distance_km
 
 
-def running_portion(splits: list[dict]) -> dict | None:
-    """The run WITHOUT its warm-up and cool-down: distance, time, and a
-    duration-weighted average HR over the running segments. A fact, so it's
-    Python's: the overall average blends the walks in, and "your HR was 152"
-    for a session that was mostly in zone 3 came from exactly that blend.
-    None if the splits carry no usable labels or HR."""
-    def _is_walk(r: dict) -> bool:
-        return (r.get("type") or "").lower() in _NOT_RUNNING
-    if not any(_is_walk(r) for r in splits):
-        # No warm-up/cool-down labelled at all — nothing to strip, no claim to make.
-        return None
-    rows = [r for r in splits if r.get("_secs") and not _is_walk(r)]
-    if not rows:
-        return None
-    secs = sum(r["_secs"] for r in rows)
-    dist = sum(r.get("_dist_m", 0) for r in rows)
-    hr_rows = [r for r in rows if r.get("avg_hr")]
-    out: dict[str, Any] = {"segments": len(rows), "time": _mmss(secs)}
-    if dist:
-        out["distance_km"] = round(dist / 1000, 2)
-    if hr_rows:
-        out["avg_hr"] = int(round(
-            sum(r["avg_hr"] * r["_secs"] for r in hr_rows) / sum(r["_secs"] for r in hr_rows)
+def type_totals(detail: Any) -> tuple[list[dict], list[dict]]:
+    """Garmin's own sums per segment type, as the two different things they
+    describe — never blended, and neither called "the run":
+
+      MOVING — what the watch detected the body doing: running, walking,
+               standing (RWD_*).
+      PHASES — what the workout set: warm-up, work, recovery, cool-down
+               (INTERVAL_*). A phase says nothing of how it was covered: a
+               recovery may be jogged, walked or stood; a warm-up may be run.
+
+    Rows: {label, secs, count?, distance_km?, pace_secs?, avg_hr?, max_hr?} —
+    numbers; how they read is the tool's. A type totalling under
+    _WORTH_NAMING_SECS is left out. `count` is kept for phases (six efforts)
+    and dropped for moving (how often the watch changed its mind is not a
+    fact about the session). PHASES is empty unless the session had at least
+    two — one phase spanning the session is the session. Either is empty when
+    the watch recorded none."""
+    sums: dict[str, dict[str, dict[str, float]]] = {"RWD_": {}, "INTERVAL_": {}}
+    for row in _as_split_list(getattr(detail, "split_summaries", None)):
+        if not isinstance(row, dict):
+            continue
+        kind = str(row.get("splitType") or row.get("type") or "").upper()
+        family = next((f for f in sums if kind.startswith(f)), None)
+        secs = _num(row, "duration", "elapsedDuration")
+        if family is None or not secs:
+            continue
+        into = sums[family].setdefault(_split_label(kind), {"secs": 0.0, "m": 0.0, "count": 0.0, "beats": 0.0, "beat_secs": 0.0, "max": 0.0})
+        into["secs"] += secs
+        into["m"] += _num(row, "distance", "totalDistance") or 0.0
+        into["count"] += _num(row, "noOfSplits") or 1
+        hr = _num(row, "averageHR", "averageHr", "avgHr")
+        if hr:
+            into["beats"] += hr * secs
+            into["beat_secs"] += secs
+        into["max"] = max(into["max"], _num(row, "maxHR", "maxHr", "maximumHr") or 0.0)
+
+    def rows(family: str, order: tuple[str, ...]) -> list[dict]:
+        def place(label: str) -> int:
+            return order.index(label) if label in order else len(order)
+        out = []
+        for label, t in sorted(sums[family].items(), key=lambda kv: (place(kv[0]), kv[0])):
+            if t["secs"] < _WORTH_NAMING_SECS:
+                continue
+            entry: dict[str, Any] = {"label": label, "secs": t["secs"]}
+            if family == "INTERVAL_":
+                entry["count"] = int(t["count"])
+            if t["m"] >= 1:
+                entry["distance_km"] = round(t["m"] / 1000, 2)
+            if t["m"] >= _PACE_NEEDS_M and label != "stand":
+                entry["pace_secs"] = t["secs"] / (t["m"] / 1000)
+            if t["beat_secs"]:
+                entry["avg_hr"] = int(round(t["beats"] / t["beat_secs"]))
+            if t["max"]:
+                entry["max_hr"] = int(t["max"])
+            out.append(entry)
+        return out
+
+    moving, phases = rows("RWD_", tuple(_MOVING)), rows("INTERVAL_", _PHASE_ORDER)
+    for row in moving:
+        row["label"] = _MOVING.get(row["label"], row["label"])
+    return moving, (phases if len(phases) >= 2 else [])
+
+
+def by_sport(workouts: list[RunLog]) -> tuple[SportTotal, ...]:
+    """Each sport's sessions added up, the most-done sport first. A session
+    without a reading is left out of that figure — never counted as zero."""
+    groups: dict[str, list[RunLog]] = {}
+    for w in workouts:
+        groups.setdefault(w.activity_type or "unknown", []).append(w)
+    out = []
+    for sport, sessions in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        timed = [w for w in sessions if w.duration_min]
+        far = [w for w in sessions if w.distance_km]
+        climbed = [w for w in sessions if w.climb_m is not None]
+        hearts = [w for w in timed if w.avg_hr]
+        both = [w for w in timed if w.distance_km]
+        out.append(SportTotal(
+            sport=sport,
+            sessions=len(sessions),
+            minutes=round(sum(w.duration_min for w in timed), 1) if timed else None,
+            distance_km=round(sum(w.distance_km for w in far), 2) if far else None,
+            climb_m=float(round(sum(w.climb_m for w in climbed))) if climbed else None,
+            pace_secs=whole_session_pace(
+                sport, sum(w.distance_km for w in both), sum(w.duration_min for w in both)) if both else None,
+            avg_hr=int(round(sum(w.avg_hr * w.duration_min for w in hearts)
+                             / sum(w.duration_min for w in hearts))) if hearts else None,
+            hr_known=len(hearts),
         ))
-    return out
+    return tuple(out)
+
+
+def by_week(workouts: list[RunLog], first: date, last: date) -> tuple[WeekTotal, ...]:
+    """The stretch week by week, Monday-anchored, newest first — EVERY week in
+    it, an empty one included: a week with nothing recorded is part of the
+    story. A week the stretch only partly covers says which days it has."""
+    held: dict[date, list[RunLog]] = {}
+    for w in workouts:
+        held.setdefault(w.ran_on - timedelta(days=w.ran_on.weekday()), []).append(w)
+    out = []
+    monday = last - timedelta(days=last.weekday())
+    while monday + timedelta(days=6) >= first:
+        sunday = monday + timedelta(days=6)
+        lo, hi = max(monday, first), min(sunday, last)
+        out.append(WeekTotal(monday=monday, first_day=lo, last_day=hi,
+                             whole=(lo == monday and hi == sunday),
+                             sports=by_sport(held.get(monday, []))))
+        monday -= timedelta(days=7)
+    return tuple(out)
 
 
 def _intensity_label(raw: Any) -> str:

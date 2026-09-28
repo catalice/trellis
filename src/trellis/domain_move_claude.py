@@ -21,5 +21,7 @@ Data
 Run log = what Garmin recorded + their words on it: how it felt, what the watch can't see.
 Plan = the path currently chosen. Not evidence.
 Readiness = what they tell you first, Garmin's numbers second — sync time can lag the watch.
-Running portion, walks excluded, comes from Python. Given, not recomputed.
+Figures come from Python, each named for what it measures. Given, not recomputed.
+Whole session = everything the watch recorded, walks and pauses in it.
+Moving = what the body did. Phases = what the workout set, however it was covered.
 """

@@ -272,9 +272,20 @@ are a filtered view (`recent_runs`) for baseline math; reviews read every sport
 found by date ONE way (`MoveService._workout_on`: the day, plus the sport when
 the day holds several — never guessed), for reading it (`move_get run_detail`)
 and for writing on it (`move_update what='workout'`). `move_get history` reads
-any stretch of days (`workouts_between`). Days are cut on the user's clock, in
-the repository, where each row's date is read. A read of "the latest N" is for
-what is recent — never the way to reach a date.
+any stretch of days (`MoveService.logbook`; no days named = the last 28). Days
+are cut on the user's clock, in the repository, where each row's date is read.
+A read of "the latest N" is for what is recent — never the way to reach a date.
+
+**What the coach is shown of a workout is arithmetic done, and named.** The
+logbook adds a stretch up per sport and per week over ALL its workouts, however
+few are listed; a session with no reading is left out of that figure, never
+counted as zero; a week the stretch only partly covers says so, and an empty
+week is named. A session has three sets of figures and they are never blended:
+the WHOLE SESSION (walks and pauses in it), MOVING (what the watch detected:
+running / walking / standing) and PHASES (what the workout set: warm-up, work,
+recovery, cool-down — a phase says nothing of how it was covered). Both come
+from Garmin's own per-type sums (`type_totals`). Nothing tells the model which
+figure to judge by: that depends on the question.
 
 **A change to the week is their decision (migration 032).** Nothing is read
 from their words — two attempts at that were each broken in review. Every

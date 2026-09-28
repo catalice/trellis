@@ -623,8 +623,9 @@ class TestSteadyRunReadsLaps(unittest.TestCase):
     plain laps carry their label in intensityType (unread: every lap reached
     the coach untyped), and a single-step workout's structured view is ONE
     30-minute 'work' row, hiding the per-km story. Now: laps are labelled, a
-    single-effort structure yields to the km laps, and Python states the
-    running portion (warm-up/cool-down excluded) as a fact."""
+    single-effort structure yields to the km laps. (Python also stated a
+    "running portion" with warm-up and cool-down taken out; it still held the
+    recoveries and any walk — see TestFiguresAreNamedForWhatTheyMeasure.)"""
 
     class _Detail:
         def __init__(self, **kw):
@@ -677,27 +678,114 @@ class TestSteadyRunReadsLaps(unittest.TestCase):
         rows = _extract_splits(detail)
         self.assertEqual(sum(1 for r in rows if r["type"] == "work"), 4)
 
-    def test_running_portion_excludes_the_walks(self):
-        from trellis.domain_move_service import _extract_splits, running_portion
-        running = running_portion(_extract_splits(self._easy_run()))
-        self.assertEqual(running["segments"], 4)
-        self.assertEqual(running["distance_km"], 3.73)
-        self.assertEqual(running["time"], "30:00")
-        self.assertEqual(running["avg_hr"], 153)   # duration-weighted, walks out
 
-    def test_running_portion_is_none_without_labels(self):
-        from trellis.domain_move_service import running_portion
-        self.assertIsNone(running_portion([{"i": 1, "type": "run", "_secs": 300.0, "avg_hr": 150}]))
+class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
+    """A session has three different sets of figures, and the coach was handed
+    one blend of them called "the running portion (walks excluded)" — which
+    took out only the warm-up and cool-down, and was to be "judged on". Five
+    minutes running at 160 with three minutes of recovery at 100 came out as
+    eight minutes at 138. Now each is named for what it is: the whole session,
+    what the watch detected the body doing, and what the workout set."""
 
-    def test_run_detail_states_the_running_portion(self):
+    class _Detail:
+        def __init__(self, summaries):
+            self.split_summaries = {"splitSummaries": summaries}
+            self.splits, self.typed_splits, self.raw = {}, {}, {}
+
+    SESSION = [
+        {"splitType": "INTERVAL_WARMUP", "noOfSplits": 1, "duration": 300.0, "distance": 400.0, "averageHR": 95.0},
+        {"splitType": "INTERVAL_ACTIVE", "noOfSplits": 5, "duration": 300.0, "distance": 1000.0, "averageHR": 160.0, "maxHR": 171.0},
+        {"splitType": "INTERVAL_RECOVERY", "noOfSplits": 4, "duration": 180.0, "distance": 250.0, "averageHR": 100.0},
+        {"splitType": "INTERVAL_REST", "noOfSplits": 1, "duration": 60.0, "distance": 50.0, "averageHR": 110.0},
+        {"splitType": "INTERVAL_COOLDOWN", "noOfSplits": 1, "duration": 4.0, "distance": 3.0, "averageHR": 120.0},
+        {"splitType": "RWD_RUN", "noOfSplits": 9, "duration": 420.0, "distance": 1300.0, "averageHR": 150.0},
+        {"splitType": "RWD_WALK", "noOfSplits": 7, "duration": 380.0, "distance": 390.0, "averageHR": 104.0},
+        {"splitType": "RWD_STAND", "noOfSplits": 3, "duration": 40.0, "distance": 13.0, "averageHR": 98.0},
+    ]
+
+    def _totals(self, summaries=None):
+        from trellis.domain_move_service import type_totals
+        return type_totals(self._Detail(self.SESSION if summaries is None else summaries))
+
+    def test_recovery_is_not_counted_as_running(self):
+        moving, phases = self._totals()
+        work = next(r for r in phases if r["label"] == "work")
+        self.assertEqual((work["secs"], work["avg_hr"], work["count"]), (300.0, 160, 5))
+        everything = [r["avg_hr"] for r in moving + phases]
+        self.assertNotIn(138, everything)                      # the old blend is nowhere
+
+    def test_moving_is_what_the_watch_detected_and_nothing_else(self):
+        moving, _ = self._totals()
+        self.assertEqual([r["label"] for r in moving], ["running", "walking", "standing"])
+        running = moving[0]
+        self.assertEqual((running["secs"], running["distance_km"], running["avg_hr"]), (420.0, 1.3, 150))
+        self.assertAlmostEqual(running["pace_secs"], 420.0 / 1.3)
+        self.assertNotIn("count", running)                     # how often the watch changed its mind
+
+    def test_phases_are_in_the_order_of_a_session_and_like_ones_are_one(self):
+        _, phases = self._totals()
+        self.assertEqual([r["label"] for r in phases], ["warmup", "work", "recovery"])
+        recovery = phases[-1]                                  # RECOVERY + REST, as the timeline labels them
+        self.assertEqual((recovery["secs"], recovery["count"]), (240.0, 5))
+        self.assertEqual(recovery["avg_hr"], round((100 * 180 + 110 * 60) / 240))
+
+    def test_a_button_press_is_not_a_part_of_the_session(self):
+        _, phases = self._totals()
+        self.assertNotIn("cooldown", [r["label"] for r in phases])     # four seconds
+
+    def test_one_phase_spanning_the_session_is_not_listed(self):
+        moving, phases = self._totals([
+            {"splitType": "INTERVAL_ACTIVE", "noOfSplits": 1, "duration": 1800.0, "distance": 4000.0, "averageHR": 150.0},
+            {"splitType": "INTERVAL_WARMUP", "noOfSplits": 1, "duration": 5.0, "distance": 0.0},
+            {"splitType": "RWD_RUN", "noOfSplits": 3, "duration": 1790.0, "distance": 3990.0, "averageHR": 150.0},
+        ])
+        self.assertEqual(phases, [])
+        self.assertEqual([r["label"] for r in moving], ["running"])
+
+    def test_no_pace_for_standing_or_for_a_few_metres(self):
+        moving, _ = self._totals([
+            {"splitType": "RWD_RUN", "noOfSplits": 1, "duration": 1800.0, "distance": 4000.0},
+            {"splitType": "RWD_WALK", "noOfSplits": 2, "duration": 31.0, "distance": 60.0},
+            {"splitType": "RWD_STAND", "noOfSplits": 2, "duration": 600.0, "distance": 900.0},
+        ])
+        self.assertEqual([("pace_secs" in r) for r in moving], [True, False, False])
+
+    def test_a_watch_that_recorded_neither_gives_neither(self):
+        self.assertEqual(self._totals([]), ([], []))
+        self.assertEqual(self._totals([{"splitType": "SOMETHING_NEW", "duration": 900.0}]), ([], []))
+
+    def test_the_review_names_each_figure_and_tells_nobody_which_to_judge_by(self):
         from trellis.domain_move_tool import _fmt_run_detail
+        moving, phases = self._totals()
         text = _fmt_run_detail({
-            "overall": {"name": "Easy run", "avg_hr": 152},
-            "splits": [{"i": 1, "type": "run", "time": "30:00", "avg_hr": 153}],
-            "running": {"segments": 4, "time": "30:00", "distance_km": 3.73, "avg_hr": 153},
+            "overall": {"name": "Intervals", "date": "2026-03-10", "sport": "running", "distance_km": 3.0,
+                        "duration_min": 14.0, "pace_secs": 280.0, "avg_hr": 128, "max_hr": 171,
+                        "climb_m": 42.0, "their_words": "legs heavy on the hill"},
+            "moving": moving, "phases": phases, "splits": [], "not_fetched": [],
         })
-        self.assertIn("Running portion (warm-up/cool-down excluded): 30:00, 3.73km, avg HR 153", text)
-        self.assertIn("not the overall average", text)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "Intervals — 2026-03-10, 3.0km, 14:00, 4:40/km, avg HR 128, max HR 171, "
+                                   "climb 42m — the whole session, every walk and pause in it")
+        self.assertEqual(lines[1], "Their words: legs heavy on the hill")
+        self.assertTrue(lines[2].startswith("Moving — what the watch detected the body doing: running 7:00, 1.3km, 5:23/km, avg HR 150"))
+        self.assertTrue(lines[3].startswith("Phases — what the workout set; a recovery or warm-up may be run, jogged or walked: warmup 5:00"))
+        self.assertIn("work ×5 5:00, 1.0km, 5:00/km, avg HR 160", lines[3])
+        for claim in ("judge", "Running portion", "walks excluded"):
+            self.assertNotIn(claim, text)
+
+    def test_nothing_the_model_is_told_still_promises_walks_excluded(self):
+        from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
+        from trellis.domain_move_tool import MOVE_GET_TOOL
+        told = MOVE_COACH_GUIDANCE + str(MOVE_GET_TOOL)
+        for claim in ("walks excluded", "Running portion", "running portion"):
+            self.assertNotIn(claim, told)
+
+    def test_a_session_that_is_not_paced_makes_no_claim_about_walks(self):
+        from trellis.domain_move_tool import _fmt_run_detail
+        text = _fmt_run_detail({"overall": {"name": "Gym", "date": "2026-03-10", "sport": "strength_training",
+                                            "duration_min": 60.0, "pace_secs": None, "avg_hr": 107},
+                                "moving": [], "phases": [], "splits": [], "not_fetched": []})
+        self.assertEqual(text.splitlines()[0], "Gym — 2026-03-10, 1:00:00, avg HR 107")
 
 
 class TestSyncReportsReadiness(unittest.TestCase):
@@ -898,7 +986,7 @@ class TestFirstReviewOfAnActivitySaysWhatFailed:
         from trellis.infra_garmin import GarminActivityDetail
 
         act = SimpleNamespace(garmin_activity_id="g1", name="Morning Run", ran_on=_NOON.date(),
-                              distance_km=5.0, duration_min=30.0, avg_hr=150, max_hr=165,
+                              distance_km=5.0, duration_min=30.0, avg_hr=150, max_hr=165, climb_m=None,
                               note=None, user_note=None, activity_type="running")
 
         class Health:
@@ -1020,39 +1108,51 @@ class TestReadingTheLogbookByDate:
 
     # -- a stretch of days ----------------------------------------------------
 
+    @staticmethod
+    def _listed(out):
+        """The workout lines of a logbook: the ones that begin with a date."""
+        return [line for line in out.splitlines() if line[:2] == "  " and line[2:6].isdigit() and line[6] == "-"]
+
     def test_history_for_a_stretch_lists_those_days_and_no_others(self):
         out = self._get(self._service(self._months()), what="history",
                         date="2025-12-01", until="2025-12-31")
-        listed = [line.split(":")[0].strip() for line in out.splitlines()[1:]]
-        assert out.startswith("Workouts 2025-12-01 to 2025-12-31")
-        assert listed and all("2025-12-01" <= d[:10] <= "2025-12-31" for d in listed)
-        assert listed == sorted(listed, reverse=True)
+        days = [line.strip()[:10] for line in self._listed(out)]
+        assert out.startswith("Logbook 2025-12-01 to 2025-12-31 — ")
+        assert days and all("2025-12-01" <= d <= "2025-12-31" for d in days)
+        assert days == sorted(days, reverse=True)
 
     def test_history_for_one_day_needs_only_the_date(self):
         out = self._get(self._service(self._months()), what="history", date="2026-03-10")
-        assert out.splitlines() == ["Workouts 2026-03-10, every sport (most recent first):",
-                                    "  2026-03-10 — 5.0km: Run 0"]
+        assert out.startswith("Logbook 2026-03-10 — 1 workout.")
+        assert self._listed(out) == ["  2026-03-10 — 5.0km: Run 0"]
+        assert "By week" not in out                                  # one day is not a week-by-week story
 
-    def test_history_without_a_date_is_the_latest_as_before(self):
+    def test_history_without_a_date_is_the_last_28_days(self):
         out = self._get(self._service(self._months()), what="history")
-        assert out.startswith("Recent workouts, every sport")
-        assert len(out.splitlines()) == 1 + 12
+        assert out.startswith("Logbook 2026-02-11 to 2026-03-10 — 10 workouts.")
+        assert len(self._listed(out)) == 10
 
-    def test_a_stretch_holding_more_than_is_listed_says_so(self):
+    def test_a_stretch_holding_more_than_is_listed_says_so_and_still_adds_all_of_it_up(self):
         import datetime as dt
         from trellis.domain_move_tool import _HISTORY_SHOWN
         day = dt.date(2026, 1, 1)
         many = [self._workout(day + dt.timedelta(days=i), f"Run {i}") for i in range(_HISTORY_SHOWN + 5)]
         out = self._get(self._service(many), what="history", date="2026-01-01", until="2026-12-31")
-        lines = out.splitlines()
-        assert len(lines) == 1 + _HISTORY_SHOWN + 1
+        assert len(self._listed(out)) == _HISTORY_SHOWN
         oldest_listed = (day + dt.timedelta(days=5)).isoformat()
-        assert "holds more" in lines[-1] and f"until={oldest_listed}" in lines[-1]
+        assert (f"Workouts — the latest {_HISTORY_SHOWN} of {_HISTORY_SHOWN + 5} (the totals above cover all "
+                f"{_HISTORY_SHOWN + 5}; read again with until={oldest_listed} for the earlier ones):") in out
+        assert f"  running ×{_HISTORY_SHOWN + 5}: {5.0 * (_HISTORY_SHOWN + 5)}km" in out
 
-    def test_an_empty_stretch_says_so(self):
+    def test_an_empty_stretch_says_so_and_where_the_record_is(self):
         out = self._get(self._service(self._months()), what="history",
                         date="2024-01-01", until="2024-01-31")
-        assert out == "Nothing is recorded for 2024-01-01 to 2024-01-31."
+        assert out == ("Nothing is recorded for 2024-01-01 to 2024-01-31. "
+                       "The latest workout on record is 2026-03-10.")
+
+    def test_an_empty_record_says_that(self):
+        out = self._get(self._service([]), what="history")
+        assert "Nothing is recorded at all yet" in out
 
     def test_dates_that_cannot_be_read_are_refused_by_name(self):
         svc = self._service(self._months())
@@ -1109,3 +1209,93 @@ class TestWhereADayBegins:
         tz = ZoneInfo("Europe/London")
         assert _day_starts(date(2026, 3, 30), tz) - _day_starts(date(2026, 3, 29), tz) == 23 * 3600
         assert _day_starts(date(2026, 10, 26), tz) - _day_starts(date(2026, 10, 25), tz) == 25 * 3600
+
+
+class TestTheLogbookShowsWhatWasDone:
+    """The coach compares one stretch of training with another. It was handed a
+    date, a distance and a name per workout — no time, no pace, no climb, no
+    sums — and left to open runs one at a time and do the arithmetic."""
+
+    @staticmethod
+    def _w(day, kind="running", km=None, minutes=None, hr=None, climb=None, name=None, words=None):
+        import datetime as dt
+        from uuid import uuid4
+        from trellis.domain_move_models import RunLog
+        name = name or kind.replace("_", " ").title()
+        return RunLog(id=uuid4(), user_id=uuid4(), ran_on=dt.date.fromisoformat(day),
+                      note=name, name=name, distance_km=km, duration_min=minutes, avg_hr=hr,
+                      climb_m=climb, activity_type=kind, user_note=words,
+                      garmin_activity_id=f"{day}-{kind}-{km}")
+
+    def _book(self, workouts, **asked):
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_service import MoveService
+        from trellis.domain_move_tool import handle_move_get
+
+        class _Repo:
+            def workouts_between(self, user_id, first, last, *, limit):
+                found = sorted((w for w in workouts if first <= w.ran_on <= last),
+                               key=lambda w: w.ran_on, reverse=True)
+                return found[:limit]
+            def recent_workouts(self, user_id, *, limit):
+                return sorted(workouts, key=lambda w: w.ran_on, reverse=True)[:limit]
+
+        svc = MoveService(_Repo(), None, ZoneInfo("UTC"))
+        return handle_move_get(uuid.uuid4(), {"what": "history", **asked}, _NOON, move_service=svc)
+
+    def test_a_workout_line_carries_time_pace_heart_rate_climb_and_their_words(self):
+        out = self._book([self._w("2026-03-04", km=8.0, minutes=40.0, hr=150, climb=120.0,
+                                  name="Easy Run", words="hilly route, felt comfortable")],
+                         date="2026-03-04")
+        assert ("  2026-03-04 — 8.0km, 40:00, 5:00/km, avg HR 150, climb 120m: "
+                "Easy Run — hilly route, felt comfortable") in out.splitlines()
+
+    def test_a_sport_without_distance_is_not_given_a_pace(self):
+        out = self._book([self._w("2026-03-04", "strength_training", minutes=61.5, hr=110, name="Gym"),
+                          self._w("2026-03-05", "cycling", km=20.0, minutes=60.0)], date="2026-03-04", until="2026-03-05")
+        lines = out.splitlines()
+        assert "  2026-03-04 [strength training] — 1:01:30, avg HR 110: Gym" in lines
+        assert "  2026-03-05 [cycling] — 20.0km, 1:00:00: Cycling" in lines          # km per hour sport: no min/km
+
+    def test_totals_are_per_sport_and_pace_is_total_time_over_total_distance(self):
+        out = self._book([self._w("2026-03-02", km=10.0, minutes=50.0, hr=160, climb=100.0),
+                          self._w("2026-03-04", km=5.0, minutes=40.0, hr=130, climb=20.0),
+                          self._w("2026-03-05", "strength_training", minutes=60.0)],
+                         date="2026-03-02", until="2026-03-08")
+        assert "  running ×2: 15.0km, 1:30:00, 6:00/km, climb 120m, avg HR 147" in out     # (160×50 + 130×40) / 90
+        assert "  strength training ×1: 1:00:00, heart rate not recorded" in out
+
+    def test_a_missing_heart_rate_is_unknown_never_zero(self):
+        out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0, hr=150),
+                          self._w("2026-03-03", km=5.0, minutes=30.0, hr=None),
+                          self._w("2026-03-04", km=5.0, minutes=30.0, hr=160)],
+                         date="2026-03-02", until="2026-03-04")
+        assert "avg HR 155 (known for 2 of 3)" in out
+
+    def test_every_week_of_the_stretch_is_there_part_weeks_say_so_and_an_empty_one_is_named(self):
+        out = self._book([self._w("2026-03-19", km=6.0, minutes=36.0),        # Thu
+                          self._w("2026-03-03", km=5.0, minutes=30.0)],       # Tue, two weeks before
+                         date="2026-03-03", until="2026-03-19")
+        weeks = out[out.index("By week"):out.index("Workouts")].splitlines()[1:]
+        assert weeks == [
+            "  16 Mar – 19 Mar (part week: Mon–Thu only): running ×1: 6.0km, 36:00, 6:00/km, heart rate not recorded",
+            "  9 Mar – 15 Mar: nothing recorded",
+            "  3 Mar – 8 Mar (part week: Tue–Sun only): running ×1: 5.0km, 30:00, 6:00/km, heart rate not recorded",
+        ]
+
+    def test_a_sport_can_be_asked_for_alone(self):
+        out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0),
+                          self._w("2026-03-02", "strength_training", minutes=60.0),
+                          self._w("2026-03-03", "trail_running", km=7.0, minutes=50.0)],
+                         date="2026-03-01", until="2026-03-07", sport="run")
+        assert out.startswith("Logbook 2026-03-01 to 2026-03-07, run only — 2 workouts.")
+        assert "strength" not in out
+
+    def test_a_sport_not_done_in_the_stretch_says_so(self):
+        out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0)],
+                         date="2026-03-01", until="2026-03-07", sport="swim")
+        assert out == "No swim is recorded for 2026-03-01 to 2026-03-07. The latest workout on record is 2026-03-02."
+
+    def test_the_logbook_says_its_figures_are_whole_session(self):
+        out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0)], date="2026-03-02")
+        assert "Whole-session figures: every walk and pause is in them." in out.splitlines()[0]
