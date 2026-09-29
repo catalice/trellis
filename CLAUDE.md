@@ -246,7 +246,7 @@ Health and wellbeing tracking — the monitoring house (Mind).
   log (the logbook pattern); tracked kinds ride Sense context so the model reuses
   names instead of minting synonyms. The Watcher can correlate any kind by name.
 - Garmin health data: sleep score, HRV, body battery, resting heart rate — Sense OWNS this; Move borrows it
-- **Body battery is read on demand only** (`sense_get days`) — never in the snapshot, the Sense context or a sync receipt. Every other reading is fixed for the day once it lands; this one moves all day, so the stored figure is never where they are, and a number in context every turn gets said every turn
+- Body battery: on demand only (`sense_get days`). Never in context — it is never current.
 - The wellbeing snapshot: raw signals with loud staleness marking — there is NO computed readiness score or band; Claude reads the numbers and judges
 
 **Why health lives here and not in Move:** the axis is doing (Move) vs monitoring (Sense). Health data was once mis-filed in the coach — that's why "what's my readiness" mis-routed. Re-homed; don't move it back.
@@ -269,29 +269,21 @@ never names that column, so a resync structurally cannot touch their words. Runs
 are a filtered view (`recent_runs`) for baseline math; reviews read every sport
 (`recent_workouts`).
 
-**The logbook is read by date, as far back as the record goes.** A workout is
-found by date ONE way (`MoveService._workout_on`: the day, plus the sport when
-the day holds several — never guessed), for reading it (`move_get run_detail`)
-and for writing on it (`move_update what='workout'`). `move_get history` reads
-any stretch of days (`MoveService.logbook`; no days named = the last 28). A
-stretch is `since`/`until` in every house; one workout is a `date`. A field a
-read does not take is refused by name, never ignored. Days are cut on the
-user's clock, in the repository, where each row's date is read.
-A read of "the latest N" is for what is recent — never the way to reach a date.
+**Reading the logbook**
+- By date, as far back as the record goes. "The latest N" never reaches a date.
+- A stretch is `since` / `until`. One workout is `date`, plus `sport` if the day holds several. Same names in every house.
+- One lookup finds a workout by date: `MoveService._workout_on`. Never guessed.
+- A field a read doesn't take is refused by name.
+- Days are cut on the user's clock, in the repository.
 
-**What the coach is shown of a workout is arithmetic done, and named.** The
-logbook adds a stretch up per sport and per week over ALL its workouts, however
-few are listed; a session with no reading is left out of that figure, never
-counted as zero; a week the stretch only partly covers says so, and an empty
-week is named. A session has three sets of figures and they are never blended:
-the WHOLE SESSION (over its recorded time — walks are in it, time the watch was
-paused is not; Garmin's elapsed time is not what is stored), MOVING (what the
-watch detected: running / walking / standing) and PHASES (what the workout set:
-warm-up, work, rest/recovery, cool-down — a phase says nothing of how it was
-covered). Both come from Garmin's own per-type sums (`type_totals`), and every
-type the watch recorded is given, however short: duration is not evidence of
-an accident. Nothing tells the model which figure to judge by: that depends on
-the question.
+**Figures**
+- Python does the sums: per sport, per week, over every workout in the stretch.
+- A missing reading is unknown, never zero.
+- Part weeks say so. Empty weeks are named.
+- Three sets, never blended: whole session, moving, phases.
+- Whole session = recorded time. Walks in, paused time out.
+- Every recorded type is shown, however short.
+- Nothing says which figure to judge by.
 
 **A change to the week is their decision (migration 032).** Nothing is read
 from their words — two attempts at that were each broken in review. Every
@@ -314,17 +306,11 @@ dictate also takes one press.
 
 Garmin sync runs two ways: automatically in the background daily, and via the `sync_garmin` tool when Claude judges data is stale for the question at hand.
 
-**Garmin is asked only for what Trellis does not hold.** The record is
-Trellis's; reads come from it. The recent days' health and activity list are
-refreshed by sync because they change (today is not over; a new workout has to
-be noticed). An activity's DETAIL does not change once it is finished, and has
-three states (`infra_tracking.detail_is_due`, the one place it is decided):
-never fetched — asked for, by the sync or by the first read of it; incomplete —
-a section or the whole request failed: asked for again, but not within 30
-minutes of the attempt, which is stored so that reading the same run twice
-does not hammer Garmin; whole — never asked for again, laps or no laps. The
-coach is told which state it is reading. Accepted cost: an activity edited in
-Garmin afterwards keeps the laps it was first read with.
+**Garmin detail**
+- Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.
+- Never fetched: ask. Incomplete: ask again after 30 minutes. Whole: never again.
+- The coach is told which state it is reading.
+- Cost: later edits in Garmin aren't picked up.
 
 ---
 
@@ -426,7 +412,7 @@ Three tiers. Every piece of data belongs in exactly one.
 **Tier 1b — House-routed** (loaded when the house lights up):
 - **Focus:** active task count + recent ideas summary + active goals
 - **Sense:** recent state logs + latest health/readiness detail
-- **Move:** training-relevant goals + current plan context + what was done lately (this week so far and the four whole weeks before it, as sums per week, and the latest three workouts — marked as background for those days only; a stretch they ask about is read, never answered from it)
+- **Move:** training-relevant goals + current plan context + what was done lately (weekly sums, marked background)
 
 **Tier 2 — Snapshot** (always loaded, existence and urgency only):
 ```
