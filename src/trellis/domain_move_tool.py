@@ -49,7 +49,7 @@ MOVE_GET_TOOL: dict = {
                     "week: this week's real dates + what's stored on each. "
                     "today: today's stored session. "
                     "baseline: stored fitness baseline. "
-                    "history: the logbook for a stretch of days — totals per sport and per week, then each workout with time, pace, heart rate, climb and their words. Whole-session figures: every walk and pause is in them. "
+                    "history: the logbook for a stretch of days — totals per sport and per week, then each workout with time, pace, heart rate, climb and their words. Whole-session figures over recorded time: walks are in it, time the watch was paused is not. "
                     "run_detail: one workout, any type — the latest, or the one on date. The whole session, what the watch detected (running / walking / standing), the workout's phases, then laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
                     "(Readiness is in context every turn — not here.)"
@@ -685,7 +685,7 @@ def _fmt_logbook(book, sport: str | None) -> str:
     only = f", {sport} only" if sport else ""
     count = len(book.workouts)
     lines = [f"Logbook {_span(book.first, book.last)}{only} — {count} workout{'s' if count != 1 else ''}. "
-             "Whole-session figures: every walk and pause is in them."]
+             "Whole-session figures over recorded time: walks are in it, time the watch was paused is not."]
     lines.append("Totals:")
     lines.extend("  " + _fmt_total(t) for t in book.totals)
     if len(book.weeks) > 1:
@@ -743,14 +743,14 @@ def _fmt_run_detail(detail: dict) -> str:
         bits.append(f"climb {round(o['climb_m'])}m")
     lines = [f"{head} — " + ", ".join(bits) if bits else head]
     if o.get("pace_secs"):
-        lines[0] += " — the whole session, every walk and pause in it"
+        lines[0] += " — the whole session over its recorded time: walks in it, time paused not"
     if o.get("their_words"):
         lines.append(f"Their words: {o['their_words']}")
     if detail.get("moving"):
         lines.append("Moving — what the watch detected the body doing: "
                      + " · ".join(_fmt_type_total(r) for r in detail["moving"]))
     if detail.get("phases"):
-        lines.append("Phases — what the workout set; a recovery or warm-up may be run, jogged or walked: "
+        lines.append("Phases — what the workout set; none says how it was covered (run, jogged, walked, stood): "
                      + " · ".join(_fmt_type_total(r) for r in detail["phases"]))
     if detail.get("not_fetched"):
         lines.append("Not fetched from Garmin at the last sync (request failed): "

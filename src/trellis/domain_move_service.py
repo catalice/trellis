@@ -82,10 +82,9 @@ _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
 _RECENT_DAYS = 28        # the stretch read when no days are named
 _PACED = ("run", "walk", "hik")   # the sports spoken of in minutes per km
-_WORTH_NAMING_SECS = 30  # a segment type totalling less is a button press, not a part of the session
-_PACE_NEEDS_M = 200      # a pace over less ground than this is noise
+_PACE_NEEDS_M = 200      # a pace over less ground than this is noise; its time and distance are still given
 _MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
-_PHASE_ORDER = ("warmup", "work", "recovery", "rest", "cooldown")
+_PHASES = {"warmup": "warmup", "work": "work", "recovery": "rest/recovery", "cooldown": "cooldown"}
 
 
 def _is_sport(workout: RunLog, sport: str) -> bool:
@@ -659,8 +658,10 @@ def _is_container(entry: dict, rows: list[dict]) -> bool:
 
 
 def whole_session_pace(sport: str | None, distance_km: float | None, minutes: float | None) -> float | None:
-    """Seconds per km over the WHOLE session — every walk and pause is in it.
-    Only for the sports spoken of that way."""
+    """Seconds per km over the whole session: its RECORDED time over its
+    distance. Recorded time is the watch's timer — a walk is in it, time the
+    watch was paused is not (Garmin's elapsed time, which holds the pauses, is
+    not what is stored). Only for the sports spoken of that way."""
     if not distance_km or not minutes or not any(p in (sport or "").lower() for p in _PACED):
         return None
     return minutes * 60 / distance_km
@@ -677,12 +678,13 @@ def type_totals(detail: Any) -> tuple[list[dict], list[dict]]:
                recovery may be jogged, walked or stood; a warm-up may be run.
 
     Rows: {label, secs, count?, distance_km?, pace_secs?, avg_hr?, max_hr?} —
-    numbers; how they read is the tool's. A type totalling under
-    _WORTH_NAMING_SECS is left out. `count` is kept for phases (six efforts)
-    and dropped for moving (how often the watch changed its mind is not a
-    fact about the session). PHASES is empty unless the session had at least
-    two — one phase spanning the session is the session. Either is empty when
-    the watch recorded none."""
+    numbers; how they read is the tool's. EVERY type the watch recorded time
+    for is given, however short: three eight-second efforts are the session's
+    work, and a filter on duration dropped them. `count` is kept for phases
+    (six efforts) and dropped for moving (how often the watch changed its mind
+    is not a fact about the session). REST and RECOVERY are one row, as the
+    lap timeline labels them. Either list is empty when the watch recorded
+    none."""
     sums: dict[str, dict[str, dict[str, float]]] = {"RWD_": {}, "INTERVAL_": {}}
     for row in _as_split_list(getattr(detail, "split_summaries", None)):
         if not isinstance(row, dict):
@@ -707,8 +709,6 @@ def type_totals(detail: Any) -> tuple[list[dict], list[dict]]:
             return order.index(label) if label in order else len(order)
         out = []
         for label, t in sorted(sums[family].items(), key=lambda kv: (place(kv[0]), kv[0])):
-            if t["secs"] < _WORTH_NAMING_SECS:
-                continue
             entry: dict[str, Any] = {"label": label, "secs": t["secs"]}
             if family == "INTERVAL_":
                 entry["count"] = int(t["count"])
@@ -723,10 +723,12 @@ def type_totals(detail: Any) -> tuple[list[dict], list[dict]]:
             out.append(entry)
         return out
 
-    moving, phases = rows("RWD_", tuple(_MOVING)), rows("INTERVAL_", _PHASE_ORDER)
+    moving, phases = rows("RWD_", tuple(_MOVING)), rows("INTERVAL_", tuple(_PHASES))
     for row in moving:
         row["label"] = _MOVING.get(row["label"], row["label"])
-    return moving, (phases if len(phases) >= 2 else [])
+    for row in phases:
+        row["label"] = _PHASES.get(row["label"], row["label"])
+    return moving, phases
 
 
 def by_sport(workouts: list[RunLog]) -> tuple[SportTotal, ...]:

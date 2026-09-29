@@ -22,6 +22,6 @@ Run log = what Garmin recorded + their words on it: how it felt, what the watch 
 Plan = the path currently chosen. Not evidence.
 Readiness = what they tell you first, Garmin's numbers second — sync time can lag the watch.
 Figures come from Python, each named for what it measures. Given, not recomputed.
-Whole session = everything the watch recorded, walks and pauses in it.
+Whole session = the watch's recorded time. Walks are in it; time it was paused is not.
 Moving = what the body did. Phases = what the workout set, however it was covered.
 """

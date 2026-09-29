@@ -281,11 +281,14 @@ logbook adds a stretch up per sport and per week over ALL its workouts, however
 few are listed; a session with no reading is left out of that figure, never
 counted as zero; a week the stretch only partly covers says so, and an empty
 week is named. A session has three sets of figures and they are never blended:
-the WHOLE SESSION (walks and pauses in it), MOVING (what the watch detected:
-running / walking / standing) and PHASES (what the workout set: warm-up, work,
-recovery, cool-down — a phase says nothing of how it was covered). Both come
-from Garmin's own per-type sums (`type_totals`). Nothing tells the model which
-figure to judge by: that depends on the question.
+the WHOLE SESSION (over its recorded time — walks are in it, time the watch was
+paused is not; Garmin's elapsed time is not what is stored), MOVING (what the
+watch detected: running / walking / standing) and PHASES (what the workout set:
+warm-up, work, rest/recovery, cool-down — a phase says nothing of how it was
+covered). Both come from Garmin's own per-type sums (`type_totals`), and every
+type the watch recorded is given, however short: duration is not evidence of
+an accident. Nothing tells the model which figure to judge by: that depends on
+the question.
 
 **A change to the week is their decision (migration 032).** Nothing is read
 from their words — two attempts at that were each broken in review. Every

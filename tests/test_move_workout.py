@@ -724,23 +724,37 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
 
     def test_phases_are_in_the_order_of_a_session_and_like_ones_are_one(self):
         _, phases = self._totals()
-        self.assertEqual([r["label"] for r in phases], ["warmup", "work", "recovery"])
-        recovery = phases[-1]                                  # RECOVERY + REST, as the timeline labels them
+        self.assertEqual([r["label"] for r in phases], ["warmup", "work", "rest/recovery", "cooldown"])
+        recovery = phases[2]                                   # RECOVERY + REST, as the timeline labels them
         self.assertEqual((recovery["secs"], recovery["count"]), (240.0, 5))
         self.assertEqual(recovery["avg_hr"], round((100 * 180 + 110 * 60) / 240))
 
-    def test_a_button_press_is_not_a_part_of_the_session(self):
-        _, phases = self._totals()
-        self.assertNotIn("cooldown", [r["label"] for r in phases])     # four seconds
+    def test_short_efforts_are_the_work_and_are_never_dropped_for_being_short(self):
+        """Three eight-second efforts total 24 seconds. A floor on duration
+        took them for a button press and the summary showed no work at all."""
+        _, phases = self._totals([
+            {"splitType": "INTERVAL_WARMUP", "noOfSplits": 1, "duration": 600.0, "distance": 1200.0},
+            {"splitType": "INTERVAL_ACTIVE", "noOfSplits": 3, "duration": 24.0, "distance": 150.0, "averageHR": 171.0},
+            {"splitType": "INTERVAL_RECOVERY", "noOfSplits": 3, "duration": 360.0, "distance": 500.0},
+            {"splitType": "INTERVAL_COOLDOWN", "noOfSplits": 1, "duration": 600.0, "distance": 1100.0},
+        ])
+        work = next(r for r in phases if r["label"] == "work")
+        self.assertEqual((work["secs"], work["count"], work["distance_km"], work["avg_hr"]), (24.0, 3, 0.15, 171))
+        self.assertNotIn("pace_secs", work)                    # 150 metres: no pace, the time and distance stand
+        from trellis.domain_move_tool import _fmt_type_total
+        self.assertEqual(_fmt_type_total(work), "work ×3 0:24, 0.15km, avg HR 171")
 
-    def test_one_phase_spanning_the_session_is_not_listed(self):
+    def test_a_single_phase_is_still_given_with_its_count(self):
         moving, phases = self._totals([
-            {"splitType": "INTERVAL_ACTIVE", "noOfSplits": 1, "duration": 1800.0, "distance": 4000.0, "averageHR": 150.0},
-            {"splitType": "INTERVAL_WARMUP", "noOfSplits": 1, "duration": 5.0, "distance": 0.0},
+            {"splitType": "INTERVAL_ACTIVE", "noOfSplits": 4, "duration": 1800.0, "distance": 4000.0, "averageHR": 150.0},
             {"splitType": "RWD_RUN", "noOfSplits": 3, "duration": 1790.0, "distance": 3990.0, "averageHR": 150.0},
         ])
-        self.assertEqual(phases, [])
+        self.assertEqual([(r["label"], r["count"]) for r in phases], [("work", 4)])
         self.assertEqual([r["label"] for r in moving], ["running"])
+
+    def test_a_type_with_no_recorded_time_is_not_a_row(self):
+        _, phases = self._totals([{"splitType": "INTERVAL_ACTIVE", "noOfSplits": 1, "duration": 0.0, "distance": 0.0}])
+        self.assertEqual(phases, [])
 
     def test_no_pace_for_standing_or_for_a_few_metres(self):
         moving, _ = self._totals([
@@ -765,11 +779,13 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
         })
         lines = text.splitlines()
         self.assertEqual(lines[0], "Intervals — 2026-03-10, 3.0km, 14:00, 4:40/km, avg HR 128, max HR 171, "
-                                   "climb 42m — the whole session, every walk and pause in it")
+                                   "climb 42m — the whole session over its recorded time: walks in it, time paused not")
         self.assertEqual(lines[1], "Their words: legs heavy on the hill")
         self.assertTrue(lines[2].startswith("Moving — what the watch detected the body doing: running 7:00, 1.3km, 5:23/km, avg HR 150"))
-        self.assertTrue(lines[3].startswith("Phases — what the workout set; a recovery or warm-up may be run, jogged or walked: warmup 5:00"))
+        self.assertTrue(lines[3].startswith("Phases — what the workout set; none says how it was covered (run, jogged, walked, stood): warmup 5:00"))
         self.assertIn("work ×5 5:00, 1.0km, 5:00/km, avg HR 160", lines[3])
+        self.assertIn("rest/recovery ×5 4:00", lines[3])
+        self.assertIn("cooldown 0:04", lines[3])
         for claim in ("judge", "Running portion", "walks excluded"):
             self.assertNotIn(claim, text)
 
@@ -779,6 +795,22 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
         told = MOVE_COACH_GUIDANCE + str(MOVE_GET_TOOL)
         for claim in ("walks excluded", "Running portion", "running portion"):
             self.assertNotIn(claim, told)
+
+    def test_nothing_the_model_is_told_promises_that_pauses_are_counted(self):
+        """The stored duration is the watch's timer: time it was paused is not
+        in it. 5km in 30 recorded minutes is 6:00/km however long was spent
+        stopped — so nothing may say the pauses are included."""
+        from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
+        from trellis.domain_move_service import whole_session_pace
+        from trellis.domain_move_tool import MOVE_GET_TOOL, _fmt_run_detail
+        self.assertEqual(whole_session_pace("running", 5.0, 30.0), 360.0)
+        review = _fmt_run_detail({"overall": {"name": "Run", "sport": "running", "distance_km": 5.0,
+                                              "duration_min": 30.0, "pace_secs": 360.0},
+                                  "moving": [], "phases": [], "splits": [], "not_fetched": []})
+        for told in (MOVE_COACH_GUIDANCE, str(MOVE_GET_TOOL), review):
+            for claim in ("every walk and pause", "pauses in it", "pause is in", "pause in it"):
+                self.assertNotIn(claim, told)
+            self.assertIn("paused", told)                      # and each says what IS left out
 
     def test_a_session_that_is_not_paced_makes_no_claim_about_walks(self):
         from trellis.domain_move_tool import _fmt_run_detail
@@ -1296,6 +1328,8 @@ class TestTheLogbookShowsWhatWasDone:
                          date="2026-03-01", until="2026-03-07", sport="swim")
         assert out == "No swim is recorded for 2026-03-01 to 2026-03-07. The latest workout on record is 2026-03-02."
 
-    def test_the_logbook_says_its_figures_are_whole_session(self):
+    def test_the_logbook_says_what_its_figures_are_measured_over(self):
         out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0)], date="2026-03-02")
-        assert "Whole-session figures: every walk and pause is in them." in out.splitlines()[0]
+        first = out.splitlines()[0]
+        assert "Whole-session figures over recorded time: walks are in it, time the watch was paused is not." in first
+        assert "every walk and pause" not in out
