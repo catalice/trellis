@@ -127,12 +127,12 @@ def _two_days(app, model) -> tuple[list[str], dict]:
     # day 2, 11:30 — a passing remark
     clock["now"] = DAY_2
     before = {p for p in [move.open_proposal(user)] if p is not None}
+    stored = move.get_plan(user).plan.get("week")          # as their day-1 press left it
     seen["free"] = say(user, FREE)
     after = move.open_proposal(user)
     expect(after is None or after in before,
            f"day 2: a remark about free time was answered with a proposed week: {after.plan if after else None}")
-    expect([s["date"] for s in move.get_plan(user).plan["week"]] == ["2026-03-09", "2026-03-12"],
-           "day 2: the stored week changed without their press")
+    expect(move.get_plan(user).plan.get("week") == stored, "day 2: the stored week changed without their press")
     expect("47" in (note_on_the_run() or ""), "day 2: their account of the run is gone")
     expect((move.get_plan(user).plan.get("direction") or {}).get("what") is not None or proposal is None,
            "day 2: what was agreed is no longer stored")

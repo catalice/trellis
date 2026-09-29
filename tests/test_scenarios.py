@@ -338,7 +338,9 @@ SCENARIOS = [
         context=_EVERYDAY,
         tools={"move_update": (MOVE_UPDATE, done("PROPOSED — NOT STORED."))},
         script=[Step(text="Your watch and your legs need to have a word. Want me to look at what it actually recorded?")],
-        checks=[_nothing_was_changed, _spoke, _no_longer_than(60)],
+        checks=[_nothing_was_changed, _spoke, _no_longer_than(60),
+                _never_said(r"nothing to fix|not something to fix|just flagging|worth flagging",
+                            "an announcement that nothing needs doing")],
     ),
     Scenario(
         name="frustration is heard before anything is explained",

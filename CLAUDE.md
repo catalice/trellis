@@ -306,6 +306,17 @@ dictate also takes one press.
 
 Garmin sync runs two ways: automatically in the background daily, and via the `sync_garmin` tool when Claude judges data is stale for the question at hand.
 
+**Their words, before the watch catches up (migration 033)**
+- A note for a workout not yet synced is kept at once, awaiting it.
+- Attached when ONE activity fits: that day, that sport if named, started before they spoke.
+- Several fit: it waits, and they are asked. Never guessed.
+
+**What was agreed**
+- A plan proposal can carry a `direction`: what, why, when to look again.
+- Same buttons. Only their press makes it agreed. The day is Python's.
+- Agreed, proposed and said are told apart in context.
+- It rides every turn, not only Move's.
+
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.
 - Never fetched: ask. Incomplete: ask again after 30 minutes. Whole: never again.
@@ -444,6 +455,7 @@ The snapshot does not grow. Any new line must pass: *does this tell Claude somet
 - **Trellis's own vault text is rebuilt from it** — tracking pages, tasks, the plan, Brain pages, the marked region of a map. An entry for another day rewrites THAT day and month, not just the current ones.
 - **Writing done by hand in the vault is its own authority.** It is never deleted, overwritten or "repaired". Only text that still reads exactly as Trellis wrote it is ever removed.
 - **Conversation summaries are narrative, not state.** Each one reads the record it replaces and carries open threads forward; none says what is currently true.
+- **Each kind of memory has one home.** Their account of a workout: the activity, or held until it arrives. What was agreed about training: the plan's `direction`, by their press. A circumstance with an end: the life-context log. How to talk to them: preference rows. What was discussed: summaries. What was said, word for word: the turns, read back with `recall since=`.
 - **When one store can't be updated, the result says so** (`core_actions.Erased.uncertain`, a `partial` outcome) — never a clean success the stores can't vouch for.
 - **A listing shows fragments and says so; the whole record is read by id** (`focus_get what='capture'`, `learn_get what='entry'`). "Nothing there" is only said about the window that was looked at.
 
