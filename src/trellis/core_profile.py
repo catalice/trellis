@@ -345,8 +345,9 @@ class PostgresPreferencesRepository:
                 return cur.rowcount > 0
 
     # --- changes waiting for their press (migration 034) ---------------------
-    # Nothing here is read into a conversation: get() and list_rules() read
-    # preference_rules, which holds only what they approved.
+    # Nothing here is loaded as a preference: get() and list_rules() read
+    # preference_rules, which holds only what they approved. The wording is
+    # still in the conversation — they said it, and the card is noted there.
 
     def hold(self, proposal: "RuleProposal") -> "RuleProposal":
         with self.database.connect() as conn:

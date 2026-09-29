@@ -137,9 +137,9 @@ NOT_ON_RECORD = Pressed("I couldn't put that on record, so I haven't done it. No
 @dataclass(frozen=True)
 class Beside:
     """Something for them to decide reaches them separately, and the reply is
-    sent WITH it: an agreement or a rule is one short statement, not a
-    schedule whose details prose can quietly restate. `closing` follows the
-    reply, word for word — what they press under is the record, not the prose."""
+    sent WITH it. `closing` follows the reply, word for word. What they press
+    under is the record. The prose beside it is NOT checked against it: it can
+    say something else, and nothing here stops that."""
     closing: str
 
 

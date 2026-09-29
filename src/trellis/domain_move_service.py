@@ -93,6 +93,14 @@ _MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
 _PHASES = {"warmup": "warmup", "work": "work", "recovery": "rest/recovery", "cooldown": "cooldown"}
 
 
+def _of_its_kind(proposal: PlanProposal) -> dict:
+    """What a press on this proposal may store: a week stores no direction, an
+    agreement stores no week — whatever else the record happens to hold."""
+    if proposal.kind == "direction":
+        return {k: v for k, v in proposal.plan.items() if k != "week"}
+    return {k: v for k, v in proposal.plan.items() if k != "direction"}
+
+
 def _direction(raw: Any) -> dict | None:
     """What was agreed about the approach: what, why, when to look again.
     None: none was sent. MalformedProposal: one was, and can't be held."""
@@ -235,7 +243,7 @@ class MoveService:
         if week and all(date.fromisoformat(str(s["date"])) < today for s in week):
             self._repo.resolve_proposal(proposal.id, "withdrawn", now)
             raise ProposalNotOpen("out of date — every day in it has passed")
-        record = self._merged(user_id, plan=proposal.plan, baseline=None, goal_id=goal_id,
+        record = self._merged(user_id, plan=_of_its_kind(proposal), baseline=None, goal_id=goal_id,
                               replace_week=proposal.replace_week, agreed_on=today)
         if not self._repo.store_agreed(proposal.id, record, now):      # one transaction; one press wins
             raise ProposalNotOpen("no longer open")

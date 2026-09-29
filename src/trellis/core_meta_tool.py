@@ -308,8 +308,9 @@ class RuleDecisions:
 
 
 def rules_waiting(preferences_repository):
-    """Every turn: that a rule change is waiting — never its wording. A rule
-    they have not approved must not be followed as though they had."""
+    """Every turn: that a rule change is waiting, said as NOT active. It is not
+    among their preferences. Its wording is still in the conversation's
+    history, marked as unapproved: that a model ignores it is not guaranteed."""
     def loader(user_id: UUID, now: datetime) -> str | None:
         waiting = len(preferences_repository.held(user_id))
         if not waiting:
