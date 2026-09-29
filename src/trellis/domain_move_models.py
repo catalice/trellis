@@ -80,6 +80,8 @@ class SportTotal:
     pace_secs: float | None       # per km, whole-session: total time over total distance
     avg_hr: int | None            # duration-weighted, over the sessions with a heart rate
     hr_known: int                 # how many sessions that average rests on
+    longest_km: float | None = None
+    longest_minutes: float | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,33 @@ class WeekTotal:
     last_day: date
     whole: bool                   # False = the stretch covers only part of this week
     sports: tuple[SportTotal, ...]
+
+
+@dataclass(frozen=True)
+class MonthTotal:
+    first_day: date               # the days of this month the record covers
+    last_day: date
+    whole: bool
+    sports: tuple[SportTotal, ...]
+
+
+@dataclass(frozen=True)
+class DayView:
+    """One day: what was planned, what the watch recorded. Either may be empty."""
+    day: date
+    planned: tuple[dict, ...]
+    done: tuple[RunLog, ...]
+
+
+@dataclass(frozen=True)
+class Background:
+    """What the coach starts from. All of it computed from the record."""
+    today: date
+    begins: date                                  # the record's first day
+    days: tuple[DayView, ...]                     # recent, newest first
+    weeks: tuple[WeekTotal, ...]
+    months: tuple[MonthTotal, ...]                # newest first
+    awaiting: tuple[tuple[PendingNote, int], ...] # their words, and how many activities fit
 
 
 @dataclass(frozen=True)

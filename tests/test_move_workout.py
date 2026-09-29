@@ -1505,16 +1505,18 @@ class TestTheLogbookShowsWhatWasDone:
 
 class TestTheCoachStartsFromWhatWasDone:
     """Every turn the coach was handed the goal, the plan, this week's dates and
-    the readiness numbers — and nothing of what had actually been run. What was
-    done lately now rides its context, as sums, marked as background."""
+    the readiness numbers — and nothing of what had actually been run. It
+    proposed a long run the day after one was cut short, without having seen it."""
 
-    def _context(self, workouts, now=_NOON):
+    def _context(self, workouts, week=(), held=(), now=_NOON):
+        from types import SimpleNamespace
         from zoneinfo import ZoneInfo
         from trellis.domain_move_service import MoveService
         from trellis.domain_move_tool import move_context_loader
 
         class _Repo:
-            def get(self, user_id): return None
+            def get(self, user_id):
+                return SimpleNamespace(plan={"week": list(week)}, baseline=None) if week else None
             def open_proposal(self, user_id): return None
             def workouts_between(self, user_id, first, last, *, limit):
                 found = sorted((w for w in workouts if first <= w.ran_on <= last),
@@ -1522,6 +1524,7 @@ class TestTheCoachStartsFromWhatWasDone:
                 return found[:limit]
             def first_workout_day(self, user_id):
                 return min((w.ran_on for w in workouts), default=None)
+            def held_notes(self, user_id): return list(held)
 
         class _Goals:
             def list_training_goals(self, uid): return []
@@ -1531,44 +1534,93 @@ class TestTheCoachStartsFromWhatWasDone:
 
     _w = staticmethod(TestTheLogbookShowsWhatWasDone._w)
 
+    def _section(self, context, starts, ends):
+        return context[context.index(starts):context.index(ends)].splitlines()[1:]
+
+    def test_planned_sits_beside_done_with_their_words(self):
+        context = self._context(                                     # today is Tuesday 10 March 2026
+            [self._w("2026-03-09", km=6.0, minutes=47.0, hr=155, name="Morning Run", words="cut it short, too hot"),
+             self._w("2026-03-06", "strength_training", minutes=60.0, name="Gym")],
+            week=[{"date": "2026-03-09", "type": "long", "detail": "65min"},
+                  {"date": "2026-03-07", "type": "easy", "detail": "30min"},
+                  {"date": "2026-03-10", "type": "rest", "detail": ""}])
+        days = self._section(context, "Last 4 days with anything planned or done:", "By week")
+        assert days == [
+            "  Tue 10 Mar (today) | planned: rest | done: nothing recorded yet",
+            '  Mon 9 Mar | planned: long: 65min | done: running 6.0km, 47:00, 7:50/km, avg HR 155 (Morning Run)'
+            ' — they said: "cut it short, too hot"',
+            "  Sat 7 Mar | planned: easy: 30min | done: nothing recorded",
+            "  Fri 6 Mar | planned: nothing | done: strength training 1:00:00 (Gym)",
+        ]
+
+    def test_what_is_not_known_is_said_to_be_not_known(self):
+        context = self._context([self._w("2026-03-04", km=8.0, minutes=48.0)])
+        assert "nothing recorded = not known, not skipped." in context
+        assert "From the watch: observations, not conclusions." in context
+
+    def test_their_words_awaiting_an_activity_are_in_front_of_the_coach(self):
+        from uuid import uuid4
+        from trellis.domain_move_models import PendingNote
+        note = PendingNote(id=uuid4(), user_id=uuid4(), on_date=_NOON.date(), words="stopped at 47 minutes", said_at=_NOON)
+        context = self._context([self._w("2026-03-04", km=8.0, minutes=48.0)], held=[note])
+        assert self._section(context, "Their words, awaiting an activity:", "By week") == [
+            '  Tue 10 Mar: "stopped at 47 minutes" (no activity recorded yet)']
+
+    def test_words_that_several_activities_fit_are_to_be_asked_about(self):
+        from dataclasses import replace
+        from uuid import uuid4
+        from trellis.domain_move_models import PendingNote
+        note = PendingNote(id=uuid4(), user_id=uuid4(), on_date=_NOON.date(), words="felt strong", said_at=_NOON)
+        two = [replace(self._w("2026-03-10", km=5.0, minutes=30.0), garmin_activity_id=a) for a in ("a", "b")]
+        assert '"felt strong" (2 activities fit — ask which)' in self._context(two, held=[note])
+
     def test_this_week_so_far_and_the_four_whole_weeks_before_it(self):
-        context = self._context([                                    # today is Tuesday 10 March 2026
-            self._w("2026-03-10", km=5.0, minutes=30.0, hr=150, name="Easy Run", words="legs fine"),
+        context = self._context([
+            self._w("2026-03-10", km=5.0, minutes=30.0, hr=150),
             self._w("2026-03-04", km=8.0, minutes=48.0, hr=152),
-            self._w("2026-02-09", km=6.0, minutes=36.0),              # the first day of the background
-            self._w("2026-02-08", km=42.0, minutes=300.0),            # the day before it
-            self._w("2025-11-02", km=10.0, minutes=60.0),
+            self._w("2026-02-09", km=6.0, minutes=36.0),              # the first day of the five weeks
+            self._w("2026-02-08", km=42.0, minutes=300.0),            # the day before them
         ])
-        block = context[context.index("Done lately"):context.index("The record begins")]
-        assert block.startswith("Done lately — BACKGROUND, 2026-02-09 to 2026-03-10 only.")
-        weeks = block[block.index("By week"):block.index("Latest:")].splitlines()[1:]
+        weeks = self._section(context, "By week, Mon–Sun, recorded time:", "By month")
         assert [w.strip().split(":")[0] for w in weeks] == [
             "9 Mar – 10 Mar (part week", "2 Mar – 8 Mar", "23 Feb – 1 Mar", "16 Feb – 22 Feb", "9 Feb – 15 Feb"]
-        assert "nothing recorded" in weeks[2] and "nothing recorded" in weeks[3]
-        assert "42.0km" not in context                               # the day before the background is not in it
-        assert "  2026-03-10 — 5.0km, 30:00, 6:00/km, avg HR 150: Easy Run — legs fine" in block.splitlines()
-        assert "The record begins 2025-11-02 — any stretch since then can be read with move_get history." in context
+        assert "nothing recorded" in weeks[2] and "42.0km" not in "\n".join(weeks)
+
+    def test_the_months_are_volume_and_say_what_they_cover(self):
+        context = self._context([
+            self._w("2026-03-04", km=8.0, minutes=48.0, hr=152),
+            self._w("2026-02-20", km=12.0, minutes=80.0),
+            self._w("2026-02-08", km=6.0, minutes=40.0),
+            self._w("2026-02-03", "strength_training", minutes=60.0),
+            self._w("2025-12-17", km=5.0, minutes=30.0),
+        ])
+        months = self._section(context, "By month, volume only. The record begins 17 Dec 2025:", "Other days")
+        assert months == [
+            "  Mar 2026 (part: 1–10): running ×1: 8.0km, 48:00",
+            "  Feb 2026: running ×2: 18.0km, 2:00:00, longest 12.0km · strength training ×1: 1:00:00",
+            "  Jan 2026: nothing recorded",
+            "  Dec 2025 (part: 17–31): running ×1: 5.0km, 30:00",
+        ]
+        assert not [m for m in months if "/km" in m or "HR" in m]     # how much, never how fast
+
+    def test_a_month_names_three_sports_and_counts_the_rest(self):
+        kinds = ("running", "running", "running", "cycling", "cycling", "strength_training", "yoga", "hiking")
+        context = self._context([self._w(f"2026-02-{i + 1:02d}", kind, km=5.0, minutes=30.0)
+                                 for i, kind in enumerate(kinds)])
+        assert "  Feb 2026: running ×3: 15.0km, 1:30:00, longest 5.0km · cycling ×2: 10.0km, 1:00:00, longest 5.0km · " in context
+        assert context.count("other ×2") == 1
 
     def test_it_says_what_it_is_not(self):
         context = self._context([self._w("2026-03-04", km=8.0, minutes=48.0)])
-        assert "Figures for one stretch are not figures for another: for other days, or to compare, read them." in context
-
-    def test_nothing_lately_is_said_with_how_far_back_the_record_goes(self):
-        context = self._context([self._w("2025-11-02", km=10.0, minutes=60.0)])
-        assert ("Done lately: nothing recorded from 2026-02-09 to 2026-03-10. "
-                "The record begins 2025-11-02") in context
+        assert "Other days, or a comparison: move_get history. One stretch's figures are never another's." in context
 
     def test_no_record_no_claim(self):
-        assert "Done lately" not in self._context([])
+        assert "Training record" not in self._context([])
 
-    def test_it_is_a_handful_of_lines_not_the_logbook(self):
-        import datetime as dt
-        many = [self._w((dt.date(2026, 3, 10) - dt.timedelta(days=i)).isoformat(), km=5.0, minutes=30.0)
-                for i in range(30)]
-        context = self._context(many)
-        block = context[context.index("Done lately"):context.index("The record begins")]
-        listed = [line for line in block.splitlines() if line[2:6].isdigit()]
-        assert len(listed) == 3 and len(block.splitlines()) <= 12
+    def test_their_words_are_cut_at_a_length_and_the_cut_is_said(self):
+        long = "word " * 80
+        context = self._context([self._w("2026-03-09", km=6.0, minutes=47.0, words=long.strip())])
+        assert "… [cut here]" in context
 
 
 class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:

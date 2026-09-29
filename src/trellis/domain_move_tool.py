@@ -760,26 +760,93 @@ def _fmt_logbook(book, sport: str | None) -> str:
     return "\n".join(lines)
 
 
-_LATEST_IN_BACKGROUND = 3    # workouts named, newest first, under the weeks
+_WORDS_SHOWN = 240       # of their words on a day line; run_detail has them whole
+_SPORTS_IN_A_MONTH = 3   # named in a month line; the rest are counted
 
 
-def _fmt_lately(book, begins: date | None) -> str | None:
-    """The coach's background: what was done lately, week by week, and how far
-    back the record can be read. It says which days it covers and that it is
-    not an answer about any others — a stretch they ask about is READ, and its
-    figures come from that read, never from these."""
-    if begins is None:
+def _fmt_volume(t) -> str:
+    """How much, not how fast: a count, a distance, a time, a longest."""
+    facts = []
+    if t.distance_km:
+        facts.append(f"{t.distance_km}km")
+    if t.minutes:
+        facts.append(_clock(t.minutes))
+    if t.sessions > 1 and t.longest_km:
+        facts.append(f"longest {t.longest_km}km")
+    elif t.sessions > 1 and t.longest_minutes:
+        facts.append(f"longest {_clock(t.longest_minutes)}")
+    return f"{_of(t.sport)} ×{t.sessions}" + (": " + ", ".join(facts) if facts else "")
+
+
+def _fmt_month(month) -> str:
+    name = month.first_day.strftime("%b %Y")
+    if not month.whole:
+        name += f" (part: {month.first_day.day}–{month.last_day.day})"
+    if not month.sports:
+        return f"  {name}: nothing recorded"
+    named, rest = month.sports[:_SPORTS_IN_A_MONTH], month.sports[_SPORTS_IN_A_MONTH:]
+    said = " · ".join(_fmt_volume(t) for t in named)
+    if rest:
+        said += f" · other ×{sum(t.sessions for t in rest)}"
+    return f"  {name}: {said}"
+
+
+def _fmt_done(w) -> str:
+    facts = []
+    if w.distance_km is not None:
+        facts.append(f"{w.distance_km}km")
+    if w.duration_min:
+        facts.append(_clock(w.duration_min))
+    pace = whole_session_pace(w.activity_type, w.distance_km, w.duration_min)
+    if pace:
+        facts.append(_per_km(pace))
+    if w.avg_hr:
+        facts.append(f"avg HR {w.avg_hr}")
+    if w.climb_m:
+        facts.append(f"climb {round(w.climb_m)}m")
+    said = f"{_of(w.activity_type)} " + ", ".join(facts)
+    if w.name:
+        said += f" ({w.name})"
+    if w.user_note:
+        words = w.user_note if len(w.user_note) <= _WORDS_SHOWN else w.user_note[:_WORDS_SHOWN].rstrip() + "… [cut here]"
+        said += f' — they said: "{words}"'
+    return said
+
+
+def _fmt_day(view, today: date) -> str:
+    label = view.day.strftime("%a %-d %b") + (" (today)" if view.day == today else "")
+    planned = "; ".join(f"{p.get('type', 'session')}" + (f": {p['detail']}" if p.get("detail") else "")
+                        for p in view.planned) or "nothing"
+    if view.done:
+        done = "; ".join(_fmt_done(w) for w in view.done)
+    else:
+        done = "nothing recorded yet" if view.day == today else "nothing recorded"
+    return f"  {label} | planned: {planned} | done: {done}"
+
+
+def _fmt_background(bg) -> str | None:
+    """What the coach starts from. Short lines; every figure from the record."""
+    if bg is None:
         return None
-    reach = f"The record begins {begins.isoformat()} — any stretch since then can be read with move_get history."
-    if not book.workouts:
-        return (f"Done lately: nothing recorded from {book.first.isoformat()} to {book.last.isoformat()}. " + reach)
-    lines = [f"Done lately — BACKGROUND, {book.first.isoformat()} to {book.last.isoformat()} only. "
-             "Figures for one stretch are not figures for another: for other days, or to compare, read them.",
-             "By week (Monday to Sunday, newest first; recorded time — walks in it, time paused not):"]
-    lines.extend(_fmt_week(w) for w in book.weeks)
-    lines.append("Latest:")
-    lines.extend(_fmt_workout(w) for w in book.workouts[:_LATEST_IN_BACKGROUND])
-    lines.append(reach)
+    lines = ["Training record. From the watch: observations, not conclusions.",
+             "planned = intention. done = the record. nothing recorded = not known, not skipped."]
+    if bg.days:
+        lines.append(f"Last {len(bg.days)} days with anything planned or done:")
+        lines.extend(_fmt_day(d, bg.today) for d in bg.days)
+    else:
+        lines.append("Nothing planned or done in the last 14 days.")
+    if bg.awaiting:
+        lines.append("Their words, awaiting an activity:")
+        for note, fits in bg.awaiting:
+            state = "no activity recorded yet" if fits == 0 else f"{fits} activities fit — ask which"
+            lines.append(f'  {note.on_date.strftime("%a %-d %b")}: "{note.words}" ({state})')
+    if any(w.sports for w in bg.weeks):
+        lines.append("By week, Mon–Sun, recorded time:")
+        lines.extend(_fmt_week(w) for w in bg.weeks)
+    if bg.months:
+        lines.append(f"By month, volume only. The record begins {bg.begins.strftime('%-d %b %Y')}:")
+        lines.extend(_fmt_month(m) for m in bg.months)
+    lines.append("Other days, or a comparison: move_get history. One stretch's figures are never another's.")
     return "\n".join(lines)
 
 
@@ -946,11 +1013,11 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
         # not evidence. Without this the coach met every conversation with the
         # plan, the readiness numbers, and nothing of the running itself.
         try:
-            lately = _fmt_lately(move_service.lately(user_id, now=now), move_service.record_begins(user_id))
-            if lately:
-                parts.append(lately)
+            record = _fmt_background(move_service.background(user_id, now=now))
+            if record:
+                parts.append(record)
         except Exception:
-            _log.warning("training_context: recent training failed", exc_info=True)
+            _log.warning("training_context: training record failed", exc_info=True)
 
         # Unfinished business is a RECORD, not something to remember: a proposal
         # they haven't answered is shown until they do.

@@ -14,7 +14,10 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from trellis.domain_move_models import Logbook, PendingNote, PlanProposal, RunLog, SportTotal, TrainingPlan, WeekTotal
+from trellis.domain_move_models import (
+    Background, DayView, Logbook, MonthTotal, PendingNote, PlanProposal, RunLog, SportTotal,
+    TrainingPlan, WeekTotal,
+)
 from trellis.domain_move_repo import TrainingRepository
 
 _log = logging.getLogger(__name__)
@@ -82,6 +85,8 @@ _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
 _RECENT_DAYS = 28        # the stretch read when no days are named
 _WEEKS_OF_BACKGROUND = 4 # whole weeks, before this one, that ride the coach's context
+_DAYS_OF_BACKGROUND = 14 # days shown one by one, planned beside done
+_MONTHS_OF_BACKGROUND = 12
 _PACED = ("run", "walk", "hik")   # the sports spoken of in minutes per km
 _PACE_NEEDS_M = 200      # a pace over less ground than this is noise; its time and distance are still given
 _MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
@@ -315,16 +320,38 @@ class MoveService:
         return Logbook(first=first, last=last, workouts=tuple(found),
                        totals=by_sport(found), weeks=by_week(found, first, last))
 
-    def lately(self, user_id: UUID, *, now: datetime) -> Logbook:
-        """This week so far and the whole weeks before it — what the coach is
-        given as background, so it never starts from the plan alone."""
+    def background(self, user_id: UUID, *, now: datetime) -> Background | None:
+        """What the coach starts from: recent days, planned beside done; the
+        weeks; the months. None: nothing was ever recorded."""
+        begins = self._repo.first_workout_day(user_id)
+        if begins is None:
+            return None
         today = now.astimezone(self._tz).date()
         monday = today - timedelta(days=today.weekday())
-        return self.logbook(user_id, now=now, first=monday - timedelta(weeks=_WEEKS_OF_BACKGROUND), last=today)
-
-    def record_begins(self, user_id: UUID) -> date | None:
-        """The first day anything was recorded — how far back a read can reach."""
-        return self._repo.first_workout_day(user_id)
+        far = max(begins, (today.replace(day=1) - timedelta(days=31 * (_MONTHS_OF_BACKGROUND - 1))).replace(day=1))
+        every = self._repo.workouts_between(user_id, far, today, limit=_LOGBOOK_CEILING)
+        since = today - timedelta(days=_DAYS_OF_BACKGROUND - 1)
+        planned: dict[date, list[dict]] = {}
+        for session in self.week_sessions(user_id):
+            try:
+                planned.setdefault(date.fromisoformat(str(session.get("date"))), []).append(session)
+            except ValueError:
+                continue
+        done: dict[date, list[RunLog]] = {}
+        for w in every:
+            done.setdefault(w.ran_on, []).append(w)
+        days = tuple(
+            DayView(day=d, planned=tuple(planned.get(d, ())), done=tuple(done.get(d, ())))
+            for d in (today - timedelta(days=i) for i in range(_DAYS_OF_BACKGROUND))
+            if d in planned or d in done
+        )
+        first_week = monday - timedelta(weeks=_WEEKS_OF_BACKGROUND)
+        return Background(
+            today=today, begins=begins, days=days,
+            weeks=by_week([w for w in every if w.ran_on >= first_week], max(first_week, begins), today),
+            months=by_month(every, far, today),
+            awaiting=tuple((note, len(fits)) for note, fits in self.held_words(user_id)),
+        )
 
     def _workout_on(self, user_id: UUID, on_date: date, sport: str | None) -> RunLog | None:
         """The ONE activity recorded that day — the single way a workout is
@@ -847,7 +874,26 @@ def by_sport(workouts: list[RunLog]) -> tuple[SportTotal, ...]:
             avg_hr=int(round(sum(w.avg_hr * w.duration_min for w in hearts)
                              / sum(w.duration_min for w in hearts))) if hearts else None,
             hr_known=len(hearts),
+            longest_km=max((w.distance_km for w in far), default=None),
+            longest_minutes=max((w.duration_min for w in timed), default=None),
         ))
+    return tuple(out)
+
+
+def by_month(workouts: list[RunLog], first: date, last: date) -> tuple[MonthTotal, ...]:
+    """The stretch month by month, newest first. Every month in it, an empty
+    one included. A month only partly covered says which days it has."""
+    held: dict[date, list[RunLog]] = {}
+    for w in workouts:
+        held.setdefault(w.ran_on.replace(day=1), []).append(w)
+    out = []
+    month = last.replace(day=1)
+    while month >= first.replace(day=1):
+        ends = (month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        lo, hi = max(month, first), min(ends, last)
+        out.append(MonthTotal(first_day=lo, last_day=hi, whole=(lo == month and hi == ends),
+                              sports=by_sport(held.get(month, []))))
+        month = (month - timedelta(days=1)).replace(day=1)
     return tuple(out)
 
 
