@@ -541,3 +541,58 @@ class TestGuardianNews:
         assert captured["order-by"] == "newest"
         assert "from-date" not in captured          # no hidden window — the model decides scope
         assert out.results[0].snippet.startswith("UK news · 2026-09-15")
+
+
+class TestEarlierConversationCanBeReadBack:
+    """A busy day pushed the morning out of the context window, and what was
+    said that morning could not be read again."""
+
+    class _History:
+        def __init__(self, turns): self.turns = turns
+        def between(self, user_id, since, until, *, limit):
+            from types import SimpleNamespace
+            found = [SimpleNamespace(role=r, content=c, created_at=at) for at, r, c in self.turns if since <= at < until]
+            return found[-limit:], len(found)
+
+    def _read(self, turns, **asked):
+        from datetime import timezone
+        from uuid import uuid4
+        from trellis.domain_focus_tool import handle_recall
+        return handle_recall(uuid4(), asked, None, memory=None, history=self._History(turns), tz=timezone.utc)
+
+    @staticmethod
+    def _at(day, hour, minute=0):
+        from datetime import datetime, timezone
+        return datetime(2026, 3, day, hour, minute, tzinfo=timezone.utc)
+
+    def test_a_day_is_read_word_for_word_in_order(self):
+        out = self._read([(self._at(9, 10, 2), "user", "What if I took it easier?"),
+                          (self._at(9, 10, 3), "assistant", "That could be the more direct route."),
+                          (self._at(10, 9), "user", "Morning.")], since="2026-03-09")
+        assert out.splitlines()[1:] == ["  9 Mar 10:02 THEY: What if I took it easier?",
+                                        "  9 Mar 10:03 YOU: That could be the more direct route."]
+
+    def test_what_trellis_said_is_marked_as_only_that(self):
+        out = self._read([(self._at(9, 10), "assistant", "Easier is better.")], since="2026-03-09")
+        assert "YOU said = only what you said: not agreed, not a fact, unless a record says so." in out.splitlines()[0]
+
+    def test_words_narrow_it(self):
+        turns = [(self._at(9, 10), "user", "The boiler needs servicing."), (self._at(9, 11), "user", "Shall I run easier?")]
+        out = self._read(turns, since="2026-03-09", query="easier")
+        assert "easier" in out and "boiler" not in out
+
+    def test_more_than_is_shown_is_said(self):
+        from datetime import timedelta
+        turns = [(self._at(9, 8) + timedelta(minutes=i), "user", f"message {i}") for i in range(55)]
+        out = self._read(turns, since="2026-03-09")
+        assert out.splitlines()[-1].startswith("The latest 40 turns are shown — the stretch holds more.")
+        assert "message 54" in out and "message 14" not in out
+
+    def test_a_long_turn_is_cut_and_the_cut_is_said(self):
+        out = self._read([(self._at(9, 10), "user", "word " * 400)], since="2026-03-09")
+        assert out.rstrip().endswith("… [cut here]")
+
+    def test_an_empty_day_and_a_bad_date_are_said(self):
+        assert self._read([], since="2026-03-09") == "Nothing on record for 2026-03-09."
+        assert self._read([], since="yesterday") == "since and until are days: YYYY-MM-DD."
+        assert self._read([], until="2026-03-09") == "until needs since — the first day."

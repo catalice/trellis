@@ -415,7 +415,8 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     # Recall is Trellis-wide, so it's always available (like brain_dump).
     always_tools.append((
         RECALL_TOOL,
-        lambda uid, inp, now: handle_recall(uid, inp, now, memory=memory),
+        lambda uid, inp, now: handle_recall(uid, inp, now, memory=memory, history=history,
+                                            tz=settings.timezone),
     ))
 
     assembler = Assembler(

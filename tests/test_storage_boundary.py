@@ -73,6 +73,19 @@ class TestActivitySplitsSurviveStorage:
         assert repo.get_activity_detail(pg_user, "a2")["splits"] == raw["splits"]
 
 
+class TestConversationReadBack:
+    def test_a_stretch_comes_back_in_order_with_its_size(self, pg_database, pg_user):
+        from datetime import datetime, timedelta, timezone
+        from trellis.core_history import PostgresConversationHistory
+        history = PostgresConversationHistory(pg_database, timezone.utc)
+        for i in range(5):
+            history.append(pg_user, "user" if i % 2 == 0 else "assistant", f"turn {i}")
+        now = datetime.now(timezone.utc)
+        turns, held = history.between(pg_user, now - timedelta(hours=1), now + timedelta(hours=1), limit=3)
+        assert [t.content for t in turns] == ["turn 2", "turn 3", "turn 4"] and held == 5
+        assert history.between(pg_user, now + timedelta(days=1), now + timedelta(days=2), limit=3) == ([], 0)
+
+
 class TestWordsAwaitingAnActivity:
     def test_held_until_attached_and_attached_once(self, pg_database, pg_user):
         from datetime import date as _date, datetime, timezone

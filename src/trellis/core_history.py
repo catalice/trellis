@@ -108,6 +108,22 @@ class PostgresConversationHistory:
             for row in reversed(rows)
         ]
 
+    def between(self, user_id: UUID, since: datetime, until: datetime, *, limit: int) -> tuple[list[ConversationTurn], int]:
+        """What was said from `since` up to `until`, oldest first: the newest
+        `limit` of it, and how many turns the stretch holds in all."""
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, user_id, role, content, created_at, COUNT(*) OVER () FROM conversation_turns"
+                    " WHERE user_id = %s AND created_at >= %s AND created_at < %s"
+                    " ORDER BY created_at DESC LIMIT %s",
+                    (user_id, since, until, limit),
+                )
+                rows = cur.fetchall()
+        turns = [ConversationTurn(id=r[0], user_id=r[1], role=r[2], content=r[3], created_at=r[4])
+                 for r in reversed(rows)]
+        return turns, (rows[0][5] if rows else 0)
+
     # --- Telegram message registry (chat sweep) ----------------------------
 
     def record_telegram_message(self, chat_id: int, message_id: int) -> None:

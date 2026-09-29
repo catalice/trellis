@@ -24,8 +24,9 @@ from trellis.infra_router import Embedder, SemanticRouter
 _log = logging.getLogger(__name__)
 
 _HISTORY_TURNS = 10           # onboarding only; the main path is time-based
-_WINDOW_HOURS = 24            # verbatim memory = the last day (the user's design) ...
+_WINDOW_HOURS = 48            # verbatim memory reaches past one night ...
 _WINDOW_CAP = 60              # ... capped so a wild day can't run away
+_TURNS_KEPT = 3000            # on record to be read back (recall since=); older is summary only
 _SUMMARISE_AFTER = 20
 _SAME_CONVERSATION = timedelta(minutes=45)   # a bare reply this soon after answers the previous turn
 
@@ -358,10 +359,9 @@ class Assembler:
             return
         # Prune BEFORE summarising: the summariser stores the current turn_count
         # as the cursor, so pruning must happen first or the stored cursor sits
-        # above the post-prune count and silently doubles the interval. 500 kept
-        # turns ≫ the 10-turn context window + 40-turn summary window.
+        # above the post-prune count and silently doubles the interval.
         try:
-            self._history.prune(user_id, keep=500)
+            self._history.prune(user_id, keep=_TURNS_KEPT)
         except Exception:
             _log.warning("history prune failed", exc_info=True)
         # Big-brain turns route empty; summarise them under the default domain

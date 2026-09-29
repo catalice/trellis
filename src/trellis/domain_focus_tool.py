@@ -10,7 +10,7 @@ from __future__ import annotations
 import difflib
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Callable
 from uuid import UUID
 
@@ -939,19 +939,61 @@ RECALL_TOOL: dict = {
         "Search their own brain by meaning — captures, efforts and seeds that "
         "relate to a query without sharing its words. For 'have I thought about "
         "this before', or when a new idea might echo a thread they already hold. "
-        "Memory, not the web."
+        "Memory, not the web. "
+        "With since: the conversation of those days instead, word for word — for what was said "
+        "once it has left your context. Read it before saying what was or wasn't said."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
             "query": {
                 "type": "string",
-                "description": "The idea to find relatives of. A phrase beats a single word.",
+                "description": "The idea to find relatives of. A phrase beats a single word. With since: only turns holding these words.",
             },
+            "since": {"type": "string", "description": "conversation: YYYY-MM-DD, first day."},
+            "until": {"type": "string", "description": "conversation: YYYY-MM-DD, last day. Default: the same day."},
         },
-        "required": ["query"],
     },
 }
+
+_TURNS_READ_BACK = 40    # of a stretch of conversation; more is said, not hidden
+_TURN_SHOWN = 600        # characters of one turn
+
+
+def _conversation(user_id: UUID, input_dict: dict, *, history, tz) -> str:
+    """What was said on those days. Theirs is theirs; Trellis's is only what it said."""
+    from datetime import date as _date, time as _time, timedelta
+    try:
+        since = _date.fromisoformat(str(input_dict.get("since") or "").strip())
+        raw_until = str(input_dict.get("until") or "").strip()
+        until = _date.fromisoformat(raw_until) if raw_until else since
+    except ValueError:
+        return "since and until are days: YYYY-MM-DD."
+    if until < since:
+        return f"until ({until.isoformat()}) is before since ({since.isoformat()})."
+    if history is None:
+        return "The conversation record can't be read here."
+    turns, held = history.between(
+        user_id, datetime.combine(since, _time.min, tzinfo=tz),
+        datetime.combine(until + timedelta(days=1), _time.min, tzinfo=tz), limit=_TURNS_READ_BACK * 5)
+    words = [w for w in str(input_dict.get("query") or "").lower().split() if len(w) > 2]
+    if words:
+        turns = [t for t in turns if all(w in t.content.lower() for w in words)]
+    span = since.isoformat() if since == until else f"{since.isoformat()} to {until.isoformat()}"
+    if not turns:
+        return f"Nothing on record for {span}" + (" with those words." if words else ".")
+    shown = turns[-_TURNS_READ_BACK:]
+    lines = [f"Conversation, {span}, oldest first. THEY said = theirs. YOU said = only what you said: "
+             "not agreed, not a fact, unless a record says so."]
+    for t in shown:
+        text = " ".join(t.content.split())
+        if len(text) > _TURN_SHOWN:
+            text = text[:_TURN_SHOWN].rstrip() + "… [cut here]"
+        who = "THEY" if t.role == "user" else "YOU"
+        lines.append(f"  {t.created_at.astimezone(tz).strftime('%-d %b %H:%M')} {who}: {text}")
+    if len(shown) < len(turns) or (not words and held > len(turns)):
+        lines.append(f"The latest {len(shown)} turns are shown — the stretch holds more. Narrow the days or add words.")
+    return "\n".join(lines)
 
 
 def handle_focus_add(
@@ -1150,10 +1192,16 @@ def handle_recall(
     now: datetime,
     *,
     memory,
+    history=None,
+    tz=timezone.utc,
 ) -> str:
+    if str(input_dict.get("since") or "").strip():
+        return _conversation(user_id, input_dict, history=history, tz=tz)
+    if str(input_dict.get("until") or "").strip():
+        return "until needs since — the first day."
     query = str(input_dict.get("query", "")).strip()
     if not query:
-        return "query is required."
+        return "query is required, or since for a day's conversation."
     matches = memory.recall(user_id, query)
     if matches is None:
         return "Semantic recall is unavailable right now (embeddings aren't configured)."
