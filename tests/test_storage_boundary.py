@@ -118,6 +118,30 @@ class TestWordsAwaitingAnActivity:
         repo.attach_note(note, "g1", said)
         assert self._on_the_run(pg_database, pg_user) == "new shoes — the route was hilly"
 
+    def test_words_are_added_to_the_note_as_it_is_now(self, pg_database, pg_user):
+        repo, _, _ = self._repo_and_notes(pg_database, pg_user)
+        assert repo.append_words(pg_user, "g1", "stopped short, legs heavy") == "stopped short, legs heavy"
+        assert repo.append_words(pg_user, "g1", "Legs Heavy") == "stopped short, legs heavy"      # already said
+        assert repo.append_words(pg_user, "g1", "very hot") == "stopped short, legs heavy — very hot"
+        assert repo.append_words(pg_user, "no-such-activity", "anything") is None
+
+    def test_naming_the_activity_with_a_shortened_repeat_keeps_the_whole_account(self, pg_database, pg_user):
+        """Through the service and the real store: the reviewed reproduction."""
+        from datetime import date as _date, timedelta
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_service import MoveService
+        repo, (note,), said = self._repo_and_notes(pg_database, pg_user, "stopped short, legs heavy")
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE pending_workout_notes SET sport = NULL WHERE id = %s", (note.id,))
+            cur.execute("INSERT INTO garmin_activities (user_id, activity_id, name, activity_type, start_time_epoch_seconds)"
+                        " VALUES (%s, 'gym', 'Gym', 'strength_training', %s)", (pg_user, int(said.timestamp()) - 1800))
+        move = MoveService(repo, None, ZoneInfo("UTC"))
+        assert move.attach_held_words(pg_user, now=said + timedelta(hours=1)) == []      # two fit: it waits
+        updated = move.annotate_workout(pg_user, _date(2026, 3, 10), "legs heavy", sport="run")
+        assert updated.user_note == "stopped short, legs heavy"
+        assert self._on_the_run(pg_database, pg_user) == "stopped short, legs heavy"
+        assert repo.held_notes(pg_user) == []
+
     def test_an_activity_that_is_not_there_leaves_the_note_waiting(self, pg_database, pg_user):
         repo, (note,), said = self._repo_and_notes(pg_database, pg_user, "stopped short")
         with pytest.raises(LookupError):

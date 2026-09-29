@@ -34,6 +34,7 @@ class TrainingRepository(Protocol):
     def held_notes(self, user_id: UUID) -> list[PendingNote]: ...
     def attach_note(self, note: PendingNote, activity_id: str, at: datetime) -> bool: ...
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool: ...
+    def append_words(self, user_id: UUID, activity_id: str, words: str) -> str | None: ...
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None: ...
     def record_watch_push(self, user_id: UUID, on_date: date, name: str, workout_id: str) -> None: ...
     def save_proposal(self, proposal: PlanProposal) -> PlanProposal: ...
@@ -49,6 +50,17 @@ _ACTIVITY_COLS = (
     "start_time_epoch_seconds, distance_meters, average_heart_rate, "
     "maximum_heart_rate, elevation_gain_meters, "
     "duration_milliseconds, user_note, updated_at FROM garmin_activities"
+)
+
+
+# Their words are added to the note AS IT IS NOW, in the database. A write
+# worked out from a copy read earlier replaced what had landed in between.
+_APPEND_WORDS = (
+    "UPDATE garmin_activities SET updated_at = NOW(), user_note = CASE"
+    "   WHEN COALESCE(user_note, '') = '' THEN %s"
+    "   WHEN POSITION(LOWER(%s) IN LOWER(user_note)) > 0 THEN user_note"
+    "   ELSE user_note || ' — ' || %s END"
+    " WHERE user_id = %s AND activity_id = %s RETURNING user_note"
 )
 
 
@@ -164,17 +176,19 @@ class PostgresMoveRepository:
                 )
                 if cur.rowcount != 1:
                     return False
-                cur.execute(
-                    "UPDATE garmin_activities SET updated_at = NOW(), user_note = CASE"
-                    "   WHEN COALESCE(user_note, '') = '' THEN %s"
-                    "   WHEN POSITION(LOWER(%s) IN LOWER(user_note)) > 0 THEN user_note"
-                    "   ELSE user_note || ' — ' || %s END"
-                    " WHERE user_id = %s AND activity_id = %s",
-                    (note.words, note.words, note.words, note.user_id, activity_id),
-                )
+                cur.execute(_APPEND_WORDS, (note.words, note.words, note.words, note.user_id, activity_id))
                 if cur.rowcount != 1:
                     raise LookupError(f"no activity {activity_id} to attach to")      # rolls the claim back
         return True
+
+    def append_words(self, user_id: UUID, activity_id: str, words: str) -> str | None:
+        """Their words added to the note as it is now. Words already in it are
+        not added twice. Returns the note as it now reads; None: no such activity."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(_APPEND_WORDS, (words, words, words, user_id, activity_id))
+                row = cur.fetchone()
+                return row[0] if row else None
 
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool:
         with self._db.connect() as conn:

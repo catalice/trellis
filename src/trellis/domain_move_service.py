@@ -418,21 +418,21 @@ class MoveService:
             _log.warning("annotate: settling held words failed", exc_info=True)
 
     def _add_words(self, user_id: UUID, workout: RunLog, said: str) -> RunLog | None:
-        """Append to their words on one activity. None: the write did not land."""
+        """Append to their words on one activity. None: the write did not land.
+        The store does the appending, to the note as it is NOW — `workout` may
+        be a copy read before something else landed. Words already there are
+        not added twice (against THEIR words only, never the activity's name)."""
         clean = said.strip()
         if not clean:
             return workout
-        # Dedup against THEIR OWN words only — the composed note includes the
-        # Garmin activity name, so "running" as an annotation matched "Morning
-        # Running" and was silently dropped while the handler said "updated".
-        if clean.lower() in (workout.user_note or "").lower():
-            return workout
-        words = f"{workout.user_note} — {clean}" if workout.user_note else clean
-        if not self._repo.set_user_note(user_id, workout.garmin_activity_id, words):
+        words = self._repo.append_words(user_id, workout.garmin_activity_id, clean)
+        if words is None:
             return None
         self._project_plan(user_id)
+        was = f" — {workout.user_note}" if workout.user_note else ""
+        named = workout.note[:-len(was)] if was and workout.note.endswith(was) else workout.note
         from dataclasses import replace as _replace
-        return _replace(workout, user_note=words, note=f"{workout.note} — {clean}")
+        return _replace(workout, user_note=words, note=f"{named} — {words}")
 
     # -- their words, said before the watch delivered the workout ---------------
 

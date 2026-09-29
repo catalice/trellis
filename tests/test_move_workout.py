@@ -304,6 +304,14 @@ class TestAnnotateWorkout(unittest.TestCase):
                 return True
             return False
 
+        def append_words(self, user_id, activity_id, words):
+            if activity_id not in self._w:
+                return None
+            now = self._w[activity_id].user_note or ""
+            if words.lower() not in now.lower():
+                self.set_user_note(user_id, activity_id, f"{now} — {words}" if now else words)
+            return self._w[activity_id].user_note
+
         def get(self, user_id): return None
         def upsert(self, record): return record
 
@@ -895,6 +903,14 @@ class TestMoveUpdateFold(unittest.TestCase):
                         self.workouts[i] = dataclasses.replace(x, user_note=note, note=f"{x.note} — {note}")
                         return True
                 return False
+            def append_words(self, user_id, activity_id, words):
+                for x in self.workouts:
+                    if x.garmin_activity_id == activity_id:
+                        now = x.user_note or ""
+                        if words.lower() not in now.lower():
+                            self.set_user_note(user_id, activity_id, f"{now} — {words}" if now else words)
+                        return next(y.user_note for y in self.workouts if y.garmin_activity_id == activity_id)
+                return None
 
         class _Goals:
             def list_training_goals(self, uid): return []
@@ -1199,6 +1215,12 @@ class TestReadingTheLogbookByDate:
         def set_user_note(self, user_id, activity_id, note):
             self.notes[activity_id] = note
             return True
+
+        def append_words(self, user_id, activity_id, words):
+            now = self.notes.get(activity_id) or ""
+            if words.lower() not in now.lower():
+                self.notes[activity_id] = f"{now} — {words}" if now else words
+            return self.notes[activity_id]
 
         def get(self, user_id): return None
 
@@ -1639,15 +1661,19 @@ class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
         def held_notes(self, user_id):
             return list(self.held)
 
+        def append_words(self, user_id, activity_id, words):
+            """As the database does it: onto the note as it is NOW."""
+            now = self.notes.get(activity_id) or next(
+                (w.user_note for w in self.workouts if w.garmin_activity_id == activity_id), None) or ""
+            if words.lower() not in now.lower():
+                self.set_user_note(user_id, activity_id, f"{now} — {words}" if now else words)
+            return self.notes.get(activity_id, now)
+
         def attach_note(self, note, activity_id, at):
-            """As the database does it: appended to what is there NOW."""
             if note.id not in {n.id for n in self.held}:
                 return False
             self.held = [n for n in self.held if n.id != note.id]
-            now = self.notes.get(activity_id) or next(
-                (w.user_note for w in self.workouts if w.garmin_activity_id == activity_id), None) or ""
-            if note.words.lower() not in now.lower():
-                self.set_user_note(note.user_id, activity_id, f"{now} — {note.words}" if now else note.words)
+            self.append_words(note.user_id, activity_id, note.words)
             return True
 
         def set_user_note(self, user_id, activity_id, note):
@@ -1761,6 +1787,35 @@ class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
         self._say(svc, "stopped short, legs heavy", sport="run")
         assert self.repo.notes == {"run": "stopped short, legs heavy"}
         assert svc.held_words(uuid.uuid4()) == []
+
+    def test_a_shortened_repeat_does_not_shorten_their_account(self):
+        """Naming the run, the model repeated only "legs heavy". The whole note
+        was attached — then replaced, from a copy read earlier, by the repeat."""
+        svc = self._service()
+        self._say(svc, "stopped short, legs heavy")
+        self.repo.workouts = [self._run("run", hour=9), self._run("gym", hour=10, kind="strength_training", name="Gym")]
+        out = self._say(svc, "legs heavy", sport="run")
+        assert self.repo.notes == {"run": "stopped short, legs heavy"}
+        assert "stopped short, legs heavy" in str(out)
+        assert svc.held_words(uuid.uuid4()) == []
+
+    def test_a_longer_repeat_keeps_both(self):
+        svc = self._service()
+        self._say(svc, "legs heavy")
+        self.repo.workouts = [self._run("run", hour=9), self._run("gym", hour=10, kind="strength_training", name="Gym")]
+        self._say(svc, "legs heavy from the first kilometre", sport="run")
+        assert self.repo.notes == {"run": "legs heavy — legs heavy from the first kilometre"}
+        assert svc.held_words(uuid.uuid4()) == []
+
+    def test_a_note_is_added_to_what_is_stored_not_to_the_copy_in_hand(self):
+        from dataclasses import replace
+        svc = self._service()
+        self.repo.workouts = [self._run("run", hour=9)]
+        in_hand = self.repo.workouts[0]                                        # read before anything landed
+        self.repo.set_user_note(in_hand.user_id, "run", "stopped short")        # something lands
+        updated = svc._add_words(uuid.uuid4(), in_hand, "very hot")
+        assert self.repo.notes == {"run": "stopped short — very hot"}
+        assert updated.user_note == "stopped short — very hot"
 
     def test_a_different_note_on_the_other_activity_leaves_the_words_waiting(self):
         svc = self._service()
