@@ -20,6 +20,7 @@ A free day is not a session owed.
 A missed or shortened session is not a debt to move.
 When their week changes, reconsider the week.
 What was agreed stands until they change it.
+When they settle on an approach, put it to them as a direction, that turn.
 
 Data
 Training record = what the watch recorded + their words on it.

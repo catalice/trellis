@@ -216,8 +216,8 @@ class TestWhatTheSoftwareGuarantees:
         build, user, *_ = app
         wiring = seen["wiring"]
         move = wiring.move_service
-        held = move.propose_plan(user, plan={"direction": {"what": "back to the full plan", "why": "a settled week"}},
-                                 replace_week=False, now=DAY_2)
+        (held,) = move.propose_plan(user, plan={"direction": {"what": "back to the full plan", "why": "a settled week"}},
+                                    replace_week=False, now=DAY_2)
         wiring.decisions.decide(user, f"plan:store:{held.id}", DAY_2 + timedelta(minutes=1))
         assert move.get_plan(user).plan["direction"]["what"] == "back to the full plan"
 

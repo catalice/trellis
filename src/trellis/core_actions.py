@@ -40,13 +40,15 @@ class ActionResult(str):
     status: Status
     correctable: bool
     only_version: "OnlyVersion | None"      # see done()
+    beside: "Beside | None"                 # see done()
 
     def __new__(cls, text: str, status: Status = Status.SUCCEEDED, correctable: bool = False,
-                only_version: "OnlyVersion | None" = None) -> "ActionResult":
+                only_version: "OnlyVersion | None" = None, beside: "Beside | None" = None) -> "ActionResult":
         result = super().__new__(cls, text)
         result.status = status
         result.correctable = correctable
         result.only_version = only_version
+        result.beside = beside
         return result
 
 
@@ -61,9 +63,99 @@ class OnlyVersion:
     introduction: str
 
 
-def done(text: str, only_version: OnlyVersion | None = None) -> ActionResult:
+@dataclass(frozen=True)
+class Decision:
+    """Something waiting for their press: the text they are shown and the
+    buttons under it — (label, data). `data` comes back to `decide`."""
+    ref: UUID
+    text: str
+    buttons: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class Pressed:
+    """What a press came to. `buttons_stay`: nothing ran and the proposal is
+    still open, so the same buttons are the way to try again — a front end must
+    not take them away. False: it is settled (or can't be offered again safely)."""
+    text: str
+    buttons_stay: bool = False
+
+
+class Decisions:
+    """Every kind of approval behind one seam. A front end asks what is
+    `waiting`, says it was `delivered`, and brings a press to `decide`; each
+    kind answers for its own, told apart by the prefix of its button data."""
+
+    def __init__(self, *kinds) -> None:
+        self._kinds = kinds
+
+    def waiting(self, user_id: UUID) -> list[Decision]:
+        return [d for kind in self._kinds for d in kind.waiting(user_id)]
+
+    def delivered(self, user_id: UUID, decision: Decision, now: datetime) -> None:
+        self._for(decision.buttons[0][1] if decision.buttons else "").delivered(user_id, decision, now)
+
+    def decide(self, user_id: UUID, data: str, now: datetime) -> Pressed:
+        kind = self._for(data)
+        if kind is None:
+            return Pressed("That button isn't one I recognise. Nothing was changed.")
+        return kind.decide(user_id, data, now)
+
+    def _for(self, data: str):
+        return next((k for k in self._kinds if data.split(":", 1)[0] == k.PREFIX), None)
+
+
+def press_on_record(log, tool: str, sent: dict, run, after_error) -> "tuple[ActionResult | None, bool]":
+    """One press, on the record BEFORE it runs, like any action that changes
+    something. Returns (what it came to, whether the buttons stay).
+    (None, True): it could not be recorded, so it did not run."""
+    handle = None
+    if log is not None:
+        try:
+            handle = log.begin(tool, sent)
+        except Exception:
+            _log.warning("action log begin failed", exc_info=True)
+        if handle is None:
+            return None, True
+    try:
+        result, stay = run(), False
+    except Exception:
+        _log.warning("%s failed", tool, exc_info=True)
+        result, stay = after_error()
+    if log is not None:
+        try:
+            log.finish(handle, result.status, result.splitlines()[0][:200])
+        except Exception:
+            _log.warning("action log finish failed", exc_info=True)
+    return result, stay
+
+
+NOT_ON_RECORD = Pressed("I couldn't put that on record, so I haven't done it. Nothing was changed — "
+                        "the buttons are still there; press again in a moment.", buttons_stay=True)
+
+
+@dataclass(frozen=True)
+class Beside:
+    """Something for them to decide reaches them separately, and the reply is
+    sent WITH it: an agreement or a rule is one short statement, not a
+    schedule whose details prose can quietly restate. `closing` follows the
+    reply, word for word — what they press under is the record, not the prose."""
+    closing: str
+
+
+def done(text: str, only_version: OnlyVersion | None = None, beside: Beside | None = None) -> ActionResult:
     """It happened. A tool that changes something must say so explicitly."""
-    return ActionResult(text, Status.SUCCEEDED, only_version=only_version)
+    return ActionResult(text, Status.SUCCEEDED, only_version=only_version, beside=beside)
+
+
+def closing_lines(actions: list["ActionRecord"]) -> str:
+    """The fixed lines that follow a reply sent beside a decision, each once."""
+    lines: list[str] = []
+    for a in actions:
+        rule = a.beside if a.status is Status.SUCCEEDED else None
+        if rule is not None and rule.closing not in lines:
+            lines.append(rule.closing)
+    return "\n".join(lines)
 
 
 def in_place_of_the_reply(rule: OnlyVersion, actions: list["ActionRecord"]) -> str:
@@ -112,6 +204,7 @@ class ActionRecord:
     correctable: bool = False                 # a refusal of the request as sent (see refused())
     summary: str = ""                         # first line of what the handler said
     only_version: "OnlyVersion | None" = None   # this turn only; not stored
+    beside: "Beside | None" = None              # this turn only; not stored
     changes_things: bool = True                 # False for a read-only tool (this turn only; not stored)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished_at: datetime | None = None

@@ -32,6 +32,7 @@ class PlanProposal:
     created_at: datetime
     delivered_at: datetime | None = None   # reached them with its buttons
     resolved_at: datetime | None = None
+    kind: str = "week"                     # week | direction — each waits for its own answer
 
 
 @dataclass(frozen=True)

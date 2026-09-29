@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 from trellis.core_actions import (
-    ActionLog, ActionRecord, InMemoryActionLog, Status, failed, in_place_of_the_reply, receipt, status_of, unknown,
+    ActionLog, ActionRecord, InMemoryActionLog, Status, closing_lines, failed, in_place_of_the_reply, receipt,
+    status_of, unknown,
 )
 from trellis.core_model import ModelConnector, ModelReply, SystemPrompt, ToolOutcome, Turn
 
@@ -174,7 +175,10 @@ class Oracle:
             text = in_place_of_the_reply(deciding[-1], done or [])
         elif correction:
             text = self._rewritten(text, correction)
-        text = "\n\n".join(part for part in (text, correction) if part)
+        # A decision that goes out BESIDE the reply: the reply is sent, and a
+        # fixed line says where the record they will press under is.
+        beside = "" if deciding else closing_lines(done or [])
+        text = "\n\n".join(part for part in (text, beside, correction) if part)
         return OracleResult(text, tuple(calls), tuple(done or ()))
 
     def _rewritten(self, draft: str, correction: str) -> str:
@@ -225,6 +229,7 @@ class Oracle:
         record.status, record.summary = status, summary
         record.correctable = bool(getattr(result, "correctable", False))
         record.only_version = getattr(result, "only_version", None) if status is Status.SUCCEEDED else None
+        record.beside = getattr(result, "beside", None) if status is Status.SUCCEEDED else None
         record.changes_things = changes_things
         done.append(record)
         if handle is not None:

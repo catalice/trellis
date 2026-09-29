@@ -65,6 +65,11 @@ class FakeEmbedder:
 class FakePreferencesRepository:
     def __init__(self):
         self.rules: list[dict] = []
+        self.waiting: list = []
+
+    def hold(self, proposal):
+        self.waiting.append(proposal)
+        return proposal
 
     def list_rules(self, user_id, domain=None):
         return list(self.rules)
@@ -207,12 +212,13 @@ class TestContextAndPreferenceHandlers(unittest.TestCase):
         self.assertIn("Not saved", out)
         self.assertEqual("Short rule", self.prefs.rules[0]["rule"])
 
-    def test_preference_repeating_the_constitution_is_saved_and_named(self):
+    def test_preference_repeating_the_constitution_is_proposed_and_named(self):
         out = handle_save_preferences(self.user_id, {"action": "add", "text": "Never invent data please"},
                                       self.NOW, preferences_repository=self.prefs, guard=self.guard)
-        self.assertIn("Rule saved", out)
+        self.assertIn("PROPOSED — NOT ACTIVE", out)
         self.assertIn("Never invent data", out)
-        self.assertEqual(1, len(self.prefs.rules))
+        self.assertEqual([], self.prefs.rules)                     # nothing is a rule until they press
+        self.assertEqual(["Never invent data please"], [p.rule for p in self.prefs.waiting])
 
 
 if __name__ == "__main__":

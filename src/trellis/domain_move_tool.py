@@ -19,7 +19,10 @@ from datetime import date, datetime, timezone
 from typing import Any, Callable
 from uuid import UUID
 
-from trellis.core_actions import OnlyVersion, done, failed, partial, refused, unknown
+from trellis.core_actions import (
+    NOT_ON_RECORD, Beside, Decision, OnlyVersion, Pressed, done, failed, partial, press_on_record, refused,
+    unknown,
+)
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
 from trellis.domain_move_service import (
     AmbiguousWorkout, MalformedProposal, NoSuchProposal, NoSuchWorkout, ProposalNotOpen,
@@ -86,8 +89,10 @@ MOVE_UPDATE_TOOL: dict = {
         "is HELD as a proposal; nothing is stored. Trellis sends them the week itself as its own message, "
         "built from the record, with Store this / Change it buttons. Only their press stores it; you cannot. "
         "The plan you send is the prescription — exact sessions, durations, distances. In a turn where you "
-        "propose, your written reply is NOT sent (prose beside a proposal can't be checked against it): so "
-        "owe them an answer or an explanation? Give it in a turn where you don't propose. Once stored, days MERGE by date (days not sent survive; nothing is removed unless "
+        "propose a WEEK, your written reply is NOT sent (prose beside a week can't be checked against it): so "
+        "owe them an answer or an explanation? Give it in a turn where you don't propose a week. "
+        "A DIRECTION alone is different: your reply IS sent and the agreement follows it, so answer them and "
+        "put the agreement to them in the same turn. Once stored, days MERGE by date (days not sent survive; nothing is removed unless "
         "replace_week=true). what=baseline: wholesale replace. what=workout: their words on a "
         "recorded workout, any sport — how it felt, what the watch can't see; appends, never erases. "
         "The activity is never guessed: a day with several needs sport. Not synced yet: their words are kept, awaiting it. "
@@ -110,8 +115,10 @@ MOVE_UPDATE_TOOL: dict = {
                     '"direction": {"what": "<the approach you both settled on>", "why": "<their reasons>", '
                     '"revisit": "YYYY-MM-DD"}}. week, direction or both. Real dates from move_get week. '
                     'Strength days are "strength", never "rest". '
-                    'direction: only what they agreed to, in their terms — it becomes AGREED on their press. '
-                    'Agreeing an approach is direction alone; send a week only when they ask for the week to change.'
+                    'direction: the approach they have settled on, in their terms — send it the turn they settle, '
+                    'unasked; it becomes AGREED on their press. Thinking aloud is not settling. '
+                    'It goes to them apart from any week, with its own buttons: send a week only when they ask '
+                    'for the week to change.'
                 ),
             },
             "replace_week": {
@@ -350,8 +357,8 @@ def _week_lines(plan: dict) -> str:
 
 _ONLY_THE_PROPOSAL = OnlyVersion(introduction="I've put a week together — it's in the next message, with its buttons. "
                                               "Ask me why for any of it.")
-_ONLY_THE_DIRECTION = OnlyVersion(introduction="I've written down what we'd be agreeing — it's in the next message, "
-                                               "with its buttons.")
+_BESIDE_AN_AGREEMENT = Beside(closing="What we'd be agreeing is in the next message, with its buttons. "
+                                      "That record is what gets stored.")
 
 
 def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
@@ -365,27 +372,40 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
     if not isinstance(plan, dict):
         return refused("A plan change needs a plan: {'arc': ..., 'week': [{'date', 'type', 'detail'}], 'direction': {...}}.")
     try:
-        proposal = move_service.propose_plan(
+        held = move_service.propose_plan(
             user_id, plan=plan, replace_week=bool(input_dict.get("replace_week", False)), now=now)
     except MalformedProposal as problem:
         return refused(f"Can't hold that as a proposal: {problem}. It has to be storable exactly as shown.")
     except Exception:
         _log.warning("move_update propose failed", exc_info=True)
         return unknown("Holding the proposal hit an error — it may or may not be held. Nothing was stored in the plan.")
+    if not any(p.kind == "week" for p in held):
+        return done(
+            "PROPOSED — NOT AGREED. Nothing is stored.\n"
+            "Your reply IS sent this turn. The agreement follows it as its own message, built from the record, "
+            "with Store this / Change it buttons — only their press makes it agreed. Answer what they said; "
+            "don't call it settled.",
+            beside=_BESIDE_AN_AGREEMENT,
+        )
     return done(
         "PROPOSED — NOT STORED. The stored plan is unchanged.\n"
         "Trellis sends them the week itself as the next message, built from the record, with Store this / "
         "Change it buttons — only their press stores it. Whatever you write this turn is NOT sent: they get a "
         "fixed line, what else you did this turn (from the record), and the proposal. So say nothing that "
-        "matters here. If they want it different, propose again with the full prescription — this one is replaced.",
-        only_version=_ONLY_THE_PROPOSAL if proposal.plan.get("week") else _ONLY_THE_DIRECTION,
+        "matters here. If they want it different, propose again with the full prescription — this one is replaced."
+        + ("\nThe direction you sent goes to them as a SEPARATE message, with its own buttons."
+           if len(held) > 1 else ""),
+        only_version=_ONLY_THE_PROPOSAL,
     )
 
 
 def render_proposal(proposal) -> str:
     """The proposal as the PERSON sees it — built from the record, so what they
     press Store under is what is held, and what is held is what gets stored."""
-    lines = ["Proposed — not stored yet:", *_direction_lines(proposal.plan.get("direction"))]
+    if proposal.kind == "direction":
+        return "\n".join(["Proposed — not agreed yet:", *_direction_lines(proposal.plan.get("direction")),
+                          "(Your training week is not changed by this.)"])
+    lines = ["Proposed — not stored yet:"]
     for session in proposal.plan.get("week", []):
         day = date.fromisoformat(str(session["date"]))
         detail = str(session.get("detail") or "").strip()
@@ -393,24 +413,6 @@ def render_proposal(proposal) -> str:
     if proposal.replace_week:
         lines.append("(This replaces the whole stored week.)")
     return "\n".join(lines)
-
-
-@dataclass(frozen=True)
-class Decision:
-    """Something waiting for their press: the text they are shown and the
-    buttons under it — (label, data). `data` comes back to `decide`."""
-    ref: UUID
-    text: str
-    buttons: tuple[tuple[str, str], ...]
-
-
-@dataclass(frozen=True)
-class Pressed:
-    """What a press came to. `buttons_stay`: nothing ran and the proposal is
-    still open, so the same buttons are the way to try again — a front end must
-    not take them away. False: it is settled (or can't be offered again safely)."""
-    text: str
-    buttons_stay: bool = False
 
 
 class PlanDecisions:
@@ -425,11 +427,9 @@ class PlanDecisions:
         self._history = history
 
     def waiting(self, user_id: UUID) -> list[Decision]:
-        proposal = self._move.undelivered_proposal(user_id)
-        if proposal is None:
-            return []
         return [Decision(ref=proposal.id, text=render_proposal(proposal), buttons=(
-            ("Store this", f"{self.PREFIX}:store:{proposal.id}"), ("Change it", f"{self.PREFIX}:change:{proposal.id}")))]
+            ("Store this", f"{self.PREFIX}:store:{proposal.id}"), ("Change it", f"{self.PREFIX}:change:{proposal.id}")))
+            for proposal in self._move.undelivered_proposals(user_id)]
 
     def delivered(self, user_id: UUID, decision: Decision, now: datetime) -> None:
         self._move.proposal_delivered(decision.ref, now=now)
@@ -446,26 +446,12 @@ class PlanDecisions:
         if choice not in ("store", "change"):
             return Pressed("That button isn't one I recognise. Nothing was changed.")
         log = self._action_log(user_id) if self._action_log is not None else None
-        handle = None
-        if log is not None:
-            try:
-                handle = log.begin("plan_decision", {"choice": choice, "proposal": str(proposal_id)})
-            except Exception:
-                _log.warning("action log begin failed", exc_info=True)
-            if handle is None:
-                return Pressed("I couldn't put that on record, so I haven't done it. Nothing was changed — "
-                               "the buttons are still there; press again in a moment.", buttons_stay=True)
-        try:
-            result = self._decide(user_id, choice, proposal_id, now)
-            stay = False
-        except Exception:
-            _log.warning("plan decision failed", exc_info=True)
-            result, stay = self._after_an_error(user_id, proposal_id)
-        if log is not None:
-            try:
-                log.finish(handle, result.status, result.splitlines()[0][:200])
-            except Exception:
-                _log.warning("action log finish failed", exc_info=True)
+        result, stay = press_on_record(
+            log, "plan_decision", {"choice": choice, "proposal": str(proposal_id)},
+            run=lambda: self._decide(user_id, choice, proposal_id, now),
+            after_error=lambda: self._after_an_error(user_id, proposal_id))
+        if result is None:
+            return NOT_ON_RECORD
         self._remember(user_id, f"[They pressed {'Store this' if choice == 'store' else 'Change it'}]\n{result}")
         return Pressed(str(result), buttons_stay=stay)
 
@@ -1046,10 +1032,10 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
         # Unfinished business is a RECORD, not something to remember: a proposal
         # they haven't answered is shown until they do.
         try:
-            waiting = move_service.open_proposal(user_id)
-            if waiting is not None:
+            for waiting in move_service.open_proposals(user_id):
+                what = "NOT AGREED" if waiting.kind == "direction" else "NOT STORED"
                 parts.append(
-                    "PROPOSED BY YOU, NOT STORED — sent to them with Store this / Change it buttons, "
+                    f"PROPOSED BY YOU, {what} — sent to them with Store this / Change it buttons, "
                     f"{waiting.created_at.astimezone(move_service.timezone).strftime('%a %-d %b %H:%M')}; not answered yet:\n"
                     f"{_week_lines(waiting.plan)}\n"
                     "Only their press stores it. If they want it different, propose again."
@@ -1094,8 +1080,9 @@ def move_snapshot(move_service) -> ContextLoader:
         except Exception:
             _log.warning("move_snapshot session failed", exc_info=True)
         try:
-            if move_service.open_proposal(user_id) is not None:
-                lines.append("Training: a week you proposed is waiting for their answer.")
+            for waiting in move_service.open_proposals(user_id):
+                what = "an agreement" if waiting.kind == "direction" else "a week"
+                lines.append(f"Training: {what} you proposed is waiting for their answer.")
         except Exception:
             _log.warning("move_snapshot proposal failed", exc_info=True)
         # Whatever the message is about: what they agreed, and words still waiting.

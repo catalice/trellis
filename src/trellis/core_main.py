@@ -9,11 +9,11 @@ from uuid import UUID
 
 from telegram import Update
 
-from trellis.core_actions import PostgresActionLog
+from trellis.core_actions import Decisions, PostgresActionLog
 from trellis.core_assembler import Assembler, constitution_lines
 from trellis.core_config import Settings
 from trellis.core_history import PostgresConversationHistory
-from trellis.core_meta_tool import meta_tools
+from trellis.core_meta_tool import RuleDecisions, meta_tools, rules_waiting
 from trellis.core_onboarding import ONBOARDING_SYSTEM, needs_onboarding, onboarding_tools
 from trellis.core_model import ModelConnector
 from trellis.core_oracle import Oracle
@@ -431,6 +431,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
             ("snapshot", focus_snapshot(task_service, reminder_service, goal_service)),
             ("sense_snapshot", sense_snapshot(sense_service)),
             ("move_snapshot", move_snapshot(move_service)),
+            ("rules_waiting", rules_waiting(preferences_repository)),
         ],
         always_tools=always_tools,
         intelligence=("watcher", watcher.intelligence_context),
@@ -460,8 +461,11 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     return Wiring(assembler=assembler, reminder_service=reminder_service, move_service=move_service,
                   watcher=watcher, history=history, memory=memory, transcriber=transcriber,
                   garmin_sync=garmin_sync,
-                  decisions=PlanDecisions(move_service, action_log=lambda uid: PostgresActionLog(database, uid),
-                                          history=history))
+                  decisions=Decisions(
+                      PlanDecisions(move_service, action_log=lambda uid: PostgresActionLog(database, uid),
+                                    history=history),
+                      RuleDecisions(preferences_repository, action_log=lambda uid: PostgresActionLog(database, uid),
+                                    history=history, brain_changed=brain_refresh)))
 
 
 def main() -> None:

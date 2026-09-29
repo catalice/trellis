@@ -343,3 +343,96 @@ class PostgresPreferencesRepository:
                     (rule_id, user_id),
                 )
                 return cur.rowcount > 0
+
+    # --- changes waiting for their press (migration 034) ---------------------
+    # Nothing here is read into a conversation: get() and list_rules() read
+    # preference_rules, which holds only what they approved.
+
+    def hold(self, proposal: "RuleProposal") -> "RuleProposal":
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO preference_proposals (id, user_id, action, domain, rule, rule_id, was, created_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    (proposal.id, proposal.user_id, proposal.action, proposal.domain, proposal.rule,
+                     proposal.rule_id, proposal.was, proposal.created_at),
+                )
+        return proposal
+
+    def held(self, user_id: UUID, *, undelivered: bool = False) -> list["RuleProposal"]:
+        only = " AND delivered_at IS NULL" if undelivered else ""
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT {_RULE_PROPOSAL} FROM preference_proposals"
+                            f" WHERE user_id = %s AND status = 'open'{only} ORDER BY created_at", (user_id,))
+                return [RuleProposal(*row) for row in cur.fetchall()]
+
+    def proposal(self, user_id: UUID, proposal_id: UUID) -> "RuleProposal | None":
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT {_RULE_PROPOSAL} FROM preference_proposals WHERE user_id = %s AND id = %s",
+                            (user_id, proposal_id))
+                row = cur.fetchone()
+                return RuleProposal(*row) if row else None
+
+    def proposal_delivered(self, proposal_id: UUID, at: datetime) -> None:
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE preference_proposals SET delivered_at = %s WHERE id = %s", (at, proposal_id))
+
+    def withdraw(self, proposal_id: UUID, at: datetime) -> bool:
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE preference_proposals SET status = 'withdrawn', resolved_at = %s"
+                            " WHERE id = %s AND status = 'open'", (at, proposal_id))
+                return cur.rowcount == 1
+
+    def apply(self, proposal: "RuleProposal", at: datetime) -> str:
+        """Their press. The proposal's resolution and the rule it becomes, in
+        ONE transaction. Returns:
+          applied    it is now the rule
+          answered   it was no longer open — nothing written
+          moved on   the rule it would change or remove no longer reads as it
+                     did when this was proposed — withdrawn, nothing written"""
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE preference_proposals SET status = 'agreed', resolved_at = %s"
+                            " WHERE id = %s AND status = 'open'", (at, proposal.id))
+                if cur.rowcount != 1:
+                    return "answered"
+                if proposal.action == "add":
+                    cur.execute("SELECT 1 FROM preference_rules WHERE user_id = %s AND domain = %s"
+                                " AND lower(rule) = lower(%s)", (proposal.user_id, proposal.domain, proposal.rule))
+                    if not cur.fetchone():
+                        cur.execute("INSERT INTO preference_rules (user_id, domain, rule) VALUES (%s, %s, %s)",
+                                    (proposal.user_id, proposal.domain, proposal.rule))
+                    return "applied"
+                if proposal.action == "update":
+                    cur.execute("UPDATE preference_rules SET rule = %s, updated_at = NOW()"
+                                " WHERE id = %s AND user_id = %s AND rule = %s",
+                                (proposal.rule, proposal.rule_id, proposal.user_id, proposal.was))
+                else:
+                    cur.execute("DELETE FROM preference_rules WHERE id = %s AND user_id = %s AND rule = %s",
+                                (proposal.rule_id, proposal.user_id, proposal.was))
+                if cur.rowcount == 1:
+                    return "applied"
+                cur.execute("UPDATE preference_proposals SET status = 'withdrawn' WHERE id = %s", (proposal.id,))
+                return "moved on"
+
+
+_RULE_PROPOSAL = "id, user_id, action, domain, rule, rule_id, was, status, created_at, delivered_at"
+
+
+@dataclass(frozen=True)
+class RuleProposal:
+    """A change to a standing rule, waiting for their press."""
+    id: UUID
+    user_id: UUID
+    action: str                   # add | update | remove
+    domain: str                   # global = every conversation; a house = with that house
+    rule: str | None              # the wording proposed (None when removing)
+    rule_id: UUID | None = None   # the rule it changes or removes
+    was: str | None = None        # that rule's wording when this was proposed
+    status: str = "open"
+    created_at: datetime | None = None
+    delivered_at: datetime | None = None

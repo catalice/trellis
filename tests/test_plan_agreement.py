@@ -306,22 +306,25 @@ class TestWhatWasAgreedOutlivesTheConversation:
     def test_a_direction_is_held_like_any_proposal_and_shown_as_the_record(self, app):
         move, decisions, user, _ = app
         result = handle_move_update(user, {"what": "plan", "plan": EASIER}, T1, move_service=move)
-        assert result.startswith("PROPOSED — NOT STORED")
-        assert result.only_version.introduction.startswith("I've written down what we'd be agreeing")
+        assert result.startswith("PROPOSED — NOT AGREED")
+        assert result.only_version is None                          # their reply is sent this turn ...
+        assert result.beside.closing == ("What we'd be agreeing is in the next message, with its buttons. "
+                                         "That record is what gets stored.")
         (decision,) = decisions.waiting(user)
         assert decision.text.splitlines() == [
-            "Proposed — not stored yet:",
+            "Proposed — not agreed yet:",
             "Direction: easier running, no hard sessions",
             "Why: poor sleep and a cold; they want to enjoy it",
-            "Look again: Mon 23 Mar"]
+            "Look again: Mon 23 Mar",
+            "(Your training week is not changed by this.)"]
         assert move.get_plan(user) is None
 
     def test_suggested_is_not_agreed(self, app):
         move, _, user, _ = app
         _propose(move, user, plan=EASIER)
         context = self._context(move, user, T2)
-        assert "AGREED" not in context
-        assert "PROPOSED BY YOU, NOT STORED" in context and "Direction: easier running" in context
+        assert "AGREED — their press" not in context
+        assert "PROPOSED BY YOU, NOT AGREED" in context and "Direction: easier running" in context
 
     def test_their_press_makes_it_agreed_and_it_is_there_days_later(self, app):
         move, decisions, user, _ = app
@@ -353,6 +356,7 @@ class TestWhatWasAgreedOutlivesTheConversation:
         move, decisions, user, _ = app
         _press(decisions, user, "change", _propose(move, user, plan=EASIER))
         assert move.get_plan(user) is None and "AGREED" not in self._context(move, user, T3)
+        assert move.open_proposals(user) == []
 
     @pytest.mark.parametrize("direction, why", [
         ({"why": "tired"}, 'a direction needs "what"'),
@@ -374,6 +378,55 @@ class TestWhatWasAgreedOutlivesTheConversation:
         assert result.status is Status.FAILED and "a direction alone cannot replace the week" in result
         assert move.open_proposal(user) is None
         assert len(_stored(move, user)) == len(WEEK["week"])
+
+    def test_a_week_and_an_agreement_wait_side_by_side(self, app):
+        """One open proposal for everything: a new agreement withdrew the week
+        that was waiting, and its button stopped working."""
+        move, decisions, user, _ = app
+        week = _propose(move, user, plan=WEEK)
+        agreement = _propose(move, user, plan=EASIER, at=T2)
+        assert {p.kind: p.id for p in move.open_proposals(user)} == {"week": week.id, "direction": agreement.id}
+        assert move.proposal_status(user, week.id) == "open"
+        assert [d.ref for d in decisions.waiting(user)] == [week.id, agreement.id]
+
+    @pytest.mark.parametrize("first, second", [("week", "direction"), ("direction", "week")])
+    def test_they_can_be_approved_in_either_order_and_neither_touches_the_other(self, app, first, second):
+        move, decisions, user, _ = app
+        held = {"week": _propose(move, user, plan=WEEK), "direction": _propose(move, user, plan=EASIER, at=T2)}
+        assert _press(decisions, user, "store", held[first], at=T3).startswith("Stored, exactly as shown")
+        assert move.proposal_status(user, held[second].id) == "open"           # still theirs to press
+        assert _press(decisions, user, "store", held[second], at=T3 + timedelta(minutes=1)).startswith("Stored")
+        stored = move.get_plan(user).plan
+        assert stored["week"] == WEEK["week"]
+        assert stored["direction"]["what"] == "easier running, no hard sessions"
+        assert move.open_proposals(user) == []
+
+    def test_declining_one_leaves_the_other_waiting(self, app):
+        move, decisions, user, _ = app
+        week = _propose(move, user, plan=WEEK)
+        agreement = _propose(move, user, plan=EASIER, at=T2)
+        _press(decisions, user, "change", agreement, at=T3)
+        assert [p.id for p in move.open_proposals(user)] == [week.id]
+
+    def test_a_new_one_replaces_only_its_own_kind(self, app):
+        move, _, user, _ = app
+        week = _propose(move, user, plan=WEEK)
+        first = _propose(move, user, plan=EASIER, at=T2)
+        second = _propose(move, user, plan={"direction": {"what": "two easy weeks"}}, at=T3)
+        assert move.proposal_status(user, first.id) == "superseded"
+        assert {p.id for p in move.open_proposals(user)} == {week.id, second.id}
+
+    def test_a_week_sent_with_a_direction_becomes_two_records(self, app):
+        """Approving an approach must never approve a schedule with it."""
+        move, decisions, user, _ = app
+        result = handle_move_update(user, {"what": "plan", "plan": {**WEEK, **EASIER}}, T1, move_service=move)
+        assert result.only_version is not None                                   # a week: prose is not sent
+        assert "SEPARATE message" in result
+        week, agreement = move.open_proposals(user)
+        assert (week.kind, "direction" in week.plan) == ("week", False)
+        assert (agreement.kind, agreement.plan.get("week")) == ("direction", None)
+        _press(decisions, user, "store", agreement)
+        assert _stored(move, user) == []                                         # the week was not approved with it
 
     def test_agreeing_an_approach_leaves_the_schedule_as_it_was(self, app):
         move, decisions, user, _ = app

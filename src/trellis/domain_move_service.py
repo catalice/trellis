@@ -173,10 +173,12 @@ class MoveService:
     # the week is HELD as a proposal, they are shown the record itself, and the
     # only thing that stores it is their press of the button under it.
 
-    def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime) -> PlanProposal:
+    def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime) -> list[PlanProposal]:
         """Held exactly as it will be stored. Storing merges BY DATE, so two
         entries on one date would show as two and save as one — refused here,
-        as is any entry without a real date (it used to be dropped silently)."""
+        as is any entry without a real date (it used to be dropped silently).
+        A week and a direction are held SEPARATELY, each with its own answer:
+        approving an approach never approves a schedule with it."""
         week = plan.get("week") or []
         seen: set[str] = set()
         for session in week:
@@ -193,20 +195,28 @@ class MoveService:
         if not seen and replace_week:
             raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
                                     "session. Send it without replace_week, or send the week you mean")
-        held = {**plan, "week": sorted(week, key=lambda s: str(s["date"]))}
+        rest = {k: v for k, v in plan.items() if k not in ("week", "direction")}
+        made = []
+        if seen:
+            made.append(self._repo.save_proposal(PlanProposal(
+                id=uuid4(), user_id=user_id, plan={**rest, "week": sorted(week, key=lambda s: str(s["date"]))},
+                replace_week=replace_week, status="open", created_at=now, kind="week",
+            )))
         if direction is not None:
-            held["direction"] = direction
-        return self._repo.save_proposal(PlanProposal(
-            id=uuid4(), user_id=user_id, plan=held, replace_week=replace_week,
-            status="open", created_at=now,
-        ))
+            made.append(self._repo.save_proposal(PlanProposal(
+                id=uuid4(), user_id=user_id, plan={**({} if seen else rest), "direction": direction},
+                replace_week=False, status="open", created_at=now, kind="direction",
+            )))
+        return made
 
     def open_proposal(self, user_id: UUID) -> PlanProposal | None:
         return self._repo.open_proposal(user_id)
 
-    def undelivered_proposal(self, user_id: UUID) -> PlanProposal | None:
-        waiting = self._repo.open_proposal(user_id)
-        return waiting if waiting is not None and waiting.delivered_at is None else None
+    def open_proposals(self, user_id: UUID) -> list[PlanProposal]:
+        return self._repo.open_proposals(user_id)
+
+    def undelivered_proposals(self, user_id: UUID) -> list[PlanProposal]:
+        return [p for p in self._repo.open_proposals(user_id) if p.delivered_at is None]
 
     def proposal_delivered(self, proposal_id: UUID, *, now: datetime) -> None:
         self._repo.mark_proposal_delivered(proposal_id, now)
