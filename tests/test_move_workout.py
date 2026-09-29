@@ -1639,10 +1639,16 @@ class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
         def held_notes(self, user_id):
             return list(self.held)
 
-        def note_attached(self, note_id, activity_id, at):
-            before = len(self.held)
-            self.held = [n for n in self.held if n.id != note_id]
-            return len(self.held) < before
+        def attach_note(self, note, activity_id, at):
+            """As the database does it: appended to what is there NOW."""
+            if note.id not in {n.id for n in self.held}:
+                return False
+            self.held = [n for n in self.held if n.id != note.id]
+            now = self.notes.get(activity_id) or next(
+                (w.user_note for w in self.workouts if w.garmin_activity_id == activity_id), None) or ""
+            if note.words.lower() not in now.lower():
+                self.set_user_note(note.user_id, activity_id, f"{now} — {note.words}" if now else note.words)
+            return True
 
         def set_user_note(self, user_id, activity_id, note):
             from dataclasses import replace
@@ -1715,6 +1721,63 @@ class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
         self.repo.workouts.append(self._run("run", hour=9))
         assert [w.garmin_activity_id for _, w in svc.attach_held_words(uuid.uuid4(), now=_NOON)] == ["run"]
 
+    def test_two_notes_for_one_run_both_land(self):
+        """Both were worked out from the run as it first arrived: the second
+        replaced the first, and both were reported attached."""
+        svc = self._service()
+        self._say(svc, "stopped short, legs heavy")
+        self._say(svc, "the route was hilly")
+        self.repo.workouts = [self._run("g1", hour=9)]
+        assert len(svc.attach_held_words(uuid.uuid4(), now=_NOON)) == 2
+        assert self.repo.notes["g1"] == "stopped short, legs heavy — the route was hilly"
+        assert self.repo.held == []
+
+    def test_words_already_on_the_run_are_kept(self):
+        from dataclasses import replace
+        svc = self._service()
+        self._say(svc, "the route was hilly")
+        self.repo.workouts = [replace(self._run("g1", hour=9), user_note="new shoes")]
+        svc.attach_held_words(uuid.uuid4(), now=_NOON)
+        assert self.repo.notes["g1"] == "new shoes — the route was hilly"
+
+    def test_saying_which_activity_places_the_words_and_ends_the_question(self):
+        """They answered "the run". The words went on; the note stayed waiting,
+        and the coach was still told to ask which."""
+        from trellis.domain_move_tool import handle_move_update
+        svc = self._service()
+        self._say(svc)
+        self.repo.workouts = [self._run("run", hour=9), self._run("gym", hour=10, kind="strength_training", name="Gym")]
+        assert svc.attach_held_words(uuid.uuid4(), now=_NOON) == []            # two fit: it waits
+        out = handle_move_update(uuid.uuid4(), {"what": "workout", "date": "2026-03-10", "sport": "run"},
+                                 _NOON, move_service=svc)
+        assert str(out) == "Their waiting words are now on 2026-03-10 (running): stopped short, legs heavy"
+        assert self.repo.notes == {"run": "stopped short, legs heavy"}
+        assert svc.held_words(uuid.uuid4()) == []                              # nothing left to ask about
+
+    def test_repeating_the_waiting_words_places_them_once(self):
+        svc = self._service()
+        self._say(svc)
+        self.repo.workouts = [self._run("run", hour=9), self._run("gym", hour=10, kind="strength_training", name="Gym")]
+        self._say(svc, "stopped short, legs heavy", sport="run")
+        assert self.repo.notes == {"run": "stopped short, legs heavy"}
+        assert svc.held_words(uuid.uuid4()) == []
+
+    def test_a_different_note_on_the_other_activity_leaves_the_words_waiting(self):
+        svc = self._service()
+        self._say(svc)
+        self.repo.workouts = [self._run("run", hour=9), self._run("gym", hour=10, kind="strength_training", name="Gym")]
+        self._say(svc, "heavy squats", sport="strength")
+        assert self.repo.notes == {"gym": "heavy squats"}
+        assert len(svc.held_words(uuid.uuid4())) == 1                          # not swept onto the gym session
+
+    def test_no_note_and_nothing_waiting_is_refused(self):
+        from trellis.core_actions import Status
+        from trellis.domain_move_tool import handle_move_update
+        svc = self._service()
+        self.repo.workouts = [self._run("run", hour=9)]
+        out = handle_move_update(uuid.uuid4(), {"what": "workout", "date": "2026-03-10"}, _NOON, move_service=svc)
+        assert out.status is Status.FAILED and "note is required" in str(out)
+
     def test_the_sync_that_brings_the_run_says_the_words_are_now_on_it(self):
         from types import SimpleNamespace
         from trellis.domain_move_tool import handle_sync_garmin
@@ -1749,3 +1812,25 @@ class TestWhatTheCoachIsToldToDo:
     def test_the_lines_stay_short(self):
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
         assert max(len(line.split()) for line in told.splitlines()) <= 20
+
+    def test_a_plan_that_has_passed_is_reported_not_made_an_order(self):
+        """Context said: review what was run, then author this week, before
+        anything else — beside a rule that ordinary talk stays ordinary."""
+        from types import SimpleNamespace
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_service import MoveService
+        from trellis.domain_move_tool import move_context_loader
+
+        class _Repo:
+            def get(self, user_id):
+                return SimpleNamespace(baseline=None, plan={"week": [{"date": "2026-02-20", "type": "easy", "detail": "30min"}]})
+            def open_proposal(self, user_id): return None
+            def first_workout_day(self, user_id): return None
+
+        class _Goals:
+            def list_training_goals(self, uid): return []
+
+        context = move_context_loader(MoveService(_Repo(), _Goals(), ZoneInfo("UTC")), _Goals())(uuid.uuid4(), _NOON)
+        assert "The stored week has passed (last planned day 2026-02-20). Nothing is planned for this week." in context
+        for order in ("before anything else", "author this week", "Review what was run"):
+            assert order not in context

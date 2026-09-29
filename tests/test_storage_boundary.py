@@ -2,6 +2,8 @@
 hide. Skipped when Docker isn't reachable (see conftest.pg_database)."""
 from __future__ import annotations
 
+import pytest
+
 from datetime import date
 
 from trellis.infra_tracking import GarminDailyHealthRecord, PostgresHealthRepository
@@ -73,38 +75,94 @@ class TestActivitySplitsSurviveStorage:
         assert repo.get_activity_detail(pg_user, "a2")["splits"] == raw["splits"]
 
 
-class TestConversationReadBack:
-    def test_a_stretch_comes_back_in_order_with_its_size(self, pg_database, pg_user):
-        from datetime import datetime, timedelta, timezone
-        from trellis.core_history import PostgresConversationHistory
-        history = PostgresConversationHistory(pg_database, timezone.utc)
-        for i in range(5):
-            history.append(pg_user, "user" if i % 2 == 0 else "assistant", f"turn {i}")
-        now = datetime.now(timezone.utc)
-        turns, held = history.between(pg_user, now - timedelta(hours=1), now + timedelta(hours=1), limit=3)
-        assert [t.content for t in turns] == ["turn 2", "turn 3", "turn 4"] and held == 5
-        assert history.between(pg_user, now + timedelta(days=1), now + timedelta(days=2), limit=3) == ([], 0)
-
-
 class TestWordsAwaitingAnActivity:
-    def test_held_until_attached_and_attached_once(self, pg_database, pg_user):
-        from datetime import date as _date, datetime, timezone
+    SAID = None
+
+    def _repo_and_notes(self, pg_database, pg_user, *words):
+        from datetime import date as _date, datetime, timedelta, timezone
         from uuid import uuid4
         from trellis.domain_move_models import PendingNote
         from trellis.domain_move_repo import PostgresMoveRepository
         repo = PostgresMoveRepository(pg_database)
         said = datetime(2026, 3, 10, 10, 2, tzinfo=timezone.utc)
-        note = repo.hold_note(PendingNote(id=uuid4(), user_id=pg_user, on_date=_date(2026, 3, 10),
-                                          words="stopped short", said_at=said, sport="run"))
-        (held,) = repo.held_notes(pg_user)
-        assert (held.id, held.words, held.on_date, held.sport, held.said_at) == (
-            note.id, "stopped short", _date(2026, 3, 10), "run", said)
-        assert repo.note_attached(note.id, "g1", said) is True
-        assert repo.note_attached(note.id, "g2", said) is False                # one attachment wins
-        assert repo.held_notes(pg_user) == []
+        notes = [repo.hold_note(PendingNote(id=uuid4(), user_id=pg_user, on_date=_date(2026, 3, 10),
+                                            words=w, said_at=said + timedelta(minutes=i), sport="run"))
+                 for i, w in enumerate(words)]
         with pg_database.connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT words, activity_id FROM pending_workout_notes WHERE id = %s", (note.id,))
-            assert cur.fetchone() == ("stopped short", "g1")                   # their words are still on record
+            cur.execute("INSERT INTO garmin_activities (user_id, activity_id, name, activity_type, start_time_epoch_seconds)"
+                        " VALUES (%s, 'g1', 'Morning Run', 'running', %s)", (pg_user, int(said.timestamp()) - 3600))
+        return repo, notes, said
+
+    @staticmethod
+    def _on_the_run(pg_database, pg_user):
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT user_note FROM garmin_activities WHERE user_id = %s AND activity_id = 'g1'", (pg_user,))
+            return cur.fetchone()[0]
+
+    def test_held_until_attached_and_attached_once(self, pg_database, pg_user):
+        repo, (note,), said = self._repo_and_notes(pg_database, pg_user, "stopped short")
+        assert [(h.id, h.words, h.sport) for h in repo.held_notes(pg_user)] == [(note.id, "stopped short", "run")]
+        assert repo.attach_note(note, "g1", said) is True
+        assert repo.attach_note(note, "g1", said) is False                     # one attachment wins
+        assert repo.held_notes(pg_user) == []
+        assert self._on_the_run(pg_database, pg_user) == "stopped short"       # and it was written once
+
+    def test_two_notes_for_one_run_both_land_on_it(self, pg_database, pg_user):
+        repo, notes, said = self._repo_and_notes(pg_database, pg_user, "stopped short, legs heavy", "the route was hilly")
+        assert [repo.attach_note(n, "g1", said) for n in notes] == [True, True]
+        assert self._on_the_run(pg_database, pg_user) == "stopped short, legs heavy — the route was hilly"
+
+    def test_what_was_already_on_the_run_is_kept(self, pg_database, pg_user):
+        repo, (note,), said = self._repo_and_notes(pg_database, pg_user, "the route was hilly")
+        repo.set_user_note(pg_user, "g1", "new shoes")
+        repo.attach_note(note, "g1", said)
+        assert self._on_the_run(pg_database, pg_user) == "new shoes — the route was hilly"
+
+    def test_an_activity_that_is_not_there_leaves_the_note_waiting(self, pg_database, pg_user):
+        repo, (note,), said = self._repo_and_notes(pg_database, pg_user, "stopped short")
+        with pytest.raises(LookupError):
+            repo.attach_note(note, "no-such-activity", said)
+        assert [h.id for h in repo.held_notes(pg_user)] == [note.id]           # the claim was rolled back
+
+
+class TestConversationReadBackInFull:
+    def _said(self, pg_database, pg_user, turns):
+        from datetime import timezone
+        from trellis.core_history import PostgresConversationHistory
+        history = PostgresConversationHistory(pg_database, timezone.utc)
+        for role, content in turns:
+            history.append(pg_user, role, content)
+        return history
+
+    def _window(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        return now - timedelta(hours=1), now + timedelta(hours=1)
+
+    def test_the_words_are_searched_before_anything_is_cut_off(self, pg_database, pg_user):
+        """The newest turns were taken first and searched second: an agreement
+        just before them was reported as never said."""
+        history = self._said(pg_database, pg_user,
+                             [("user", "Can we agree on easier running?")] + [("user", f"chatter {i}") for i in range(6)])
+        since, until = self._window()
+        turns, matched = history.between(pg_user, since, until, limit=3, words=("easier",))
+        assert [t.content for t in turns] == ["Can we agree on easier running?"] and matched == 1
+
+    def test_the_rest_of_a_long_stretch_is_reached_with_before(self, pg_database, pg_user):
+        history = self._said(pg_database, pg_user, [("user", f"turn {i}") for i in range(7)])
+        since, until = self._window()
+        latest, matched = history.between(pg_user, since, until, limit=3)
+        assert [t.content for t in latest] == ["turn 4", "turn 5", "turn 6"] and matched == 7
+        earlier, remaining = history.between(pg_user, since, until, limit=3, before=latest[0].id)
+        assert [t.content for t in earlier] == ["turn 1", "turn 2", "turn 3"] and remaining == 4
+
+    def test_one_turn_is_read_whole_by_the_start_of_its_id(self, pg_database, pg_user):
+        long = "word " * 500 + "and the agreement was at the very end"
+        history = self._said(pg_database, pg_user, [("user", long)])
+        since, until = self._window()
+        (listed,), _ = history.between(pg_user, since, until, limit=3)
+        assert history.turn(pg_user, str(listed.id)[:8]).content.endswith("the agreement was at the very end")
+        assert history.turn(pg_user, "zzzzzzzz") is None and history.turn(pg_user, "ab") is None
 
 
 class TestWhatIsHeldOfADetail:

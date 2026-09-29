@@ -940,8 +940,9 @@ RECALL_TOOL: dict = {
         "relate to a query without sharing its words. For 'have I thought about "
         "this before', or when a new idea might echo a thread they already hold. "
         "Memory, not the web. "
-        "With since: the conversation of those days instead, word for word — for what was said "
-        "once it has left your context. Read it before saying what was or wasn't said."
+        "With since: the conversation of those days instead — for what was said once it has left "
+        "your context. A listing cuts long turns and says so; turn= reads one whole. "
+        "Read before saying what was or wasn't said."
     ),
     "input_schema": {
         "type": "object",
@@ -952,12 +953,28 @@ RECALL_TOOL: dict = {
             },
             "since": {"type": "string", "description": "conversation: YYYY-MM-DD, first day."},
             "until": {"type": "string", "description": "conversation: YYYY-MM-DD, last day. Default: the same day."},
+            "before": {"type": "string", "description": "conversation: a turn's id. Only what came before it — the rest of a long stretch."},
+            "turn": {"type": "string", "description": "conversation: a turn's id. That one turn, whole."},
         },
     },
 }
 
 _TURNS_READ_BACK = 40    # of a stretch of conversation; more is said, not hidden
 _TURN_SHOWN = 600        # characters of one turn
+
+
+def _who(turn) -> str:
+    return "THEY" if turn.role == "user" else "YOU"
+
+
+def _one_turn(user_id: UUID, ref: str, *, history, tz) -> str:
+    if history is None:
+        return "The conversation record can't be read here."
+    found = history.turn(user_id, ref)
+    if found is None:
+        return f"No single turn begins {ref!r}. Ids come from a recall since= listing."
+    return (f"{found.created_at.astimezone(tz).strftime('%-d %b %Y %H:%M')} {_who(found)}, whole:\n"
+            + found.content.strip())
 
 
 def _conversation(user_id: UUID, input_dict: dict, *, history, tz) -> str:
@@ -973,26 +990,32 @@ def _conversation(user_id: UUID, input_dict: dict, *, history, tz) -> str:
         return f"until ({until.isoformat()}) is before since ({since.isoformat()})."
     if history is None:
         return "The conversation record can't be read here."
-    turns, held = history.between(
+    before = None
+    raw_before = str(input_dict.get("before") or "").strip()
+    if raw_before:
+        marker = history.turn(user_id, raw_before)
+        if marker is None:
+            return f"No single turn begins {raw_before!r}."
+        before = marker.id
+    words = tuple(w for w in str(input_dict.get("query") or "").lower().split() if len(w) > 2)
+    turns, matched = history.between(
         user_id, datetime.combine(since, _time.min, tzinfo=tz),
-        datetime.combine(until + timedelta(days=1), _time.min, tzinfo=tz), limit=_TURNS_READ_BACK * 5)
-    words = [w for w in str(input_dict.get("query") or "").lower().split() if len(w) > 2]
-    if words:
-        turns = [t for t in turns if all(w in t.content.lower() for w in words)]
+        datetime.combine(until + timedelta(days=1), _time.min, tzinfo=tz),
+        limit=_TURNS_READ_BACK, words=words, before=before)
     span = since.isoformat() if since == until else f"{since.isoformat()} to {until.isoformat()}"
     if not turns:
         return f"Nothing on record for {span}" + (" with those words." if words else ".")
-    shown = turns[-_TURNS_READ_BACK:]
     lines = [f"Conversation, {span}, oldest first. THEY said = theirs. YOU said = only what you said: "
              "not agreed, not a fact, unless a record says so."]
-    for t in shown:
+    for t in turns:
+        ref = str(t.id)[:8]
         text = " ".join(t.content.split())
         if len(text) > _TURN_SHOWN:
-            text = text[:_TURN_SHOWN].rstrip() + "… [cut here]"
-        who = "THEY" if t.role == "user" else "YOU"
-        lines.append(f"  {t.created_at.astimezone(tz).strftime('%-d %b %H:%M')} {who}: {text}")
-    if len(shown) < len(turns) or (not words and held > len(turns)):
-        lines.append(f"The latest {len(shown)} turns are shown — the stretch holds more. Narrow the days or add words.")
+            text = text[:_TURN_SHOWN].rstrip() + f"… [cut — whole: recall turn={ref}]"
+        lines.append(f"  [{ref}] {t.created_at.astimezone(tz).strftime('%-d %b %H:%M')} {_who(t)}: {text}")
+    if matched > len(turns):
+        lines.append(f"The latest {len(turns)} of {matched} are shown. NOT the whole stretch. "
+                     f"Earlier ones: the same read with before={str(turns[0].id)[:8]}.")
     return "\n".join(lines)
 
 
@@ -1195,10 +1218,12 @@ def handle_recall(
     history=None,
     tz=timezone.utc,
 ) -> str:
+    if str(input_dict.get("turn") or "").strip():
+        return _one_turn(user_id, str(input_dict["turn"]).strip(), history=history, tz=tz)
     if str(input_dict.get("since") or "").strip():
         return _conversation(user_id, input_dict, history=history, tz=tz)
-    if str(input_dict.get("until") or "").strip():
-        return "until needs since — the first day."
+    if str(input_dict.get("until") or "").strip() or str(input_dict.get("before") or "").strip():
+        return "until and before need since — the first day."
     query = str(input_dict.get("query", "")).strip()
     if not query:
         return "query is required, or since for a day's conversation."

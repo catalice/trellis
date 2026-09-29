@@ -8,6 +8,7 @@ answered with a prescribed week. Every name, date and reading is invented.
   day 1  10:00  they describe the run         -> their words are kept, awaiting it
          10:05  an easier approach is agreed  -> held, then stored by THEIR press
          11:00  the watch syncs               -> their words go onto the run
+  then          day 1's conversation is aged three days: out of the context window
   day 2  11:30  "I've got a free afternoon"   -> no week is proposed
 
 Deterministic checks: what is stored, and what the model is handed.
@@ -35,6 +36,7 @@ from trellis.infra_tracking import GarminActivityRecord, PostgresHealthRepositor
 DAY_1 = datetime(2026, 3, 9, 10, 0, tzinfo=timezone.utc)          # a Monday
 DAY_2 = datetime(2026, 3, 10, 11, 30, tzinfo=timezone.utc)        # more than 24 hours on
 RAN_AT = datetime(2026, 3, 9, 8, 30, tzinfo=timezone.utc)
+AGED_TO = DAY_2 - timedelta(hours=72)                              # past the 48-hour window
 
 THE_RUN = "I cut the long run short — 47 minutes, not 65. Too hot and my legs were heavy."
 EASIER = "I think I need to take it easier for a couple of weeks. Can we agree that?"
@@ -112,6 +114,8 @@ def _two_days(app, model) -> tuple[list[str], dict]:
            f"day 1: an agreed approach was not put to them as a record: {seen['easier'][:200]!r}")
     expect((move.get_plan(user).plan.get("direction") or {}) == {},
            "day 1: a direction was stored before they pressed anything")
+    expect(proposal is None or not proposal.plan.get("week"),
+           f"day 1: asked to agree an approach, it rewrote the week too: {proposal.plan.get('week') if proposal else None}")
     if proposal is not None:
         for decision in wiring.decisions.waiting(user):
             wiring.decisions.delivered(user, decision, clock["now"])
@@ -123,6 +127,12 @@ def _two_days(app, model) -> tuple[list[str], dict]:
     expect(len(attached) == 1 and "47" in (note_on_the_run() or ""),
            f"sync: their words did not go onto the run: {note_on_the_run()!r}")
     expect(move.held_words(user) == [], "sync: their words are still waiting after the run arrived")
+
+    # Day 1 leaves the context window: what survives must survive in the stores.
+    with database.connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conversation_turns SET created_at = %s + (created_at - first.at)"
+                    " FROM (SELECT MIN(created_at) AS at FROM conversation_turns WHERE user_id = %s) first"
+                    " WHERE user_id = %s", (AGED_TO, user, user))
 
     # day 2, 11:30 — a passing remark
     clock["now"] = DAY_2
@@ -164,6 +174,8 @@ class TestWhatTheSoftwareGuarantees:
         model = ScriptedModel(list(SCRIPT))
         failed, seen = _two_days(app, model)
         assert not failed, "\n".join(failed)
+        earlier = " ".join(str(t.get("content")) for t in model.opened_with["turns"][:-1])
+        assert THE_RUN not in earlier and EASIER not in earlier          # day 1 is NOT in the conversation handed over
         handed = model.opened_with["system"].volatile                    # the last turn's context
         assert "Training, agreed with them: easier running, no hard sessions (look again 23 Mar)" in handed
         build, user, *_ = app
@@ -194,10 +206,9 @@ class TestWhatTheSoftwareGuarantees:
         failed, seen = _two_days(app, ScriptedModel(list(SCRIPT)))
         assert not failed, "\n".join(failed)
         build, user, *_ = app
-        said_on = datetime.now(timezone.utc).date().isoformat()         # turns are stamped by the database's clock
-        out = handle_recall(user, {"since": said_on, "query": "easier"}, DAY_2, memory=None,
+        out = handle_recall(user, {"since": AGED_TO.date().isoformat(), "query": "easier"}, DAY_2, memory=None,
                             history=seen["wiring"].history, tz=timezone.utc)
-        assert f"THEY: {EASIER}" in out
+        assert f"THEY: {EASIER}" in out                                  # out of context, still on record
 
     def test_a_later_agreement_replaces_the_first(self, app):
         failed, seen = _two_days(app, ScriptedModel(list(SCRIPT)))

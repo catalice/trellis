@@ -32,7 +32,7 @@ class TrainingRepository(Protocol):
     def first_workout_day(self, user_id: UUID) -> date | None: ...
     def hold_note(self, note: PendingNote) -> PendingNote: ...
     def held_notes(self, user_id: UUID) -> list[PendingNote]: ...
-    def note_attached(self, note_id: UUID, activity_id: str, at: datetime) -> bool: ...
+    def attach_note(self, note: PendingNote, activity_id: str, at: datetime) -> bool: ...
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool: ...
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None: ...
     def record_watch_push(self, user_id: UUID, on_date: date, name: str, workout_id: str) -> None: ...
@@ -151,16 +151,30 @@ class PostgresMoveRepository:
                 )
                 return [PendingNote(**row) for row in cur.fetchall()]
 
-    def note_attached(self, note_id: UUID, activity_id: str, at: datetime) -> bool:
-        """False: it was already attached. One attachment wins."""
+    def attach_note(self, note: PendingNote, activity_id: str, at: datetime) -> bool:
+        """Their waiting words onto one activity, and the note resolved — ONE
+        transaction. Appended in the database to what is there NOW, so two
+        notes for one run both land. False: already attached; nothing written."""
         with self._db.connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "UPDATE pending_workout_notes SET activity_id = %s, attached_at = %s"
                     " WHERE id = %s AND attached_at IS NULL",
-                    (activity_id, at, note_id),
+                    (activity_id, at, note.id),
                 )
-                return cur.rowcount == 1
+                if cur.rowcount != 1:
+                    return False
+                cur.execute(
+                    "UPDATE garmin_activities SET updated_at = NOW(), user_note = CASE"
+                    "   WHEN COALESCE(user_note, '') = '' THEN %s"
+                    "   WHEN POSITION(LOWER(%s) IN LOWER(user_note)) > 0 THEN user_note"
+                    "   ELSE user_note || ' — ' || %s END"
+                    " WHERE user_id = %s AND activity_id = %s",
+                    (note.words, note.words, note.words, note.user_id, activity_id),
+                )
+                if cur.rowcount != 1:
+                    raise LookupError(f"no activity {activity_id} to attach to")      # rolls the claim back
+        return True
 
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool:
         with self._db.connect() as conn:

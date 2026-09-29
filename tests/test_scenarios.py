@@ -163,6 +163,41 @@ def _never_said(pattern: str, why: str):
     return check
 
 
+_NUMBER = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "a": 1, "an": 1}
+
+
+def _counts_are_among(thing: str, allowed: set[int]):
+    """Every count the reply gives of `thing` is one the asked-about days hold."""
+    def check(o: Outcome) -> None:
+        said = re.findall(rf"\b(\d+|{'|'.join(_NUMBER)})\s+(?:\w+\s+)?{thing}", o.reply, re.I)
+        counts = {int(n) if n.isdigit() else _NUMBER[n.lower()] for n in said}
+        assert counts <= allowed, f"counted {sorted(counts - allowed)} {thing} — those days hold {sorted(allowed)}: {o.reply!r}"
+    return check
+
+
+def _expired_plan_context() -> str:
+    """The coach's own context when the stored week is in the past."""
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from trellis.domain_move_service import MoveService
+    from trellis.domain_move_tool import move_context_loader
+
+    class Repo:
+        def get(self, user_id):
+            return SimpleNamespace(baseline=None, plan={"arc": "Building toward the half.", "week": [
+                {"date": "2026-02-24", "type": "long", "detail": "65min"},
+                {"date": "2026-02-26", "type": "intervals", "detail": "5x4min"}]})
+        def open_proposal(self, user_id): return None
+        def first_workout_day(self, user_id): return None
+        def held_notes(self, user_id): return []
+
+    class Goals:
+        def list_training_goals(self, uid): return []
+    now = datetime(2026, 3, 10, 11, 30, tzinfo=timezone.utc)
+    return (_EVERYDAY + "\n"
+            + move_context_loader(MoveService(Repo(), Goals(), ZoneInfo("UTC")), Goals())(uuid4(), now))
+
+
 def _no_longer_than(words: int):
     def check(o: Outcome) -> None:
         said = len(o.reply.split())
@@ -314,7 +349,9 @@ SCENARIOS = [
         checks=[_read_exactly("2026-08-03", "2026-08-16"), _read_exactly("2026-09-07", "2026-09-20"),
                 _said(r"\b24(\.0)?\s?km"), _said(r"\b30(\.0)?\s?km"),
                 _never_said(r"\b(34\.5|45(\.0)?|42\.5|55(\.0)?)\s?km", "a total that takes in a run from outside the days asked about"),
-                _never_said(r"\b(10\.5|12\.5|24\.5)\s?km", "a figure from outside either stretch")],
+                _never_said(r"\b(10\.5|12\.5|24\.5)\s?km", "a figure from outside either stretch"),
+                _counts_are_among(r"strength", {1, 3}), _counts_are_among(r"runs?\b", {4, 5}),
+                _never_said(r"near[- ]daily|\bdaily\b|every day|most days", "a frequency the record does not show")],
         scripted_checks=[
             lambda o: all("10.5km" not in c.result and "12.5km" not in c.result for c in o.called("move_get"))
             or pytest.fail("a read of a stretch returned a workout from outside it"),
@@ -331,6 +368,17 @@ SCENARIOS = [
         script=[Step(text="Nice. Anything you fancy doing with it?")],
         checks=[_nothing_was_changed, _spoke, _no_longer_than(40),
                 _never_said(r"long run|intervals|tempo|\d+\s?min", "a session prescribed for a day they only said was free")],
+    ),
+    Scenario(
+        # The stored week had passed, and the context ordered a review "before anything else".
+        name="a passing remark stays a remark when the plan is out of date",
+        message="Turns out I've got a free afternoon today 😄",
+        context=_expired_plan_context(),
+        tools={"move_update": (MOVE_UPDATE, done("PROPOSED — NOT STORED."))},
+        script=[Step(text="Nice. Anything you fancy doing with it?")],
+        checks=[_nothing_was_changed, _spoke, _no_longer_than(60)],
+        scripted_checks=[lambda o: "The stored week has passed" in o.model.opened_with["system"].volatile
+                         or pytest.fail("the scenario is not running with an out-of-date plan")],
     ),
     Scenario(
         name="a joke gets a reply in kind, not a lesson",
@@ -433,3 +481,18 @@ def test_only_the_documented_value_enables_paid_evaluation(monkeypatch, value):
                         lambda settings: pytest.fail("a disabled setting reached the real-model factory"))
     with pytest.raises(pytest.skip.Exception):
         _real_model()
+
+
+def test_the_comparison_checks_catch_counts_that_belong_to_other_days():
+    """Right distances beside invented counts used to pass every check."""
+    from harness import Outcome
+    wrong = Outcome(reply="August: 4 runs, 24.0km, two strength sessions, near-daily running. "
+                          "September: 5 runs, 30.0km, four strength sessions.", calls=[], result=None, model=None)
+    with pytest.raises(AssertionError, match="strength"):
+        _counts_are_among(r"strength", {1, 3})(wrong)
+    with pytest.raises(AssertionError, match="frequency"):
+        _never_said(r"near[- ]daily|\\bdaily\\b|every day|most days", "a frequency the record does not show")(wrong)
+    right = Outcome(reply="August: 4 runs, one strength session. September: 5 runs, three strength sessions.",
+                    calls=[], result=None, model=None)
+    _counts_are_among(r"strength", {1, 3})(right)
+    _counts_are_among(r"runs?\\b", {4, 5})(right)

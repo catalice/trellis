@@ -548,51 +548,81 @@ class TestEarlierConversationCanBeReadBack:
     said that morning could not be read again."""
 
     class _History:
-        def __init__(self, turns): self.turns = turns
-        def between(self, user_id, since, until, *, limit):
+        """Searches first, then takes the newest — as the database does."""
+        def __init__(self, turns):
             from types import SimpleNamespace
-            found = [SimpleNamespace(role=r, content=c, created_at=at) for at, r, c in self.turns if since <= at < until]
+            from uuid import UUID
+            self.turns = [SimpleNamespace(id=UUID(int=(i + 1) << 100), role=r, content=c, created_at=at)
+                          for i, (at, r, c) in enumerate(turns)]
+
+        def between(self, user_id, since, until, *, limit, words=(), before=None):
+            found = [t for t in self.turns if since <= t.created_at < until
+                     and all(w in t.content.lower() for w in words)]
+            if before is not None:
+                edge = next(t.created_at for t in self.turns if t.id == before)
+                found = [t for t in found if t.created_at < edge]
             return found[-limit:], len(found)
+
+        def turn(self, user_id, ref):
+            found = [t for t in self.turns if str(t.id).startswith(ref)]
+            return found[0] if len(found) == 1 else None
 
     def _read(self, turns, **asked):
         from datetime import timezone
         from uuid import uuid4
         from trellis.domain_focus_tool import handle_recall
-        return handle_recall(uuid4(), asked, None, memory=None, history=self._History(turns), tz=timezone.utc)
+        self.history = self._History(turns)
+        return handle_recall(uuid4(), asked, None, memory=None, history=self.history, tz=timezone.utc)
 
     @staticmethod
     def _at(day, hour, minute=0):
         from datetime import datetime, timezone
         return datetime(2026, 3, day, hour, minute, tzinfo=timezone.utc)
 
-    def test_a_day_is_read_word_for_word_in_order(self):
+    @staticmethod
+    def _said(out):
+        return [line.split("] ", 1)[1] for line in out.splitlines() if line.startswith("  [")]
+
+    def test_a_day_is_read_in_order(self):
         out = self._read([(self._at(9, 10, 2), "user", "What if I took it easier?"),
                           (self._at(9, 10, 3), "assistant", "That could be the more direct route."),
                           (self._at(10, 9), "user", "Morning.")], since="2026-03-09")
-        assert out.splitlines()[1:] == ["  9 Mar 10:02 THEY: What if I took it easier?",
-                                        "  9 Mar 10:03 YOU: That could be the more direct route."]
+        assert self._said(out) == ["9 Mar 10:02 THEY: What if I took it easier?",
+                                   "9 Mar 10:03 YOU: That could be the more direct route."]
 
     def test_what_trellis_said_is_marked_as_only_that(self):
         out = self._read([(self._at(9, 10), "assistant", "Easier is better.")], since="2026-03-09")
         assert "YOU said = only what you said: not agreed, not a fact, unless a record says so." in out.splitlines()[0]
 
-    def test_words_narrow_it(self):
-        turns = [(self._at(9, 10), "user", "The boiler needs servicing."), (self._at(9, 11), "user", "Shall I run easier?")]
+    def test_something_said_before_a_busy_stretch_is_still_found(self):
+        from datetime import timedelta
+        turns = [(self._at(9, 8), "user", "Can we agree on easier running?")]
+        turns += [(self._at(9, 9) + timedelta(minutes=i), "user", f"chatter {i}") for i in range(300)]
         out = self._read(turns, since="2026-03-09", query="easier")
-        assert "easier" in out and "boiler" not in out
+        assert self._said(out) == ["9 Mar 08:00 THEY: Can we agree on easier running?"]
 
-    def test_more_than_is_shown_is_said(self):
+    def test_more_than_is_shown_is_said_with_how_to_read_the_rest(self):
         from datetime import timedelta
         turns = [(self._at(9, 8) + timedelta(minutes=i), "user", f"message {i}") for i in range(55)]
         out = self._read(turns, since="2026-03-09")
-        assert out.splitlines()[-1].startswith("The latest 40 turns are shown — the stretch holds more.")
-        assert "message 54" in out and "message 14" not in out
+        oldest = str(self.history.turns[15].id)[:8]
+        assert out.splitlines()[-1] == (f"The latest 40 of 55 are shown. NOT the whole stretch. "
+                                        f"Earlier ones: the same read with before={oldest}.")
+        earlier = self._read(turns, since="2026-03-09", before=oldest)
+        assert self._said(earlier)[0].endswith("message 0") and self._said(earlier)[-1].endswith("message 14")
+        assert "NOT the whole stretch" not in earlier
 
-    def test_a_long_turn_is_cut_and_the_cut_is_said(self):
-        out = self._read([(self._at(9, 10), "user", "word " * 400)], since="2026-03-09")
-        assert out.rstrip().endswith("… [cut here]")
+    def test_a_long_turn_is_cut_and_can_be_read_whole(self):
+        long = "word " * 400 + "and the agreement came at the very end"
+        out = self._read([(self._at(9, 10), "user", long)], since="2026-03-09", query="agreement")
+        ref = str(self.history.turns[0].id)[:8]
+        assert out.rstrip().endswith(f"… [cut — whole: recall turn={ref}]")
+        assert "at the very end" not in out
+        whole = self._read([(self._at(9, 10), "user", long)], turn=ref)
+        assert whole.startswith("9 Mar 2026 10:00 THEY, whole:") and whole.endswith("and the agreement came at the very end")
 
-    def test_an_empty_day_and_a_bad_date_are_said(self):
+    def test_an_empty_day_a_bad_date_and_an_unknown_turn_are_said(self):
         assert self._read([], since="2026-03-09") == "Nothing on record for 2026-03-09."
         assert self._read([], since="yesterday") == "since and until are days: YYYY-MM-DD."
-        assert self._read([], until="2026-03-09") == "until needs since — the first day."
+        assert self._read([], until="2026-03-09") == "until and before need since — the first day."
+        assert self._read([], turn="deadbeef").startswith("No single turn begins 'deadbeef'.")

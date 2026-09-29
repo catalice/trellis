@@ -108,21 +108,46 @@ class PostgresConversationHistory:
             for row in reversed(rows)
         ]
 
-    def between(self, user_id: UUID, since: datetime, until: datetime, *, limit: int) -> tuple[list[ConversationTurn], int]:
-        """What was said from `since` up to `until`, oldest first: the newest
-        `limit` of it, and how many turns the stretch holds in all."""
+    def between(self, user_id: UUID, since: datetime, until: datetime, *, limit: int,
+                words: tuple[str, ...] = (), before: UUID | None = None) -> tuple[list[ConversationTurn], int]:
+        """What was said from `since` up to `until`, oldest first. The words are
+        searched FIRST, over the whole stretch; then the newest `limit` of what
+        matched is returned, with how many matched in all. `before`: only turns
+        older than that one — how the rest of a long stretch is read."""
+        wanted = "".join(" AND content ILIKE %s" for _ in words)
+        older = " AND created_at < (SELECT created_at FROM conversation_turns WHERE id = %s)" if before else ""
+        found = [f"%{w.replace('%', '').replace('_', '')}%" for w in words]
         with self.database.connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT id, user_id, role, content, created_at, COUNT(*) OVER () FROM conversation_turns"
-                    " WHERE user_id = %s AND created_at >= %s AND created_at < %s"
+                    f" WHERE user_id = %s AND created_at >= %s AND created_at < %s{wanted}{older}"
                     " ORDER BY created_at DESC LIMIT %s",
-                    (user_id, since, until, limit),
+                    (user_id, since, until, *found, *([before] if before else []), limit),
                 )
                 rows = cur.fetchall()
         turns = [ConversationTurn(id=r[0], user_id=r[1], role=r[2], content=r[3], created_at=r[4])
                  for r in reversed(rows)]
         return turns, (rows[0][5] if rows else 0)
+
+    def turn(self, user_id: UUID, ref: str) -> ConversationTurn | None:
+        """One turn, whole, by the start of its id. None: no such turn, or
+        more than one begins that way."""
+        ref = "".join(c for c in ref.lower() if c in "0123456789abcdef-")
+        if len(ref) < 8:
+            return None
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, user_id, role, content, created_at FROM conversation_turns"
+                    " WHERE user_id = %s AND id::text LIKE %s LIMIT 2",
+                    (user_id, ref + "%"),
+                )
+                rows = cur.fetchall()
+        if len(rows) != 1:
+            return None
+        r = rows[0]
+        return ConversationTurn(id=r[0], user_id=r[1], role=r[2], content=r[3], created_at=r[4])
 
     # --- Telegram message registry (chat sweep) ----------------------------
 

@@ -128,7 +128,7 @@ MOVE_UPDATE_TOOL: dict = {
             },
             "note": {
                 "type": "string",
-                "description": "workout: short, in their spirit: 'social run', 'cut short — knee'.",
+                "description": "workout: short, in their spirit: 'social run', 'cut short — knee'. Omit it to place words that are waiting: date + sport.",
             },
             "sport": {
                 "type": "string",
@@ -585,12 +585,12 @@ def _update_workout(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
     note = str(input_dict.get("note", "")).strip()
     sport = str(input_dict.get("sport", "")).strip() or None
     remove = str(input_dict.get("remove", "")).strip() or None
-    if not note and not remove:
-        return refused("note is required — their account of the workout.")
     try:
         on_date = date.fromisoformat(raw_date)
     except ValueError:
         return refused(f"Invalid date {raw_date!r} — use YYYY-MM-DD (check move_get history).")
+    if not note and not remove:
+        return _place_waiting(user_id, on_date, sport, now, move_service=move_service)
     def held(why: str) -> str:
         """Their words are kept now; the activity can catch up."""
         if not note:
@@ -623,6 +623,29 @@ def _update_workout(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
             _log.warning("move_update workout: holding their words failed", exc_info=True)
             return unknown("Keeping their words hit an error part-way — they may or may not be kept. Say so.")
     return done(f"Workout on {raw_date} ({workout.activity_type or 'activity'}) now reads: {workout.note}")
+
+
+def _place_waiting(user_id: UUID, on_date: date, sport: str | None, now: datetime, *, move_service) -> str:
+    """No note sent: they have said which activity their waiting words belong to."""
+    day = on_date.isoformat()
+    try:
+        found = move_service.place_held_words(user_id, on_date, sport=sport, now=now)
+    except AmbiguousWorkout as exc:
+        return refused(f"Not placed — {day} has several activities: "
+                       + "; ".join(_describe_activity(w) for w in exc.candidates)
+                       + ". Send it again with sport set to the one they mean.")
+    except NoSuchWorkout as exc:
+        return refused(f"Not placed — no {exc.sport} activity is recorded on {day}.")
+    except Exception:
+        _log.warning("move_update workout: placing held words failed", exc_info=True)
+        return unknown("Placing their words hit an error part-way — read the workout back before saying which.")
+    if found is None:
+        return refused(f"Nothing is recorded on {day}, and no note was sent.")
+    workout, placed = found
+    if not placed:
+        return refused("note is required — no words are waiting for that activity.")
+    return done(f"Their waiting words are now on {day} ({workout.activity_type or 'activity'}): "
+                + " — ".join(n.words for n in placed))
 
 
 def _describe_activity(workout) -> str:
@@ -1037,9 +1060,8 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
         # is surfaced every turn by sense_snapshot; the coach reads it from context
         # and factors it into how hard to push.
 
-        # Always give the real calendar so runs land on real days — and use it to
-        # catch a stored week left entirely in the past (weekly review skipped):
-        # surface that loudly so the coach reviews + re-authors before anything else.
+        # The real calendar, so sessions land on real days. A stored week left
+        # in the past is REPORTED: what to do about it depends on what they said.
         try:
             week = move_service.current_week(now)
             parts.append(
@@ -1049,10 +1071,8 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
             monday = week[0]["date"]
             stored = [str(s.get("date", "")) for s in move_service.week_sessions(user_id) if s.get("date")]
             if stored and all(d < monday for d in stored):
-                parts.append(
-                    "THE STORED WEEK HAS PASSED (last planned day " + max(stored)
-                    + "). Review what was run, then author this week — before anything else."
-                )
+                parts.append(f"The stored week has passed (last planned day {max(stored)}). "
+                             "Nothing is planned for this week.")
         except Exception:
             _log.warning("training_context: week dates failed", exc_info=True)
 

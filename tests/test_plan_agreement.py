@@ -364,3 +364,21 @@ class TestWhatWasAgreedOutlivesTheConversation:
         result = handle_move_update(user, {"what": "plan", "plan": {"direction": direction}}, T1, move_service=move)
         assert result.status is Status.FAILED and why in result
         assert move.open_proposal(user) is None
+
+    def test_a_direction_alone_cannot_replace_the_week(self, app):
+        """Approving "take it easier" emptied the stored week: the card said it
+        replaced the week, not that every session would go."""
+        move, _, user, _ = app
+        move.save_plan(user, plan=WEEK)
+        result = handle_move_update(user, {"what": "plan", "plan": EASIER, "replace_week": True}, T1, move_service=move)
+        assert result.status is Status.FAILED and "a direction alone cannot replace the week" in result
+        assert move.open_proposal(user) is None
+        assert len(_stored(move, user)) == len(WEEK["week"])
+
+    def test_agreeing_an_approach_leaves_the_schedule_as_it_was(self, app):
+        move, decisions, user, _ = app
+        move.save_plan(user, plan=WEEK)
+        held = _propose(move, user, plan=EASIER)
+        assert "replaces the whole stored week" not in render_proposal(held)
+        _press(decisions, user, "store", held)
+        assert _stored(move, user) == WEEK["week"]

@@ -190,6 +190,9 @@ class MoveService:
         direction = _direction(plan.get("direction"))
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
+        if not seen and replace_week:
+            raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
+                                    "session. Send it without replace_week, or send the week you mean")
         held = {**plan, "week": sorted(week, key=lambda s: str(s["date"]))}
         if direction is not None:
             held["direction"] = direction
@@ -385,6 +388,7 @@ class MoveService:
         workout = self._workout_on(user_id, on_date, sport)
         if workout is None:
             return None
+        self._settle_repeated(user_id, workout, annotation)
         if remove and remove.strip():
             kept = [part for part in (workout.user_note or "").split(" — ")
                     if part.strip().lower() != remove.strip().lower()]
@@ -397,6 +401,21 @@ class MoveService:
                 workout = _swap(workout, user_note=words or None,
                                 note=f"{workout.name or workout.note.split(' — ')[0]}" + (f" — {words}" if words else ""))
         return self._add_words(user_id, workout, annotation)
+
+    def _settle_repeated(self, user_id: UUID, workout: RunLog, said: str) -> None:
+        """Words put on an activity that are the words waiting for it: the
+        waiting note is resolved, so nobody is asked about it again."""
+        clean = " ".join(said.lower().split())
+        if not clean:
+            return
+        try:
+            for note, fits in self.held_words(user_id):
+                waiting = " ".join(note.words.lower().split())
+                if (note.on_date == workout.ran_on and (waiting in clean or clean in waiting)
+                        and any(w.garmin_activity_id == workout.garmin_activity_id for w in fits)):
+                    self._repo.attach_note(note, workout.garmin_activity_id, datetime.now(timezone.utc))
+        except Exception:
+            _log.warning("annotate: settling held words failed", exc_info=True)
 
     def _add_words(self, user_id: UUID, workout: RunLog, said: str) -> RunLog | None:
         """Append to their words on one activity. None: the write did not land."""
@@ -439,13 +458,26 @@ class MoveService:
         waits, and they are asked. Returns what was attached."""
         attached = []
         for note, fits in self.held_words(user_id):
-            if len(fits) != 1:
-                continue
-            if self._add_words(user_id, fits[0], note.words) is None:
-                continue
-            if self._repo.note_attached(note.id, fits[0].garmin_activity_id, now):
+            if len(fits) == 1 and self._repo.attach_note(note, fits[0].garmin_activity_id, now):
                 attached.append((note, fits[0]))
+        if attached:
+            self._project_plan(user_id)
         return attached
+
+    def place_held_words(self, user_id: UUID, on_date: date, *, sport: str | None,
+                         now: datetime) -> tuple[RunLog, list[PendingNote]] | None:
+        """They said which activity: the words waiting for that day go onto it.
+        None: nothing is recorded that day. Raises as `_workout_on` does."""
+        workout = self._workout_on(user_id, on_date, sport)
+        if workout is None:
+            return None
+        placed = [note for note, fits in self.held_words(user_id)
+                  if note.on_date == on_date
+                  and any(w.garmin_activity_id == workout.garmin_activity_id for w in fits)
+                  and self._repo.attach_note(note, workout.garmin_activity_id, now)]
+        if placed:
+            self._project_plan(user_id)
+        return workout, placed
 
     # -- push a structured workout to the watch (the executive-function win) ----
 
