@@ -18,7 +18,7 @@ Data
 Tracking row = when it was felt + their words + the facts those words carry (energy, mood, any kind). Not a rating they gave.
 Kinds = fact names already in the log. A new kind is just a new name.
 Cycle day and cycle maths come from Python, from logged period starts. Given, not recomputed.
-Garmin = one row per day. Sleep, HRV, RHR are fixed at wake. Body battery is stored as the day's max, min and last reading — never a curve, never "now".
+Garmin = one row per day. Sleep, HRV, RHR are fixed at wake.
 Synced time = when Trellis pulled Garmin's cloud, not when the watch uploaded; the watch can lag behind it, invisibly.
 Staleness is marked for you. Fresh, use it; stale, name the day. There is no readiness score — read the numbers.
 """

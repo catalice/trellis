@@ -107,6 +107,7 @@ SENSE_GET_TOOL: dict = {
     "description": (
         "Read the tracked history beyond what context carries. what=days: one line "
         "per day over a range — mood, energy, meds, sleep, every tracked kind. "
+        "Body battery is only here, never in context: the day's last reading as of a sync — never a curve, never 'now'. "
         "what=cycle: every period start, average length, next expected window — "
         "Python's maths. The last 7 days already ride your context; reach for this "
         "when the question is further back."
@@ -337,7 +338,12 @@ def _fmt_health(health: "dict | None") -> "str | None":
     presented as "your readiness" is exactly the honesty failure Trellis exists
     to avoid. Python computed stale_days; here it becomes a label. What the
     numbers MEAN (day-level aggregates, watch→cloud lag) lives once, in the
-    Sense/Move guidance — this line carries the facts and the day, not prose."""
+    Sense/Move guidance — this line carries the facts and the day, not prose.
+
+    Body battery is not on it. Every other reading here is fixed for the day
+    once it lands; body battery moves all day, so the stored one is never
+    where they are, and a number put in front of the model every turn gets
+    said every turn. It is read when asked for: sense_get days."""
     if not health:
         return None
     bits = []
@@ -365,16 +371,6 @@ def _fmt_health(health: "dict | None") -> "str | None":
         if health.get("hrv_status"):
             h += f" ({health['hrv_status']})"
         bits.append(h)
-    bb_now, bb_high = health.get("body_battery_end"), health.get("body_battery_high")
-    if bb_now is not None or bb_high is not None:
-        # The LEVEL is the last reading of the day (body_battery_end) — the day's
-        # maximum is what they woke with, not where they are. Quoting the max as
-        # "your body battery" read 99 on an evening they were at 15 (15 Sep).
-        # "as of last watch sync" is deliberate: the wire between watch and
-        # Garmin can lag invisibly, so it must never be phrasable as "now".
-        level = bb_now if bb_now is not None else bb_high
-        peak = f", peaked at {bb_high}" if bb_high is not None and bb_high != level else ""
-        bits.append(f"body battery {level} as of last watch sync{peak}")
     if health.get("resting_hr") is not None:
         bits.append(f"RHR {health['resting_hr']}")
     if health.get("avg_stress") is not None:

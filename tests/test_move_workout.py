@@ -822,7 +822,7 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
 
 class TestSyncReportsReadiness(unittest.TestCase):
     """15 Sep: sync_garmin said 'done' and the model kept quoting the pre-sync
-    body battery (17, when 71 had just landed). The fresh numbers ride the receipt."""
+    figure. The fresh numbers ride the receipt — the ones context carries."""
 
     def test_sync_receipt_carries_fresh_readiness(self):
         from datetime import datetime, timezone
@@ -835,13 +835,13 @@ class TestSyncReportsReadiness(unittest.TestCase):
         class Sense:
             def recent_health(self, uid, now=None):
                 return {"date": "2026-09-15", "stale_days": 0, "synced_at": "07:17",
-                        "body_battery_end": 71, "body_battery_high": 71, "resting_hr": 49}
+                        "sleep_score": 81, "resting_hr": 49}
 
         out = handle_sync_garmin(uuid.uuid4(), {}, datetime.now(timezone.utc),
                                  move_service=Move(), sense_service=Sense())
         self.assertIn("Synced Garmin — 1 activity refreshed, health up to 2026-09-15 (3 day(s)).", out)
-        self.assertIn("Readiness now:", out)
-        self.assertIn("body battery 71", out)
+        self.assertIn("Readiness now: TODAY, synced 07:17, sleep 81, RHR 49", out)
+        self.assertNotIn("battery", out.lower())
 
     def test_sync_without_sense_is_unchanged(self):
         from datetime import datetime, timezone

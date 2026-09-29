@@ -276,18 +276,40 @@ class TestHealthStaleness:
         health = svc.recent_health(UID)
         assert "stale_days" not in health
 
-    def test_body_battery_is_the_level_not_the_days_max(self):
-        """15 Sep: the line quoted the day's MAXIMUM as 'body battery' — 99 on an
-        evening they were at 15. The level is the last reading; the peak is context."""
+    def test_body_battery_is_never_put_in_front_of_the_model(self):
+        """A number in context every turn gets said every turn, and this one is
+        never current: the stored reading is where they WERE. It was quoted as
+        the day's maximum (99 on an evening at 15), as a morning's reading in
+        the afternoon, as 26 five hours after the sync that brought it — and
+        read back in conversations that had nothing to do with it. It is read
+        when asked for, and carried nowhere."""
         from trellis.domain_sense_tool import _fmt_health
-        line = _fmt_health({"date": "2026-09-14", "body_battery_end": 15, "body_battery_high": 99})
-        assert "body battery 15 as of last watch sync, peaked at 99" in line
-        assert "body battery 99 as" not in line
+        svc = self._service(NOW.astimezone(TZ).date())
+        health = svc.recent_health(UID, now=NOW)
+        assert not [k for k in health if "battery" in k]
+        line = _fmt_health(health)
+        assert "sleep 93" in line and "HRV 70" in line and "RHR 47" in line     # the rest is as it was
+        assert "battery" not in line.lower()
+        assert "battery" not in _fmt_health({"date": "2026-09-14", "sleep_score": 80,
+                                             "body_battery_end": 15, "body_battery_high": 99}).lower()
 
-    def test_body_battery_falls_back_to_max_when_no_end(self):
-        from trellis.domain_sense_tool import _fmt_health
-        line = _fmt_health({"date": "2026-09-14", "body_battery_high": 85})
-        assert "body battery 85 as of last watch sync" in line and "peaked" not in line
+    def test_body_battery_is_there_when_it_is_asked_for(self):
+        from datetime import date as _date
+        from types import SimpleNamespace
+        from trellis.domain_sense_tool import SENSE_GET_TOOL, handle_sense_get
+        today = NOW.astimezone(TZ).date()
+
+        class _Health:
+            def latest_daily_health(self, user_id): return None
+            def daily_health_since(self, user_id, *, since):
+                return [SimpleNamespace(observed_on=today, sleep_score=80, sleep_duration_minutes=420,
+                                        hrv_last_night=55.0, resting_heart_rate=50, average_stress=30,
+                                        body_battery_end=15, body_battery_maximum=99)]
+
+        svc = SenseService(FakeStateRepo(), TZ, health_reader=_Health())
+        out = handle_sense_get(UID, {"what": "days", "since": today.isoformat()}, NOW, sense_service=svc, tz=TZ)
+        assert "body_battery 15" in out                       # the level, not the day's maximum
+        assert "Body battery is only here, never in context" in SENSE_GET_TOOL["description"]
 
 
 class TestCycleSummary:
@@ -391,13 +413,17 @@ class TestKeptReadingsAreNamedAsOld:
                                              "body_battery_end", "body_battery_max", "resting_hr", "stress_avg")}
 
     def test_an_empty_answer_with_no_error_still_leaves_the_reading_old(self):
-        """The evening sync answered, carried no body battery, raised nothing.
-        The morning's 80 must not read as the evening's."""
-        stamps = {**self._all_fresh(), "body_battery_end": self.MORNING, "body_battery_max": self.MORNING}
+        """The evening sync answered, carried no resting heart rate, raised
+        nothing. The morning's 52 must not read as the evening's."""
+        stamps = {**self._all_fresh(), "resting_hr": self.MORNING}
         line = self._line(stamps)
         assert "NOT refreshed at the last sync" in line
-        assert "body battery (last good 07:10)" in line
+        assert "RHR (last good 07:10)" in line
         assert "sleep (" not in line and "HRV (" not in line        # the fresh ones aren't named
+
+    def test_a_reading_that_is_not_shown_is_not_reported_as_kept(self):
+        stamps = {**self._all_fresh(), "body_battery_end": self.MORNING, "body_battery_max": self.MORNING}
+        assert "battery" not in self._line(stamps).lower()
 
     def test_a_reading_never_stamped_is_named_as_unknown(self):
         stamps = self._all_fresh()

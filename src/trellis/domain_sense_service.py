@@ -275,7 +275,6 @@ class SenseService:
             ("date", "observed_on"), ("sleep_score", "sleep_score"),
             ("sleep_hours", "sleep_duration_minutes"), ("resting_hr", "resting_heart_rate"),
             ("hrv_last_night", "hrv_last_night"), ("hrv_status", "hrv_status"),
-            ("body_battery_high", "body_battery_maximum"), ("body_battery_end", "body_battery_end"),
             ("avg_stress", "average_stress"),
         ):
             val = getattr(h, attr, None)
@@ -290,9 +289,10 @@ class SenseService:
         if out and now is not None and getattr(h, "observed_on", None) is not None:
             today = now.astimezone(self._tz).date()
             out["stale_days"] = max(0, (today - h.observed_on).days)
-        # WHEN the record was synced (local HH:MM) — day-granular staleness isn't
-        # enough for intraday metrics: body battery/steps move all day, so a
-        # morning sync's numbers are "as of then", not "now". Facts are Python's.
+        # WHEN the record was synced (local HH:MM) — the numbers are "as of
+        # then", not "now". Facts are Python's. Body battery is NOT among them:
+        # it moves all day, so whatever is stored is never where they are — it
+        # is read on demand (sense_get days), never carried in context.
         synced = getattr(h, "updated_at", None)
         if out and synced is not None:
             try:
@@ -328,8 +328,6 @@ class SenseService:
 _SHOWN_READINGS = (
     ("sleep_score", "sleep_score", "sleep"), ("sleep_hours", "sleep_duration_minutes", "sleep"),
     ("hrv_last_night", "hrv_last_night", "HRV"),
-    ("body_battery_end", "body_battery_end", "body battery"),
-    ("body_battery_high", "body_battery_max", "body battery"),
     ("resting_hr", "resting_hr", "RHR"), ("avg_stress", "stress_avg", "stress"),
 )
 # A row's updated_at and its readings' stamps come from the same sync a moment apart.

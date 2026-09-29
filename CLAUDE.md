@@ -246,6 +246,7 @@ Health and wellbeing tracking — the monitoring house (Mind).
   log (the logbook pattern); tracked kinds ride Sense context so the model reuses
   names instead of minting synonyms. The Watcher can correlate any kind by name.
 - Garmin health data: sleep score, HRV, body battery, resting heart rate — Sense OWNS this; Move borrows it
+- **Body battery is read on demand only** (`sense_get days`) — never in the snapshot, the Sense context or a sync receipt. Every other reading is fixed for the day once it lands; this one moves all day, so the stored figure is never where they are, and a number in context every turn gets said every turn
 - The wellbeing snapshot: raw signals with loud staleness marking — there is NO computed readiness score or band; Claude reads the numbers and judges
 
 **Why health lives here and not in Move:** the axis is doing (Move) vs monitoring (Sense). Health data was once mis-filed in the coach — that's why "what's my readiness" mis-routed. Re-homed; don't move it back.
@@ -417,7 +418,7 @@ Three tiers. Every piece of data belongs in exactly one.
 ```
 Today: Monday 2 July
 Tasks: 3 overdue, 2 due today
-Readiness: sleep 82 (7.4h), HRV 55, body battery 71
+Readiness: sleep 82 (7.4h), HRV 55, RHR 49
 Reminders: 1 due at 18:00
 ```
 

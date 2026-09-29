@@ -595,9 +595,9 @@ def handle_sync_garmin(
         out += "\nNot refreshed (Garmin request failed; stored readings kept): " + "; ".join(
             f"{day}: {', '.join(groups)}" for day, groups in sorted(missed.items()))
     # The fresh numbers ride back on the receipt: a sync that reports "done"
-    # without them left the model quoting the pre-sync figure (15 Sep, body
-    # battery 17 vs the 71 that had just landed). Sense owns the data; Move
-    # borrows it — same _fmt_health as the context line, so one truth path.
+    # without them left the model quoting the pre-sync figure (15 Sep). Sense
+    # owns the data; Move borrows it — same _fmt_health as the context line,
+    # so one truth path, and what that line leaves out is left out here too.
     if sense_service is not None:
         try:
             from trellis.domain_sense_tool import _fmt_health
@@ -836,7 +836,7 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
         except Exception:
             _log.warning("training_context: open proposal failed", exc_info=True)
 
-        # Readiness/recovery (sleep, HRV, body battery) lives in the Sense room and
+        # Readiness/recovery (sleep, HRV, resting heart rate) lives in the Sense room and
         # is surfaced every turn by sense_snapshot; the coach reads it from context
         # and factors it into how hard to push.
 
