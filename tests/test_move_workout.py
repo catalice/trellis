@@ -1147,14 +1147,14 @@ class TestReadingTheLogbookByDate:
 
     def test_history_for_a_stretch_lists_those_days_and_no_others(self):
         out = self._get(self._service(self._months()), what="history",
-                        date="2025-12-01", until="2025-12-31")
+                        since="2025-12-01", until="2025-12-31")
         days = [line.strip()[:10] for line in self._listed(out)]
         assert out.startswith("Logbook 2025-12-01 to 2025-12-31 — ")
         assert days and all("2025-12-01" <= d <= "2025-12-31" for d in days)
         assert days == sorted(days, reverse=True)
 
-    def test_history_for_one_day_needs_only_the_date(self):
-        out = self._get(self._service(self._months()), what="history", date="2026-03-10")
+    def test_history_for_one_day_is_that_day_twice(self):
+        out = self._get(self._service(self._months()), what="history", since="2026-03-10", until="2026-03-10")
         assert out.startswith("Logbook 2026-03-10 — 1 workout.")
         assert self._listed(out) == ["  2026-03-10 — 5.0km: Run 0"]
         assert "By week" not in out                                  # one day is not a week-by-week story
@@ -1169,16 +1169,16 @@ class TestReadingTheLogbookByDate:
         from trellis.domain_move_tool import _HISTORY_SHOWN
         day = dt.date(2026, 1, 1)
         many = [self._workout(day + dt.timedelta(days=i), f"Run {i}") for i in range(_HISTORY_SHOWN + 5)]
-        out = self._get(self._service(many), what="history", date="2026-01-01", until="2026-12-31")
+        out = self._get(self._service(many), what="history", since="2026-01-01", until="2026-12-31")
         assert len(self._listed(out)) == _HISTORY_SHOWN
         oldest_listed = (day + dt.timedelta(days=5)).isoformat()
         assert (f"Workouts — the latest {_HISTORY_SHOWN} of {_HISTORY_SHOWN + 5} (the totals above cover all "
-                f"{_HISTORY_SHOWN + 5}; read again with until={oldest_listed} for the earlier ones):") in out
+                f"{_HISTORY_SHOWN + 5}; read again with since=2026-01-01 until={oldest_listed} for the earlier ones):") in out
         assert f"  running ×{_HISTORY_SHOWN + 5}: {5.0 * (_HISTORY_SHOWN + 5)}km" in out
 
     def test_an_empty_stretch_says_so_and_where_the_record_is(self):
         out = self._get(self._service(self._months()), what="history",
-                        date="2024-01-01", until="2024-01-31")
+                        since="2024-01-01", until="2024-01-31")
         assert out == ("Nothing is recorded for 2024-01-01 to 2024-01-31. "
                        "The latest workout on record is 2026-03-10.")
 
@@ -1188,10 +1188,37 @@ class TestReadingTheLogbookByDate:
 
     def test_dates_that_cannot_be_read_are_refused_by_name(self):
         svc = self._service(self._months())
-        assert "Invalid date '3 March'" in self._get(svc, what="history", date="3 March")
-        assert "Invalid until 'soon'" in self._get(svc, what="history", date="2026-03-01", until="soon")
-        assert "is before date" in self._get(svc, what="history", date="2026-03-05", until="2026-03-01")
-        assert "until needs date" in self._get(svc, what="history", until="2026-03-01")
+        assert "Invalid since '3 March'" in self._get(svc, what="history", since="3 March")
+        assert "Invalid until 'soon'" in self._get(svc, what="history", since="2026-03-01", until="soon")
+        assert "Invalid date 'last Tuesday'" in self._get(svc, what="run_detail", date="last Tuesday")
+        assert "is before since" in self._get(svc, what="history", since="2026-03-05", until="2026-03-01")
+        assert "is after today" in self._get(svc, what="history", since="2026-04-01")
+
+    def test_since_alone_runs_to_today_and_until_alone_is_the_28_days_before_it(self):
+        svc = self._service(self._months())
+        assert self._get(svc, what="history", since="2026-01-01").startswith("Logbook 2026-01-01 to 2026-03-10 — ")
+        assert self._get(svc, what="history", until="2026-01-31").startswith("Logbook 2026-01-04 to 2026-01-31 — ")
+
+    def test_a_field_the_read_does_not_take_is_refused_by_name_and_nothing_is_read(self):
+        """The model asked for a stretch with `since` when the field was `date`.
+        It was ignored, the refusal named a different field, and it took three
+        calls to read two stretches."""
+        svc = self._service(self._months())
+        out = self._get(svc, what="history", date="2026-01-01", until="2026-01-31")
+        assert out == "history does not take date — it takes since, until, sport. Nothing was read."
+        out = self._get(svc, what="run_detail", since="2026-01-01")
+        assert out == "run_detail does not take since — it takes date, sport. Nothing was read."
+        out = self._get(svc, what="history", since="2026-01-01", frm="2026-01-01", limit="5")
+        assert out == "history does not take frm, limit — it takes since, until, sport. Nothing was read."
+        assert self._get(svc, what="plan", since="2026-01-01") == (
+            "plan does not take since — it takes nothing beside what. Nothing was read.")
+
+    def test_the_names_are_the_ones_the_other_houses_use(self):
+        from trellis.domain_move_tool import MOVE_GET_TOOL, MOVE_UPDATE_TOOL
+        from trellis.domain_sense_tool import SENSE_GET_TOOL
+        reads = set(MOVE_GET_TOOL["input_schema"]["properties"])
+        assert {"since", "until"} <= reads and {"since", "until"} <= set(SENSE_GET_TOOL["input_schema"]["properties"])
+        assert "date" in reads and "date" in MOVE_UPDATE_TOOL["input_schema"]["properties"]
 
     # -- one way of finding a workout ------------------------------------------
 
@@ -1220,7 +1247,7 @@ class TestReadingTheLogbookByDate:
         reads = MOVE_GET_TOOL["input_schema"]["properties"]
         writes = MOVE_UPDATE_TOOL["input_schema"]["properties"]
         assert {"date", "sport"} <= set(reads) and {"date", "sport"} <= set(writes)
-        assert set(reads) == {"what", "date", "until", "sport"}      # a position number is not a name
+        assert set(reads) == {"what", "since", "until", "date", "sport"}      # a position number is not a name
 
 
 class TestWhereADayBegins:
@@ -1278,13 +1305,13 @@ class TestTheLogbookShowsWhatWasDone:
     def test_a_workout_line_carries_time_pace_heart_rate_climb_and_their_words(self):
         out = self._book([self._w("2026-03-04", km=8.0, minutes=40.0, hr=150, climb=120.0,
                                   name="Easy Run", words="hilly route, felt comfortable")],
-                         date="2026-03-04")
+                         since="2026-03-04", until="2026-03-04")
         assert ("  2026-03-04 — 8.0km, 40:00, 5:00/km, avg HR 150, climb 120m: "
                 "Easy Run — hilly route, felt comfortable") in out.splitlines()
 
     def test_a_sport_without_distance_is_not_given_a_pace(self):
         out = self._book([self._w("2026-03-04", "strength_training", minutes=61.5, hr=110, name="Gym"),
-                          self._w("2026-03-05", "cycling", km=20.0, minutes=60.0)], date="2026-03-04", until="2026-03-05")
+                          self._w("2026-03-05", "cycling", km=20.0, minutes=60.0)], since="2026-03-04", until="2026-03-05")
         lines = out.splitlines()
         assert "  2026-03-04 [strength training] — 1:01:30, avg HR 110: Gym" in lines
         assert "  2026-03-05 [cycling] — 20.0km, 1:00:00: Cycling" in lines          # km per hour sport: no min/km
@@ -1293,7 +1320,7 @@ class TestTheLogbookShowsWhatWasDone:
         out = self._book([self._w("2026-03-02", km=10.0, minutes=50.0, hr=160, climb=100.0),
                           self._w("2026-03-04", km=5.0, minutes=40.0, hr=130, climb=20.0),
                           self._w("2026-03-05", "strength_training", minutes=60.0)],
-                         date="2026-03-02", until="2026-03-08")
+                         since="2026-03-02", until="2026-03-08")
         assert "  running ×2: 15.0km, 1:30:00, 6:00/km, climb 120m, avg HR 147" in out     # (160×50 + 130×40) / 90
         assert "  strength training ×1: 1:00:00, heart rate not recorded" in out
 
@@ -1301,13 +1328,13 @@ class TestTheLogbookShowsWhatWasDone:
         out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0, hr=150),
                           self._w("2026-03-03", km=5.0, minutes=30.0, hr=None),
                           self._w("2026-03-04", km=5.0, minutes=30.0, hr=160)],
-                         date="2026-03-02", until="2026-03-04")
+                         since="2026-03-02", until="2026-03-04")
         assert "avg HR 155 (known for 2 of 3)" in out
 
     def test_every_week_of_the_stretch_is_there_part_weeks_say_so_and_an_empty_one_is_named(self):
         out = self._book([self._w("2026-03-19", km=6.0, minutes=36.0),        # Thu
                           self._w("2026-03-03", km=5.0, minutes=30.0)],       # Tue, two weeks before
-                         date="2026-03-03", until="2026-03-19")
+                         since="2026-03-03", until="2026-03-19")
         weeks = out[out.index("By week"):out.index("Workouts")].splitlines()[1:]
         assert weeks == [
             "  16 Mar – 19 Mar (part week: Mon–Thu only): running ×1: 6.0km, 36:00, 6:00/km, heart rate not recorded",
@@ -1319,17 +1346,17 @@ class TestTheLogbookShowsWhatWasDone:
         out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0),
                           self._w("2026-03-02", "strength_training", minutes=60.0),
                           self._w("2026-03-03", "trail_running", km=7.0, minutes=50.0)],
-                         date="2026-03-01", until="2026-03-07", sport="run")
+                         since="2026-03-01", until="2026-03-07", sport="run")
         assert out.startswith("Logbook 2026-03-01 to 2026-03-07, run only — 2 workouts.")
         assert "strength" not in out
 
     def test_a_sport_not_done_in_the_stretch_says_so(self):
         out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0)],
-                         date="2026-03-01", until="2026-03-07", sport="swim")
+                         since="2026-03-01", until="2026-03-07", sport="swim")
         assert out == "No swim is recorded for 2026-03-01 to 2026-03-07. The latest workout on record is 2026-03-02."
 
     def test_the_logbook_says_what_its_figures_are_measured_over(self):
-        out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0)], date="2026-03-02")
+        out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0)], since="2026-03-02", until="2026-03-02")
         first = out.splitlines()[0]
         assert "Whole-session figures over recorded time: walks are in it, time the watch was paused is not." in first
         assert "every walk and pause" not in out

@@ -35,6 +35,9 @@ ContextLoader = Callable[[UUID, datetime], "str | None"]
 # Tool schemas
 # ---------------------------------------------------------------------------
 
+_HISTORY_SHOWN = 40      # workouts LISTED for a stretch; the totals always cover all of them
+_KNOWN_READS = ("plan", "week", "today", "baseline", "history", "run_detail", "watch")
+
 MOVE_GET_TOOL: dict = {
     "name": "move_get",
     "description": "Read what's stored before saying what's on. Speak from the read, not memory.",
@@ -43,7 +46,7 @@ MOVE_GET_TOOL: dict = {
         "properties": {
             "what": {
                 "type": "string",
-                "enum": ["plan", "week", "today", "baseline", "history", "run_detail", "watch"],
+                "enum": list(_KNOWN_READS),
                 "description": (
                     "plan: arc + stored week. "
                     "week: this week's real dates + what's stored on each. "
@@ -55,13 +58,17 @@ MOVE_GET_TOOL: dict = {
                     "(Readiness is in context every turn — not here.)"
                 ),
             },
-            "date": {
+            "since": {
                 "type": "string",
-                "description": "history: YYYY-MM-DD, first day. Default: the last 28 days. run_detail: YYYY-MM-DD, the workout's day. Any day on record, however old.",
+                "description": "history: YYYY-MM-DD, first day. Default: 28 days up to until. Any day on record, however old.",
             },
             "until": {
                 "type": "string",
-                "description": "history: YYYY-MM-DD, last day. Default: the same day as date.",
+                "description": "history: YYYY-MM-DD, last day. Default: today.",
+            },
+            "date": {
+                "type": "string",
+                "description": "run_detail: YYYY-MM-DD, the workout's day. Any day on record, however old.",
             },
             "sport": {
                 "type": "string",
@@ -174,7 +181,6 @@ SYNC_GARMIN_TOOL: dict = {
 # Handlers
 # ---------------------------------------------------------------------------
 
-_HISTORY_SHOWN = 40      # workouts LISTED for a stretch; the totals always cover all of them
 
 
 def _read_date(input_dict: dict, field: str) -> date | None:
@@ -188,10 +194,31 @@ def _read_date(input_dict: dict, field: str) -> date | None:
         raise ValueError(f"Invalid {field} {raw!r} — use YYYY-MM-DD.") from None
 
 
+# What each read takes beside `what`. A stretch is since/until, as in sense_get;
+# one workout is a date, as in move_update.
+_READ_TAKES = {"history": ("since", "until", "sport"), "run_detail": ("date", "sport")}
+
+
+def _not_taken(what: str, input_dict: dict) -> str | None:
+    """A field this read does not take is refused by name. Ignored, it left the
+    read to run on its defaults and the answer to describe days nobody asked
+    for; refused vaguely, it cost two more calls to find the right name."""
+    takes = _READ_TAKES.get(what, ())
+    strangers = sorted(k for k, v in input_dict.items()
+                       if k != "what" and k not in takes and v not in (None, ""))
+    if not strangers:
+        return None
+    return (f"{what} does not take {', '.join(strangers)} — it takes "
+            + (", ".join(takes) if takes else "nothing beside what") + ". Nothing was read.")
+
+
 def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
     what = str(input_dict.get("what", ""))
+    refusal = _not_taken(what, input_dict) if what in _KNOWN_READS else None
+    if refusal:
+        return refusal
     try:
-        first, last = _read_date(input_dict, "date"), _read_date(input_dict, "until")
+        since, until, on_date = (_read_date(input_dict, f) for f in ("since", "until", "date"))
     except ValueError as exc:
         return str(exc)
 
@@ -231,12 +258,12 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         return f"Baseline: {plan.baseline}"
 
     if what == "history":
-        if first is None and last is not None:
-            return "until needs date — the first day of the stretch."
-        if first is not None and last is not None and last < first:
-            return f"until ({last.isoformat()}) is before date ({first.isoformat()})."
+        if since is not None and until is not None and until < since:
+            return f"until ({until.isoformat()}) is before since ({since.isoformat()})."
         sport = str(input_dict.get("sport") or "").strip() or None
-        book = move_service.logbook(user_id, now=now, first=first, last=last, sport=sport)
+        book = move_service.logbook(user_id, now=now, first=since, last=until, sport=sport)
+        if book.last < book.first:
+            return f"since ({book.first.isoformat()}) is after today ({book.last.isoformat()})."
         if not book.workouts:
             return _nothing_in(book, sport, move_service.recent_workouts(user_id, limit=1))
         return _fmt_logbook(book, sport)
@@ -258,16 +285,16 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
     if what == "run_detail":
         sport = str(input_dict.get("sport") or "").strip() or None
         try:
-            detail = move_service.review_run(user_id, on_date=first, sport=sport)
+            detail = move_service.review_run(user_id, on_date=on_date, sport=sport)
         except AmbiguousWorkout as exc:
             these = "; ".join(_describe_activity(w) for w in exc.candidates)
             if sport:
-                return (f"{first.isoformat()} has several {sport} activities ({these}) — "
+                return (f"{on_date.isoformat()} has several {sport} activities ({these}) — "
                         "a date and a sport can't tell them apart, so none was read.")
-            return (f"{first.isoformat()} has several activities: {these}. "
+            return (f"{on_date.isoformat()} has several activities: {these}. "
                     "Read again with sport set to the one they mean.")
         except NoSuchWorkout as exc:
-            return (f"No {exc.sport} activity is recorded on {first.isoformat()} (that day has: "
+            return (f"No {exc.sport} activity is recorded on {on_date.isoformat()} (that day has: "
                     + "; ".join(_describe_activity(w) for w in exc.that_day) + ").")
         except RuntimeError as exc:
             return str(exc)
@@ -275,14 +302,14 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
             _log.warning("run_detail failed", exc_info=True)
             return failed("Couldn't reach Garmin just now — nothing was read.")
         if detail is None:
-            if first is not None:
-                return f"Nothing is recorded on {first.isoformat()}."
+            if on_date is not None:
+                return f"Nothing is recorded on {on_date.isoformat()}."
             if sport:
                 return f"No {sport} among the latest workouts — find its day in history, then read it by date."
             return "No recent workout found to review. Sync Garmin first."
         return _fmt_run_detail(detail)
 
-    return "Unknown request. Use what: plan, week, today, baseline, history, run_detail, or watch."
+    return "Unknown request. Use what: " + ", ".join(_KNOWN_READS[:-1]) + f", or {_KNOWN_READS[-1]}."
 
 
 def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
@@ -694,7 +721,7 @@ def _fmt_logbook(book, sport: str | None) -> str:
     shown = book.workouts[:_HISTORY_SHOWN]
     if count > len(shown):
         lines.append(f"Workouts — the latest {len(shown)} of {count} (the totals above cover all {count}; "
-                     f"read again with until={shown[-1].ran_on.isoformat()} for the earlier ones):")
+                     f"read again with since={book.first.isoformat()} until={shown[-1].ran_on.isoformat()} for the earlier ones):")
     else:
         lines.append("Workouts (most recent first):")
     lines.extend(_fmt_workout(w) for w in shown)

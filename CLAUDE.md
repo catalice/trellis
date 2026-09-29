@@ -273,8 +273,10 @@ are a filtered view (`recent_runs`) for baseline math; reviews read every sport
 found by date ONE way (`MoveService._workout_on`: the day, plus the sport when
 the day holds several — never guessed), for reading it (`move_get run_detail`)
 and for writing on it (`move_update what='workout'`). `move_get history` reads
-any stretch of days (`MoveService.logbook`; no days named = the last 28). Days
-are cut on the user's clock, in the repository, where each row's date is read.
+any stretch of days (`MoveService.logbook`; no days named = the last 28). A
+stretch is `since`/`until` in every house; one workout is a `date`. A field a
+read does not take is refused by name, never ignored. Days are cut on the
+user's clock, in the repository, where each row's date is read.
 A read of "the latest N" is for what is recent — never the way to reach a date.
 
 **What the coach is shown of a workout is arithmetic done, and named.** The

@@ -278,13 +278,12 @@ class MoveService:
     ) -> Logbook:
         """What was done from `first` to `last`, both days included, as far back
         as the record goes — every workout, and the sums over all of them. No
-        days named: the last 28 up to today. One day named: that day. A sport
+        last day: today. No first day: the 28 days up to the last. A sport
         named: only that sport."""
-        if first is None:
+        if last is None:
             last = now.astimezone(self._tz).date()
+        if first is None:
             first = last - timedelta(days=_RECENT_DAYS - 1)
-        elif last is None:
-            last = first
         found = self._repo.workouts_between(user_id, first, last, limit=_LOGBOOK_CEILING)
         if sport:
             found = [w for w in found if _is_sport(w, sport)]
