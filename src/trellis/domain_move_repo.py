@@ -18,7 +18,7 @@ from uuid import UUID
 
 from psycopg2.extras import Json, RealDictCursor
 
-from trellis.domain_move_models import PlanProposal, RunLog, TrainingPlan
+from trellis.domain_move_models import PendingNote, PlanProposal, RunLog, TrainingPlan
 
 _log = logging.getLogger(__name__)
 
@@ -30,6 +30,9 @@ class TrainingRepository(Protocol):
     def recent_workouts(self, user_id: UUID, *, limit: int) -> list[RunLog]: ...
     def workouts_between(self, user_id: UUID, first: date, last: date, *, limit: int) -> list[RunLog]: ...
     def first_workout_day(self, user_id: UUID) -> date | None: ...
+    def hold_note(self, note: PendingNote) -> PendingNote: ...
+    def held_notes(self, user_id: UUID) -> list[PendingNote]: ...
+    def note_attached(self, note_id: UUID, activity_id: str, at: datetime) -> bool: ...
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool: ...
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None: ...
     def record_watch_push(self, user_id: UUID, on_date: date, name: str, workout_id: str) -> None: ...
@@ -126,6 +129,38 @@ class PostgresMoveRepository:
                 )
                 (epoch,) = cur.fetchone()
                 return datetime.fromtimestamp(epoch, tz=self._tz).date() if epoch else None
+
+    def hold_note(self, note: PendingNote) -> PendingNote:
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO pending_workout_notes (id, user_id, on_date, sport, words, said_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s)",
+                    (note.id, note.user_id, note.on_date, note.sport, note.words, note.said_at),
+                )
+        return note
+
+    def held_notes(self, user_id: UUID) -> list[PendingNote]:
+        """Still awaiting an activity, oldest first."""
+        with self._db.connect() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT id, user_id, on_date, sport, words, said_at FROM pending_workout_notes"
+                    " WHERE user_id = %s AND attached_at IS NULL ORDER BY said_at",
+                    (user_id,),
+                )
+                return [PendingNote(**row) for row in cur.fetchall()]
+
+    def note_attached(self, note_id: UUID, activity_id: str, at: datetime) -> bool:
+        """False: it was already attached. One attachment wins."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE pending_workout_notes SET activity_id = %s, attached_at = %s"
+                    " WHERE id = %s AND attached_at IS NULL",
+                    (activity_id, at, note_id),
+                )
+                return cur.rowcount == 1
 
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool:
         with self._db.connect() as conn:
@@ -279,4 +314,5 @@ def _run_row(row: dict, tz) -> RunLog:
             float(row["elevation_gain_meters"])
             if row.get("elevation_gain_meters") is not None else None
         ),
+        started_at=datetime.fromtimestamp(epoch, tz=tz) if epoch else None,
     )

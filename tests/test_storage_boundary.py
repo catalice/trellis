@@ -73,6 +73,27 @@ class TestActivitySplitsSurviveStorage:
         assert repo.get_activity_detail(pg_user, "a2")["splits"] == raw["splits"]
 
 
+class TestWordsAwaitingAnActivity:
+    def test_held_until_attached_and_attached_once(self, pg_database, pg_user):
+        from datetime import date as _date, datetime, timezone
+        from uuid import uuid4
+        from trellis.domain_move_models import PendingNote
+        from trellis.domain_move_repo import PostgresMoveRepository
+        repo = PostgresMoveRepository(pg_database)
+        said = datetime(2026, 3, 10, 10, 2, tzinfo=timezone.utc)
+        note = repo.hold_note(PendingNote(id=uuid4(), user_id=pg_user, on_date=_date(2026, 3, 10),
+                                          words="stopped short", said_at=said, sport="run"))
+        (held,) = repo.held_notes(pg_user)
+        assert (held.id, held.words, held.on_date, held.sport, held.said_at) == (
+            note.id, "stopped short", _date(2026, 3, 10), "run", said)
+        assert repo.note_attached(note.id, "g1", said) is True
+        assert repo.note_attached(note.id, "g2", said) is False                # one attachment wins
+        assert repo.held_notes(pg_user) == []
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT words, activity_id FROM pending_workout_notes WHERE id = %s", (note.id,))
+            assert cur.fetchone() == ("stopped short", "g1")                   # their words are still on record
+
+
 class TestWhatIsHeldOfADetail:
     """The three states of an activity's detail, as the store holds them —
     detail_is_due reads exactly this."""

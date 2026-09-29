@@ -1569,3 +1569,108 @@ class TestTheCoachStartsFromWhatWasDone:
         block = context[context.index("Done lately"):context.index("The record begins")]
         listed = [line for line in block.splitlines() if line[2:6].isdigit()]
         assert len(listed) == 3 and len(block.splitlines()) <= 12
+
+
+class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
+    """They finished a run and said how it went. The run had not synced, so the
+    save failed, nothing tried again, and the run sits on record with no note."""
+
+    class _Repo:
+        def __init__(self):
+            self.workouts, self.held, self.notes = [], [], {}
+
+        def workouts_between(self, user_id, first, last, *, limit):
+            return [w for w in self.workouts if first <= w.ran_on <= last][:limit]
+
+        def hold_note(self, note):
+            self.held.append(note)
+            return note
+
+        def held_notes(self, user_id):
+            return list(self.held)
+
+        def note_attached(self, note_id, activity_id, at):
+            before = len(self.held)
+            self.held = [n for n in self.held if n.id != note_id]
+            return len(self.held) < before
+
+        def set_user_note(self, user_id, activity_id, note):
+            from dataclasses import replace
+            self.notes[activity_id] = note
+            self.workouts = [replace(w, user_note=note) if w.garmin_activity_id == activity_id else w
+                             for w in self.workouts]
+            return True
+
+        def get(self, user_id): return None
+
+    def _service(self):
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_service import MoveService
+        self.repo = self._Repo()
+        return MoveService(self.repo, None, ZoneInfo("UTC"))
+
+    @staticmethod
+    def _run(aid, hour, kind="running", name="Morning Run"):
+        from uuid import uuid4
+        from trellis.domain_move_models import RunLog
+        started = _NOON.replace(hour=hour, minute=0)
+        return RunLog(id=uuid4(), user_id=uuid4(), ran_on=started.date(), note=name, name=name,
+                      distance_km=6.0, garmin_activity_id=aid, activity_type=kind, started_at=started)
+
+    def _say(self, svc, words="stopped short, legs heavy", **more):
+        from trellis.domain_move_tool import handle_move_update
+        return handle_move_update(uuid.uuid4(), {"what": "workout", "date": "2026-03-10", "note": words, **more},
+                                  _NOON, move_service=svc)
+
+    def test_words_for_a_run_not_yet_synced_are_kept_and_that_is_what_is_said(self):
+        from trellis.core_actions import Status
+        svc = self._service()
+        out = self._say(svc)
+        assert out.status is Status.PARTIAL
+        assert str(out).startswith("Their words are KEPT, not yet on an activity — nothing is recorded on 2026-03-10 yet.")
+        (held,) = self.repo.held
+        assert (held.words, held.on_date.isoformat(), held.said_at) == ("stopped short, legs heavy", "2026-03-10", _NOON)
+
+    def test_they_go_onto_the_run_when_it_arrives(self):
+        svc = self._service()
+        self._say(svc)
+        self.repo.workouts = [self._run("g1", hour=9)]
+        attached = svc.attach_held_words(uuid.uuid4(), now=_NOON)
+        assert [(n.words, w.garmin_activity_id) for n, w in attached] == [("stopped short, legs heavy", "g1")]
+        assert self.repo.notes == {"g1": "stopped short, legs heavy"} and self.repo.held == []
+        assert svc.attach_held_words(uuid.uuid4(), now=_NOON) == []            # once
+
+    def test_a_run_begun_after_they_spoke_is_not_the_one_they_meant(self):
+        svc = self._service()
+        self._say(svc)                                                       # said at 12:00
+        self.repo.workouts = [self._run("evening", hour=18)]
+        assert svc.attach_held_words(uuid.uuid4(), now=_NOON) == []
+        assert self.repo.notes == {} and len(self.repo.held) == 1
+
+    def test_when_several_fit_it_waits_and_is_never_guessed(self):
+        svc = self._service()
+        self._say(svc)
+        self.repo.workouts = [self._run("early", hour=7), self._run("later", hour=10)]
+        assert svc.attach_held_words(uuid.uuid4(), now=_NOON) == []
+        ((note, fits),) = svc.held_words(uuid.uuid4())
+        assert [w.garmin_activity_id for w in fits] == ["early", "later"]
+
+    def test_a_named_sport_waits_for_that_sport(self):
+        svc = self._service()
+        self.repo.workouts = [self._run("gym", hour=8, kind="strength_training", name="Gym")]
+        out = self._say(svc, sport="run")
+        assert "no run activity is recorded on 2026-03-10 yet (that day has: Gym (strength_training))" in str(out)
+        assert self.repo.notes == {}                                         # not put on whatever the day holds
+        self.repo.workouts.append(self._run("run", hour=9))
+        assert [w.garmin_activity_id for _, w in svc.attach_held_words(uuid.uuid4(), now=_NOON)] == ["run"]
+
+    def test_the_sync_that_brings_the_run_says_the_words_are_now_on_it(self):
+        from types import SimpleNamespace
+        from trellis.domain_move_tool import handle_sync_garmin
+        svc = self._service()
+        self._say(svc)
+        self.repo.workouts = [self._run("g1", hour=9)]
+        svc._garmin_sync = SimpleNamespace(sync_recent=lambda uid, days: SimpleNamespace(
+            activity_records=1, daily_health_records=1, end_date=_NOON.date(), unavailable={}))
+        out = handle_sync_garmin(uuid.uuid4(), {}, _NOON, move_service=svc)
+        assert "their words from earlier are now on 2026-03-10 (Morning Run)" in str(out)

@@ -53,6 +53,18 @@ class RunLog:
     avg_hr: int | None = None
     max_hr: int | None = None
     climb_m: float | None = None            # elevation gained; None when not recorded
+    started_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class PendingNote:
+    """Their words for a workout the watch has not delivered yet."""
+    id: UUID
+    user_id: UUID
+    on_date: date
+    words: str
+    said_at: datetime
+    sport: str | None = None
 
 
 @dataclass(frozen=True)

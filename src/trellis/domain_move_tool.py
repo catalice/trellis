@@ -324,7 +324,7 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
         return _update_plan(user_id, {"plan": {}, "baseline": input_dict["baseline"]},
                             move_service=move_service)
     if what == "workout":
-        return _update_workout(user_id, input_dict, move_service=move_service)
+        return _update_workout(user_id, input_dict, now, move_service=move_service)
     return refused("Unknown request. Use what: plan, baseline, or workout.")
 
 
@@ -563,7 +563,7 @@ def handle_push_to_watch(user_id: UUID, input_dict: dict, now: datetime, *, move
     return done(f"{verb} '{pushed.name}' on your watch for {day}. Open Garmin and press start.")
 
 
-def _update_workout(user_id: UUID, input_dict: dict, *, move_service) -> str:
+def _update_workout(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
     raw_date = str(input_dict.get("date", "")).strip()
     note = str(input_dict.get("note", "")).strip()
     sport = str(input_dict.get("sport", "")).strip() or None
@@ -574,6 +574,14 @@ def _update_workout(user_id: UUID, input_dict: dict, *, move_service) -> str:
         on_date = date.fromisoformat(raw_date)
     except ValueError:
         return refused(f"Invalid date {raw_date!r} — use YYYY-MM-DD (check move_get history).")
+    def held(why: str) -> str:
+        """Their words are kept now; the activity can catch up."""
+        if not note:
+            return failed(f"Nothing was removed — {why}.")
+        move_service.hold_words(user_id, on_date, note, sport=sport, now=now)
+        return partial(f"Their words are KEPT, not yet on an activity — {why}. "
+                       "They go onto it when it syncs. Say so: kept, awaiting the activity.")
+
     try:
         workout = move_service.annotate_workout(user_id, on_date, note, sport=sport, remove=remove)
     except AmbiguousWorkout as exc:
@@ -581,16 +589,21 @@ def _update_workout(user_id: UUID, input_dict: dict, *, move_service) -> str:
                       + "; ".join(_describe_activity(w) for w in exc.candidates)
                       + ". Send it again with sport set to the one they mean.")
     except NoSuchWorkout as exc:
-        return failed(f"Not saved — no {exc.sport} activity is recorded on {raw_date} "
-                      "(that day has: " + "; ".join(_describe_activity(w) for w in exc.that_day)
-                      + "). It may not have synced yet: sync_garmin, then send it again. "
-                      "Their words are NOT stored yet — say so.")
+        try:
+            return held(f"no {exc.sport} activity is recorded on {raw_date} yet (that day has: "
+                        + "; ".join(_describe_activity(w) for w in exc.that_day) + ")")
+        except Exception:
+            _log.warning("move_update workout: holding their words failed", exc_info=True)
+            return unknown("Keeping their words hit an error part-way — they may or may not be kept. Say so.")
     except Exception:
         _log.warning("move_update workout failed", exc_info=True)
         return unknown("Updating that workout hit an error part-way — it may or may not have saved. Read it back before saying which.")
     if workout is None:
-        return failed(f"Not saved — nothing is recorded on {raw_date}. It may not have synced yet "
-                      "(sync_garmin), or the date is off (move_get history). Their words are NOT stored yet.")
+        try:
+            return held(f"nothing is recorded on {raw_date} yet")
+        except Exception:
+            _log.warning("move_update workout: holding their words failed", exc_info=True)
+            return unknown("Keeping their words hit an error part-way — they may or may not be kept. Say so.")
     return done(f"Workout on {raw_date} ({workout.activity_type or 'activity'}) now reads: {workout.note}")
 
 
@@ -615,6 +628,8 @@ def handle_sync_garmin(
     if result.get("health_through"):
         days = result.get("health_records")
         bits.append(f"health up to {result['health_through']}" + (f" ({days} day(s))" if days else ""))
+    for day, name in result.get("words_attached") or []:
+        bits.append(f"their words from earlier are now on {day.isoformat()} ({name})")
     missed = result.get("unavailable") or {}
     out = ("Partly synced Garmin — " if missed else "Synced Garmin — ") + (", ".join(bits) if bits else "done") + "."
     if missed:

@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from trellis.domain_move_models import Logbook, PlanProposal, RunLog, SportTotal, TrainingPlan, WeekTotal
+from trellis.domain_move_models import Logbook, PendingNote, PlanProposal, RunLog, SportTotal, TrainingPlan, WeekTotal
 from trellis.domain_move_repo import TrainingRepository
 
 _log = logging.getLogger(__name__)
@@ -345,7 +345,11 @@ class MoveService:
                 from dataclasses import replace as _swap
                 workout = _swap(workout, user_note=words or None,
                                 note=f"{workout.name or workout.note.split(' — ')[0]}" + (f" — {words}" if words else ""))
-        clean = annotation.strip()
+        return self._add_words(user_id, workout, annotation)
+
+    def _add_words(self, user_id: UUID, workout: RunLog, said: str) -> RunLog | None:
+        """Append to their words on one activity. None: the write did not land."""
+        clean = said.strip()
         if not clean:
             return workout
         # Dedup against THEIR OWN words only — the composed note includes the
@@ -359,6 +363,38 @@ class MoveService:
         self._project_plan(user_id)
         from dataclasses import replace as _replace
         return _replace(workout, user_note=words, note=f"{workout.note} — {clean}")
+
+    # -- their words, said before the watch delivered the workout ---------------
+
+    def hold_words(self, user_id: UUID, on_date: date, said: str, *,
+                   sport: str | None, now: datetime) -> PendingNote:
+        """Kept at once, awaiting its activity."""
+        return self._repo.hold_note(PendingNote(
+            id=uuid4(), user_id=user_id, on_date=on_date, words=said.strip(), said_at=now, sport=sport))
+
+    def held_words(self, user_id: UUID) -> list[tuple[PendingNote, list[RunLog]]]:
+        """Each note still waiting, with the activities that fit it now."""
+        return [(note, self._fitting(user_id, note)) for note in self._repo.held_notes(user_id)]
+
+    def _fitting(self, user_id: UUID, note: PendingNote) -> list[RunLog]:
+        """That day, that sport if named, started before the words were said."""
+        day = self._repo.workouts_between(user_id, note.on_date, note.on_date, limit=_MOST_IN_A_DAY)
+        return [w for w in day
+                if (not note.sport or _is_sport(w, note.sport))
+                and (w.started_at is None or w.started_at <= note.said_at)]
+
+    def attach_held_words(self, user_id: UUID, *, now: datetime) -> list[tuple[PendingNote, RunLog]]:
+        """A note goes onto its activity when exactly ONE fits. Several: it
+        waits, and they are asked. Returns what was attached."""
+        attached = []
+        for note, fits in self.held_words(user_id):
+            if len(fits) != 1:
+                continue
+            if self._add_words(user_id, fits[0], note.words) is None:
+                continue
+            if self._repo.note_attached(note.id, fits[0].garmin_activity_id, now):
+                attached.append((note, fits[0]))
+        return attached
 
     # -- push a structured workout to the watch (the executive-function win) ----
 
@@ -411,9 +447,16 @@ class MoveService:
             raise RuntimeError("Garmin isn't set up. Connect it with /garmin_setup first.")
         summary = self._garmin_sync.sync_recent(user_id, days=days)
         end = getattr(summary, "end_date", None)
+        # What arrived may be what their words were waiting for.
+        try:
+            attached = self.attach_held_words(user_id, now=now)
+        except Exception:
+            _log.warning("sync_garmin: attaching held words failed", exc_info=True)
+            attached = []
         # New activities tick off planned sessions in the vault.
         self._project_plan(user_id)
         return {
+            "words_attached": [(note.on_date, workout.name or workout.activity_type) for note, workout in attached],
             "activities": getattr(summary, "activity_records", None),
             "health_records": getattr(summary, "daily_health_records", None),
             "health_through": end.isoformat() if end is not None else None,
