@@ -409,17 +409,47 @@ class MoveService:
             "unavailable": dict(getattr(summary, "unavailable", None) or {}),
         }
 
+    def _detail_of(self, user_id: UUID, activity_id: str | None, now: datetime) -> dict | None:
+        """An activity's detail AS STORED — asking Garmin first only when it is
+        due (infra_tracking.detail_is_due). Whatever the fetch does, what comes
+        back is read from the store: one truth path, the same one a later read
+        takes. A fetch that fails outright is stored as an attempt, so the next
+        read waits instead of asking again. None: nothing is stored."""
+        from trellis.infra_tracking import WHOLE_FETCH_FAILED, detail_is_due
+        if self._health is None or not activity_id:
+            return None
+        stored = self._health.get_activity_detail(user_id, activity_id)
+        if self._garmin_read is None or not detail_is_due(stored, now):
+            return stored
+        try:
+            raw = dict(getattr(self._garmin_read.activity_detail(user_id, activity_id), "raw", None) or {})
+        except Exception:
+            _log.warning("review_run: detail fetch failed for %s", activity_id, exc_info=True)
+            raw = {}
+        try:
+            self._health.upsert_activity_detail(
+                user_id=user_id, activity_id=activity_id,
+                raw_data=raw or dict(WHOLE_FETCH_FAILED), sync_run_id=None,
+            )
+        except Exception:
+            _log.warning("review_run: detail store failed", exc_info=True)
+            return stored
+        return self._health.get_activity_detail(user_id, activity_id)
+
     def review_run(
-        self, user_id: UUID, *, on_date: date | None = None, sport: str | None = None,
+        self, user_id: UUID, *, now: datetime | None = None,
+        on_date: date | None = None, sport: str | None = None,
     ) -> dict | None:
         """Full detail for one activity of ANY type (runs, strength, whatever
         the watch recorded): the overall summary + for runs a per-split
         breakdown (pace + HR per lap/rep). With a date, the activity recorded
         that day (`_workout_on` — never guessed, raises as it does). Without
-        one, the most recent — of that sport, if one is named. Fetch-through:
-        the activity and any stored detail come from the DB; a missing detail
-        is fetched from Garmin ONCE, stored, then read — one truth path, cached
-        forever after. None if nothing is recorded."""
+        one, the most recent — of that sport, if one is named. The activity
+        and its detail come from the DB; Garmin is asked only for a detail
+        that is missing or incomplete (`_detail_of`). `laps` says which of the
+        three states the detail is in. None if nothing is recorded."""
+        from trellis.infra_tracking import DETAIL_RETRY_AFTER
+        now = now or datetime.now(timezone.utc)
         if on_date is not None:
             act = self._workout_on(user_id, on_date, sport)
         else:
@@ -442,43 +472,27 @@ class MoveService:
         splits: list[dict] = []
         moving: list[dict] = []
         phases: list[dict] = []
-        first_fetch_failed: list[str] = []
-        try:
-            detail = None
-            stored = (
-                self._health.get_activity_detail(user_id, act.garmin_activity_id)
-                if self._health is not None and act.garmin_activity_id else None
-            )
-            if stored is not None:
+        stored = self._detail_of(user_id, act.garmin_activity_id, now)
+        if stored is not None:
+            try:
                 from trellis.infra_garmin import GarminActivityDetail
-                detail = GarminActivityDetail(
-                    activity_id=act.garmin_activity_id, raw=stored,
-                )
-            elif self._garmin_read is not None and act.garmin_activity_id:
-                detail = self._garmin_read.activity_detail(user_id, act.garmin_activity_id)
-                if self._health is not None and getattr(detail, "raw", None):
-                    try:
-                        # The repository normalises the worker's failures. Its
-                        # verdict is what this review reports — the same one a
-                        # later, cached review will read back.
-                        first_fetch_failed = list(self._health.upsert_activity_detail(
-                            user_id=user_id, activity_id=act.garmin_activity_id,
-                            raw_data=detail.raw, sync_run_id=None,
-                        ) or ())
-                    except Exception:
-                        _log.warning("review_run: detail store failed", exc_info=True)
-            if detail is not None:
+                detail = GarminActivityDetail(activity_id=act.garmin_activity_id, raw=stored)
                 splits = _extract_splits(detail)
                 moving, phases = type_totals(detail)
-        except Exception:
-            _log.warning("review_run: detail fetch/parse failed", exc_info=True)
+            except Exception:
+                _log.warning("review_run: detail parse failed", exc_info=True)
         for e in splits:
             e.pop("_secs", None)
             e.pop("_dist_m", None)
-        not_fetched = first_fetch_failed or (
-            list((getattr(detail, "raw", None) or {}).get("unavailable") or []) if detail else [])
-        return {"overall": overall, "moving": moving, "phases": phases,
-                "splits": splits, "not_fetched": not_fetched}
+        missing = list((stored or {}).get("unavailable") or [])
+        tried = (stored or {}).get("tried_at")
+        laps = {
+            "state": "never" if stored is None else ("incomplete" if missing else "whole"),
+            "missing": missing,
+            "tried_at": tried if missing else None,
+            "asked_again_after": tried + DETAIL_RETRY_AFTER if missing and tried else None,
+        }
+        return {"overall": overall, "moving": moving, "phases": phases, "splits": splits, "laps": laps}
 
     def watch_workouts(self, user_id: UUID, *, limit: int = 15) -> list[dict]:
         """What's actually in their Garmin workout library (newest first) — so

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID, uuid4
@@ -394,12 +394,13 @@ class PostgresHealthRepository:
 
     def get_activity_detail(self, user_id: UUID, activity_id: str) -> dict | None:
         """Stored split sections for one activity, or None if never fetched.
-        Keys mirror Garmin's raw shape so GarminActivityDetail can wrap them."""
+        Keys mirror Garmin's raw shape so GarminActivityDetail can wrap them;
+        `unavailable` and `tried_at` are Trellis's own (see detail_is_due)."""
         with self.database.connect() as connection:
             with connection.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute(
                     "SELECT splits, split_summaries, typed_splits, exercise_sets,"
-                    " raw_data->'unavailable' AS unavailable"
+                    " raw_data->'unavailable' AS unavailable, updated_at"
                     " FROM garmin_activity_details WHERE user_id = %s AND activity_id = %s",
                     (user_id, activity_id),
                 )
@@ -411,8 +412,10 @@ class PostgresHealthRepository:
                     "splitSummaries": row.get("split_summaries") or {},
                     "typedSplits": row.get("typed_splits") or {},
                     "exerciseSets": row.get("exercise_sets") or {},
-                    # Sections the last fetch failed to refresh.
+                    # Sections the last fetch failed to refresh — "fetch" when
+                    # the whole request failed — and when that fetch was.
                     "unavailable": list(row.get("unavailable") or []),
+                    "tried_at": row.get("updated_at"),
                 }
 
     def upsert_activity_detail(
@@ -612,6 +615,32 @@ def _load_provenance(data: dict[str, Any]) -> GarminHealthProvenance:
 
 
 _DETAIL_SECTIONS = ("splits", "splitSummaries", "typedSplits", "exerciseSets")
+
+DETAIL_RETRY_AFTER = timedelta(minutes=30)
+WHOLE_FETCH_FAILED = {"fetchError": "the request did not complete"}
+
+
+def detail_is_due(stored: dict[str, Any] | None, now: datetime) -> bool:
+    """Whether Garmin should be asked for an activity's detail. The record is
+    Trellis's: what is stored whole is not fetched again. There are three
+    states, and only two of them ask:
+
+      never fetched   nothing is stored                              -> ask
+      incomplete      the last fetch left something out (`unavailable`;
+                      a request that failed outright is stored as
+                      WHOLE_FETCH_FAILED)                            -> ask, but
+                      not within DETAIL_RETRY_AFTER of that attempt
+      whole           it arrived, with or without laps in it         -> never
+
+    A whole detail with no laps is Garmin having none to give, not a fetch to
+    repeat. The cost, accepted: an activity edited in Garmin afterwards keeps
+    the laps it was first read with."""
+    if stored is None:
+        return True
+    if not stored.get("unavailable"):
+        return False
+    tried = stored.get("tried_at")
+    return tried is None or now - tried >= DETAIL_RETRY_AFTER
 
 
 def _detail_section(

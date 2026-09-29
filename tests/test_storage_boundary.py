@@ -73,6 +73,40 @@ class TestActivitySplitsSurviveStorage:
         assert repo.get_activity_detail(pg_user, "a2")["splits"] == raw["splits"]
 
 
+class TestWhatIsHeldOfADetail:
+    """The three states of an activity's detail, as the store holds them —
+    detail_is_due reads exactly this."""
+
+    LAPS = {"lapDTOs": [{"distance": 1000.0, "duration": 360.0}]}
+
+    def test_never_fetched_is_nothing_at_all(self, pg_database, pg_user):
+        assert PostgresHealthRepository(pg_database).get_activity_detail(pg_user, "d0") is None
+
+    def test_a_whole_detail_with_no_laps_is_whole(self, pg_database, pg_user):
+        from datetime import datetime, timedelta, timezone
+        from trellis.infra_tracking import detail_is_due
+        repo = PostgresHealthRepository(pg_database)
+        repo.upsert_activity_detail(user_id=pg_user, activity_id="d1", sync_run_id=None,
+                                    raw_data={"activity": {"summaryDTO": {"averageHR": 120}}})
+        held = repo.get_activity_detail(pg_user, "d1")
+        assert held["unavailable"] == [] and held["splits"] == []
+        assert not detail_is_due(held, datetime.now(timezone.utc) + timedelta(days=365))
+
+    def test_a_request_that_failed_outright_is_held_as_an_attempt_and_keeps_what_was_stored(self, pg_database, pg_user):
+        from datetime import datetime, timedelta, timezone
+        from trellis.infra_tracking import DETAIL_RETRY_AFTER, WHOLE_FETCH_FAILED, detail_is_due
+        repo = PostgresHealthRepository(pg_database)
+        repo.upsert_activity_detail(user_id=pg_user, activity_id="d2", sync_run_id=None, raw_data={"splits": self.LAPS})
+        repo.upsert_activity_detail(user_id=pg_user, activity_id="d2", sync_run_id=None, raw_data=dict(WHOLE_FETCH_FAILED))
+        held = repo.get_activity_detail(pg_user, "d2")
+        assert held["unavailable"] == ["fetch"] and held["splits"] == self.LAPS
+        now = datetime.now(timezone.utc)
+        assert abs((held["tried_at"] - now).total_seconds()) < 60
+        assert not detail_is_due(held, now) and detail_is_due(held, now + DETAIL_RETRY_AFTER + timedelta(seconds=1))
+        repo.upsert_activity_detail(user_id=pg_user, activity_id="d2", sync_run_id=None, raw_data={"splits": self.LAPS})
+        assert repo.get_activity_detail(pg_user, "d2")["unavailable"] == []      # a whole fetch clears it
+
+
 class TestActivityHeartRateIsNotErased:
     """An activity's heart rate has two writers: the activity list, and the
     detail's summary. A sync that arrives with no heart rate is a sync that has

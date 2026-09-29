@@ -314,6 +314,18 @@ dictate also takes one press.
 
 Garmin sync runs two ways: automatically in the background daily, and via the `sync_garmin` tool when Claude judges data is stale for the question at hand.
 
+**Garmin is asked only for what Trellis does not hold.** The record is
+Trellis's; reads come from it. The recent days' health and activity list are
+refreshed by sync because they change (today is not over; a new workout has to
+be noticed). An activity's DETAIL does not change once it is finished, and has
+three states (`infra_tracking.detail_is_due`, the one place it is decided):
+never fetched — asked for, by the sync or by the first read of it; incomplete —
+a section or the whole request failed: asked for again, but not within 30
+minutes of the attempt, which is stored so that reading the same run twice
+does not hammer Garmin; whole — never asked for again, laps or no laps. The
+coach is told which state it is reading. Accepted cost: an activity edited in
+Garmin afterwards keeps the laps it was first read with.
+
 ---
 
 ## The Learn house

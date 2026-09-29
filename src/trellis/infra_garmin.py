@@ -707,8 +707,8 @@ class GarminSyncService:
     def _sync_activity_details(
         self, user_id: UUID, session_dump: str, *, now: datetime, limit: int,
     ) -> tuple[int, dict[str, tuple[str, ...]]]:
-        """Returns (activities refreshed, {label: sections not refreshed})."""
-        from trellis.infra_tracking import HealthSyncKind, HealthSyncRun
+        """Returns (activities fetched, {label: sections not refreshed})."""
+        from trellis.infra_tracking import HealthSyncKind, HealthSyncRun, WHOLE_FETCH_FAILED, detail_is_due
         if limit == 0 or not hasattr(self.health_repository, "latest_activities"):
             return 0, {}
         run = self.health_repository.start_sync(
@@ -724,7 +724,21 @@ class GarminSyncService:
                 user_id, limit=limit, activity_type=None,
             )
             for activity in activities:
-                detail = self.client.activity_detail(session_dump, activity.activity_id)
+                # Only what Trellis does not hold whole. A finished activity
+                # does not change, and every request here is one Garmin counts.
+                if not detail_is_due(
+                    self.health_repository.get_activity_detail(user_id, activity.activity_id), now,
+                ):
+                    continue
+                try:
+                    detail = self.client.activity_detail(session_dump, activity.activity_id)
+                except Exception:
+                    # The attempt is remembered, so nothing asks again at once.
+                    self.health_repository.upsert_activity_detail(
+                        user_id=user_id, activity_id=activity.activity_id,
+                        raw_data=dict(WHOLE_FETCH_FAILED), sync_run_id=run.id,
+                    )
+                    raise
                 missed = self.health_repository.upsert_activity_detail(
                     user_id=user_id,
                     activity_id=activity.activity_id,

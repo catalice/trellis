@@ -775,7 +775,7 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
             "overall": {"name": "Intervals", "date": "2026-03-10", "sport": "running", "distance_km": 3.0,
                         "duration_min": 14.0, "pace_secs": 280.0, "avg_hr": 128, "max_hr": 171,
                         "climb_m": 42.0, "their_words": "legs heavy on the hill"},
-            "moving": moving, "phases": phases, "splits": [], "not_fetched": [],
+            "moving": moving, "phases": phases, "splits": [], "laps": {"state": "whole"},
         })
         lines = text.splitlines()
         self.assertEqual(lines[0], "Intervals — 2026-03-10, 3.0km, 14:00, 4:40/km, avg HR 128, max HR 171, "
@@ -806,7 +806,7 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
         self.assertEqual(whole_session_pace("running", 5.0, 30.0), 360.0)
         review = _fmt_run_detail({"overall": {"name": "Run", "sport": "running", "distance_km": 5.0,
                                               "duration_min": 30.0, "pace_secs": 360.0},
-                                  "moving": [], "phases": [], "splits": [], "not_fetched": []})
+                                  "moving": [], "phases": [], "splits": [], "laps": {"state": "whole"}})
         for told in (MOVE_COACH_GUIDANCE, str(MOVE_GET_TOOL), review):
             for claim in ("every walk and pause", "pauses in it", "pause is in", "pause in it"):
                 self.assertNotIn(claim, told)
@@ -816,7 +816,7 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
         from trellis.domain_move_tool import _fmt_run_detail
         text = _fmt_run_detail({"overall": {"name": "Gym", "date": "2026-03-10", "sport": "strength_training",
                                             "duration_min": 60.0, "pace_secs": None, "avg_hr": 107},
-                                "moving": [], "phases": [], "splits": [], "not_fetched": []})
+                                "moving": [], "phases": [], "splits": [], "laps": {"state": "whole"}})
         self.assertEqual(text.splitlines()[0], "Gym — 2026-03-10, 1:00:00, avg HR 107")
 
 
@@ -1006,39 +1006,180 @@ class TestWholeSessionContainer:
         assert [s["time"] for s in _extract_splits(self._detail(rows))] == ["5:00", "15:00", "5:00", "5:00"]
 
 
-class TestFirstReviewOfAnActivitySaysWhatFailed:
-    """The first review fetches from Garmin and stores. A section that failed in
-    that fetch must be named there and then — not only on a later, cached read."""
+class TestGarminIsAskedOnlyForWhatIsNotHeld:
+    """The record is Trellis's. A finished activity's detail was fetched again
+    on every sync — five activities, six requests each, four times a day — and
+    a read used whatever was stored, even a fetch that had failed part-way,
+    for ever. Now there are three states and the coach is told which:
+    never fetched, a fetch that failed, and a detail that arrived with no laps."""
 
-    def test_a_failed_lap_fetch_is_named_on_the_first_review(self):
+    LAPS = {"lapDTOs": [{"distance": 1000.0, "duration": 360.0, "averageHR": 150.0}]}
+
+    class _Store:
+        """Holds detail the way the repository does: a failed section keeps
+        what was stored, and each write is stamped."""
+        def __init__(self, clock):
+            self.rows, self.clock, self.writes = {}, clock, 0
+
+        def get_activity_detail(self, uid, aid):
+            row = self.rows.get(aid)
+            return None if row is None else dict(row)
+
+        def upsert_activity_detail(self, *, user_id, activity_id, raw_data, sync_run_id):
+            self.writes += 1
+            failed = [k[:-5] for k in raw_data if k.endswith("Error")]
+            row = self.rows.setdefault(activity_id, {"splits": [], "splitSummaries": {}, "typedSplits": {}, "exerciseSets": {}})
+            for key in ("splits", "splitSummaries", "typedSplits", "exerciseSets"):
+                if raw_data.get(key):
+                    row[key] = raw_data[key]
+            row["unavailable"], row["tried_at"] = failed, self.clock()
+            return tuple(failed)
+
+    class _Garmin:
+        def __init__(self, answers):
+            self.answers, self.asked = list(answers), 0
+
+        def activity_detail(self, uid, aid):
+            from trellis.infra_garmin import GarminActivityDetail
+            self.asked += 1
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return GarminActivityDetail(activity_id=aid, raw=answer)
+
+    def _service(self, answers):
         from types import SimpleNamespace
         from zoneinfo import ZoneInfo
         from trellis.domain_move_service import MoveService
-        from trellis.domain_move_tool import _fmt_run_detail
-        from trellis.infra_garmin import GarminActivityDetail
-
+        self.now = _NOON
         act = SimpleNamespace(garmin_activity_id="g1", name="Morning Run", ran_on=_NOON.date(),
                               distance_km=5.0, duration_min=30.0, avg_hr=150, max_hr=165, climb_m=None,
                               note=None, user_note=None, activity_type="running")
+        self.store, self.garmin = self._Store(lambda: self.now), self._Garmin(answers)
+        svc = MoveService(SimpleNamespace(recent_workouts=lambda uid, limit: [act]), None, ZoneInfo("UTC"),
+                          garmin_read=self.garmin, health_repo=self.store)
+        return svc
+
+    def _read(self, svc):
+        from trellis.domain_move_tool import handle_move_get
+        return handle_move_get(uuid.uuid4(), {"what": "run_detail"}, self.now, move_service=svc)
+
+    def _later(self, minutes):
+        from datetime import timedelta
+        self.now = self.now + timedelta(minutes=minutes)
+
+    def test_never_fetched_is_fetched_once_and_then_read_from_the_record(self):
+        svc = self._service([{"splits": self.LAPS}])
+        first = self._read(svc)
+        self._later(600)
+        second = self._read(svc)
+        assert self.garmin.asked == 1
+        assert "#1" in first and first == second
+
+    def test_a_detail_that_arrived_with_no_laps_is_whole_and_is_not_asked_for_again(self):
+        svc = self._service([{"activity": {"summaryDTO": {"averageHR": 150}}}])
+        out = self._read(svc)
+        self._later(600)
+        again = self._read(svc)
+        assert self.garmin.asked == 1
+        assert "Garmin holds no laps for this one" in out and out == again
+        assert "did not give" not in out                             # an empty answer is not a failure
+
+    def test_a_failed_section_is_named_with_when_and_is_not_asked_for_again_at_once(self):
+        svc = self._service([{"splitsError": "upstream timeout", "typedSplits": {"splits": []}},
+                             {"splits": self.LAPS}])
+        out = self._read(svc)
+        assert "Garmin did not give splits when last asked (10 Mar 12:00) — a failed request, not an empty answer." in out
+        assert "Asked again on a read after 12:30." in out
+        assert "(no laps are stored for it yet)" in out
+        self._later(29)
+        self._read(svc)
+        assert self.garmin.asked == 1                                 # within the wait: the record is read, Garmin is not
+        self._later(2)
+        healed = self._read(svc)
+        assert self.garmin.asked == 2
+        assert "#1" in healed and "did not give" not in healed
+
+    def test_a_request_that_fails_outright_is_remembered_and_said(self):
+        """It was logged, and the coach was told there was no detail for this run."""
+        svc = self._service([ConnectionError("worker unreachable"), ConnectionError("still unreachable")])
+        out = self._read(svc)
+        assert "Garmin did not give this workout's detail when last asked (10 Mar 12:00)" in out
+        assert "a failed request, not an empty answer" in out
+        self._later(5)
+        self._read(svc)
+        assert self.garmin.asked == 1                                 # reading it again does not hammer Garmin
+        assert self.store.rows["g1"]["unavailable"] == ["fetch"]
+
+    def test_a_failed_fetch_keeps_the_laps_that_were_stored(self):
+        svc = self._service([ConnectionError("worker unreachable")])
+        self.store.rows["g1"] = {"splits": self.LAPS, "splitSummaries": {}, "typedSplits": {}, "exerciseSets": {},
+                                 "unavailable": ["typedSplits"], "tried_at": _NOON}
+        self._later(60)
+        out = self._read(svc)
+        assert self.garmin.asked == 1
+        assert "#1" in out and "What is below is what was stored before it." in out
+
+    def test_with_no_garmin_connection_nothing_is_asked_and_that_is_what_is_said(self):
+        svc = self._service([])
+        svc._garmin_read = None
+        assert "its laps have never been fetched from Garmin" in self._read(svc)
+
+    def test_when_to_ask_is_decided_in_one_place(self):
+        from datetime import timedelta
+        from trellis.infra_tracking import DETAIL_RETRY_AFTER, detail_is_due
+        assert detail_is_due(None, _NOON)
+        assert not detail_is_due({"unavailable": []}, _NOON)
+        assert not detail_is_due({"unavailable": [], "tried_at": _NOON - timedelta(days=90)}, _NOON)
+        tried = {"unavailable": ["splits"], "tried_at": _NOON}
+        assert not detail_is_due(tried, _NOON + DETAIL_RETRY_AFTER - timedelta(seconds=1))
+        assert detail_is_due(tried, _NOON + DETAIL_RETRY_AFTER)
+
+
+class TestSyncFetchesOnlyWhatIsMissing:
+    def _sync(self, held, answers):
+        from types import SimpleNamespace
+        from trellis.infra_garmin import GarminActivityDetail, GarminSyncService
+        asked = []
+
+        class Client:
+            def activity_detail(self, dump, aid):
+                asked.append(aid)
+                answer = answers[aid]
+                if isinstance(answer, Exception):
+                    raise answer
+                return GarminActivityDetail(activity_id=aid, raw=answer)
 
         class Health:
-            stored = None
-            def get_activity_detail(self, uid, aid):
-                return None                                  # never fetched before
+            def __init__(self): self.written = {}
+            def latest_activities(self, uid, *, limit, activity_type=None):
+                return tuple(SimpleNamespace(activity_id=a, name=a) for a in ("new", "whole", "broken", "just-tried"))[:limit]
+            def get_activity_detail(self, uid, aid): return held.get(aid)
             def upsert_activity_detail(self, *, user_id, activity_id, raw_data, sync_run_id):
-                Health.stored = raw_data
-                return ("splits",)                           # the repository's normalised verdict
+                self.written[activity_id] = raw_data
+                return tuple(k[:-5] for k in raw_data if k.endswith("Error"))
+            def start_sync(self, run): return run
+            def finish_sync(self, run): return run
 
-        class Reader:
-            def activity_detail(self, uid, aid):
-                return GarminActivityDetail(activity_id=aid, raw={"splitsError": "upstream timeout"})
+        health = Health()
+        service = GarminSyncService(connection_repository=None, health_repository=health, client=Client())
+        return service, health, asked
 
-        svc = MoveService.__new__(MoveService)
-        svc._health, svc._garmin_read = Health(), Reader()
-        svc._repo = SimpleNamespace(recent_workouts=lambda uid, limit: [act])
-        detail = svc.review_run(uuid.uuid4())
-        assert detail["not_fetched"] == ["splits"]
-        assert "Not fetched from Garmin" in _fmt_run_detail(detail)
+    def test_only_the_missing_and_the_incomplete_are_asked_for(self):
+        from datetime import timedelta
+        held = {"whole": {"unavailable": [], "tried_at": _NOON - timedelta(days=3)},
+                "broken": {"unavailable": ["splits"], "tried_at": _NOON - timedelta(hours=6)},
+                "just-tried": {"unavailable": ["splits"], "tried_at": _NOON - timedelta(minutes=5)}}
+        service, health, asked = self._sync(held, {"new": {"splits": [1]}, "broken": {"splits": [1]}})
+        count, _ = service._sync_activity_details(uuid.uuid4(), "session", now=_NOON, limit=5)
+        assert asked == ["new", "broken"] and count == 2
+
+    def test_a_request_that_fails_is_remembered_before_the_sync_gives_up(self):
+        import pytest
+        service, health, asked = self._sync({}, {"new": TimeoutError("no answer")})
+        with pytest.raises(TimeoutError):
+            service._sync_activity_details(uuid.uuid4(), "session", now=_NOON, limit=5)
+        assert asked == ["new"] and list(health.written["new"]) == ["fetchError"]
 
 
 class TestReadingTheLogbookByDate:

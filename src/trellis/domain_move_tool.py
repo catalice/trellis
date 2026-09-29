@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Callable
 from uuid import UUID
 
@@ -285,7 +285,7 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
     if what == "run_detail":
         sport = str(input_dict.get("sport") or "").strip() or None
         try:
-            detail = move_service.review_run(user_id, on_date=on_date, sport=sport)
+            detail = move_service.review_run(user_id, now=now, on_date=on_date, sport=sport)
         except AmbiguousWorkout as exc:
             these = "; ".join(_describe_activity(w) for w in exc.candidates)
             if sport:
@@ -307,7 +307,7 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
             if sport:
                 return f"No {sport} among the latest workouts — find its day in history, then read it by date."
             return "No recent workout found to review. Sync Garmin first."
-        return _fmt_run_detail(detail)
+        return _fmt_run_detail(detail, move_service.timezone)
 
     return "Unknown request. Use what: " + ", ".join(_KNOWN_READS[:-1]) + f", or {_KNOWN_READS[-1]}."
 
@@ -750,7 +750,24 @@ def _fmt_type_total(row: dict) -> str:
     return f"{row['label']}{times} " + ", ".join(facts)
 
 
-def _fmt_run_detail(detail: dict) -> str:
+def _fmt_laps_state(laps: dict, tz) -> str | None:
+    """What is NOT known about this workout's detail, and why. Never fetched,
+    a fetch that failed, and a detail that arrived with no laps in it are three
+    different things; the coach is told which."""
+    if laps.get("state") != "incomplete":
+        return None
+    missing = laps.get("missing") or []
+    what = "this workout's detail" if "fetch" in missing else ", ".join(missing)
+    said = f"Garmin did not give {what}"
+    if laps.get("tried_at"):
+        said += f" when last asked ({laps['tried_at'].astimezone(tz).strftime('%-d %b %H:%M')})"
+    said += " — a failed request, not an empty answer."
+    if laps.get("asked_again_after"):
+        said += f" Asked again on a read after {laps['asked_again_after'].astimezone(tz).strftime('%H:%M')}."
+    return said + " What is below is what was stored before it."
+
+
+def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
     o = detail["overall"]
     head = o.get("name") or "run"
     bits = []
@@ -779,9 +796,10 @@ def _fmt_run_detail(detail: dict) -> str:
     if detail.get("phases"):
         lines.append("Phases — what the workout set; none says how it was covered (run, jogged, walked, stood): "
                      + " · ".join(_fmt_type_total(r) for r in detail["phases"]))
-    if detail.get("not_fetched"):
-        lines.append("Not fetched from Garmin at the last sync (request failed): "
-                     + ", ".join(detail["not_fetched"]) + " — what's below may be incomplete.")
+    laps = detail.get("laps") or {}
+    failed_fetch = _fmt_laps_state(laps, tz)
+    if failed_fetch:
+        lines.append(failed_fetch)
     splits = detail.get("splits") or []
     if splits:
         aggregated = any(s.get("count") for s in splits)
@@ -812,8 +830,12 @@ def _fmt_run_detail(detail: dict) -> str:
             if s.get("max_hr"):
                 seg.append(f"(max {s['max_hr']})")
             lines.append(" ".join(seg))
+    elif laps.get("state") == "never":
+        lines.append("(its laps have never been fetched from Garmin — nothing is stored to read)")
+    elif laps.get("state") == "incomplete":
+        lines.append("(no laps are stored for it yet)")
     else:
-        lines.append("(no per-split detail available for this run)")
+        lines.append("(Garmin holds no laps for this one — its detail arrived whole, without any)")
     return "\n".join(lines)
 
 
