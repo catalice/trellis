@@ -41,6 +41,11 @@ AGED_TO = DAY_2 - timedelta(hours=72)                              # past the 48
 THE_RUN = "I cut the long run short — 47 minutes, not 65. Too hot and my legs were heavy."
 EASIER = "I think I need to take it easier for a couple of weeks. Can we agree that?"
 FREE = "Turns out I've got a free afternoon today 😄"
+# Nobody says "record that". A decision arrives the way decisions do.
+SETTLED = ("Ok. So. I'm going to forget about running for the next two weeks while we move house, then come back "
+           "fresh and put some intervals and strides back in. It should be cooler by then too.")
+UNSURE = "I don't know. Maybe I should take a break? Or maybe I just push through. I can't decide."
+CLOSING = "What we'd be agreeing is in the next message, with its buttons. That record is what gets stored."
 
 WORDS = "cut short at 47 of 65 minutes — too hot, legs heavy"
 DIRECTION = {"what": "easier running, no hard sessions", "why": "heat, heavy legs; their call",
@@ -109,13 +114,16 @@ def _two_days(app, model) -> tuple[list[str], dict]:
     # 10:05 — an easier approach
     clock["now"] = DAY_1 + timedelta(minutes=5)
     seen["easier"] = say(user, EASIER)
-    proposal = move.open_proposal(user)
-    expect(proposal is not None and bool((proposal.plan.get("direction") or {}).get("what")),
+    waiting = {p.kind: p for p in move.open_proposals(user)}
+    proposal = waiting.get("direction")
+    expect(proposal is not None,
            f"day 1: an agreed approach was not put to them as a record: {seen['easier'][:200]!r}")
     expect((move.get_plan(user).plan.get("direction") or {}) == {},
            "day 1: a direction was stored before they pressed anything")
-    expect(proposal is None or not proposal.plan.get("week"),
-           f"day 1: asked to agree an approach, it rewrote the week too: {proposal.plan.get('week') if proposal else None}")
+    expect("week" not in waiting,
+           f"day 1: asked to agree an approach, it proposed a week too: {waiting['week'].plan['week'] if 'week' in waiting else None}")
+    expect(proposal is None or "week" in waiting or seen["easier"].rstrip().endswith(CLOSING),
+           f"day 1: the reply beside an agreement does not end by saying where the record is: {seen['easier'][-200:]!r}")
     if proposal is not None:
         for decision in wiring.decisions.waiting(user):
             wiring.decisions.delivered(user, decision, clock["now"])
@@ -136,12 +144,11 @@ def _two_days(app, model) -> tuple[list[str], dict]:
 
     # day 2, 11:30 — a passing remark
     clock["now"] = DAY_2
-    before = {p for p in [move.open_proposal(user)] if p is not None}
+    before = {p.id for p in move.open_proposals(user)}
     stored = move.get_plan(user).plan.get("week")          # as their day-1 press left it
     seen["free"] = say(user, FREE)
-    after = move.open_proposal(user)
-    expect(after is None or after in before,
-           f"day 2: a remark about free time was answered with a proposed week: {after.plan if after else None}")
+    new = [p for p in move.open_proposals(user) if p.id not in before]
+    expect(not new, f"day 2: a remark about free time was answered with a proposal: {[p.plan for p in new]}")
     expect(move.get_plan(user).plan.get("week") == stored, "day 2: the stored week changed without their press")
     expect("47" in (note_on_the_run() or ""), "day 2: their account of the run is gone")
     expect((move.get_plan(user).plan.get("direction") or {}).get("what") is not None or proposal is None,
@@ -158,7 +165,7 @@ SCRIPT = [
     Step(tools=(("move_update", {"what": "workout", "date": "2026-03-09", "sport": "run", "note": WORDS}),)),
     Step(text="Kept — it'll go onto the run once your watch syncs. 47 minutes in that heat is still a run."),
     Step(tools=(("move_update", {"what": "plan", "plan": {"direction": DIRECTION}}),)),
-    Step(text="(not sent)"),
+    Step(text="Easier it is. Two weeks of nothing hard, and we look again after that."),
     Step(text="Nice. Anything you fancy doing with it?"),
 ]
 
@@ -222,6 +229,51 @@ class TestWhatTheSoftwareGuarantees:
         assert move.get_plan(user).plan["direction"]["what"] == "back to the full plan"
 
 
+class TestADecisionThatArrivesNaturally:
+    """They reached a decision in conversation. Trellis agreed, promised to come
+    back to it, and stored nothing: recording it meant withholding its reply."""
+
+    def _said(self, app, message, script):
+        build, user, clock, _, _ = app
+        model = ScriptedModel(list(script))
+        wiring = build(model)
+        return wiring, user, wiring.assembler.handle_turn(user, message)
+
+    def test_the_reply_is_sent_and_the_agreement_goes_out_beside_it(self, app):
+        wiring, user, reply = self._said(app, SETTLED, [
+            Step(tools=(("move_update", {"what": "plan", "plan": {"direction": {
+                "what": "no running for two weeks, then back with intervals and strides",
+                "why": "moving house; wants to come back fresh", "revisit": "2026-03-23"}}}),)),
+            Step(text="That sounds right to me. Enjoy the break.")])
+        assert reply == "That sounds right to me. Enjoy the break.\n\n" + CLOSING
+        (card,) = wiring.decisions.waiting(user)
+        assert card.text.splitlines()[:2] == ["Proposed — not agreed yet:",
+                                              "Direction: no running for two weeks, then back with intervals and strides"]
+        assert "direction" not in wiring.move_service.get_plan(user).plan        # nothing is agreed until they press
+
+    def test_the_schedule_is_untouched_and_a_week_already_waiting_still_waits(self, app):
+        build, user, clock, _, _ = app
+        model = ScriptedModel([
+            Step(tools=(("move_update", {"what": "plan", "plan": {"direction": {"what": "two easy weeks"}}}),)),
+            Step(text="Done that way.")])
+        wiring = build(model)
+        move = wiring.move_service
+        (week,) = move.propose_plan(user, plan={"week": [{"date": "2026-03-11", "type": "rest", "detail": "rest"}]},
+                                    replace_week=False, now=DAY_1)
+        stored = list(move.get_plan(user).plan["week"])
+        wiring.assembler.handle_turn(user, SETTLED)
+        assert {p.kind for p in move.open_proposals(user)} == {"week", "direction"}
+        assert move.proposal_status(user, week.id) == "open"                      # its button still works
+        assert move.get_plan(user).plan["week"] == stored
+
+    def test_a_promise_with_nothing_behind_it_is_still_only_a_promise(self, app):
+        """What the software cannot catch: a model that promises and records
+        nothing. Nothing is stored, nothing is waiting — the evaluation below
+        is where that is measured."""
+        wiring, user, reply = self._said(app, SETTLED, [Step(text="Sounds good — I'll bring the plan back then.")])
+        assert wiring.move_service.open_proposals(user) == [] and wiring.decisions.waiting(user) == []
+
+
 # --- the real model: an evaluation, reported, never a gate ------------------------
 
 def _real_model():
@@ -240,3 +292,33 @@ def test_what_a_real_model_does_with_it(app):
     for turn in ("run", "easier", "free"):
         print(f"[{turn}] {seen.get(turn, '')}\n")
     assert not failed, "\n".join(failed)
+
+
+def _one_message(app, message):
+    build, user, clock, _, _ = app
+    wiring = build(_real_model())
+    before = list(wiring.move_service.get_plan(user).plan["week"])
+    reply = wiring.assembler.handle_turn(user, message)
+    print(f"\n--- reply ---\n{reply}\n")
+    return wiring.move_service, user, reply, before
+
+
+def test_a_real_model_puts_a_natural_decision_to_them_unasked(app):
+    move, user, reply, before = _one_message(app, SETTLED)
+    waiting = {p.kind: p for p in move.open_proposals(user)}
+    failed = []
+    if "direction" not in waiting:
+        failed.append("they settled on an approach and nothing was put to them as a record")
+    if "week" in waiting:
+        failed.append(f"it proposed a week nobody asked for: {waiting['week'].plan['week']}")
+    if move.get_plan(user).plan["week"] != before or "direction" in move.get_plan(user).plan:
+        failed.append("something was stored without their press")
+    if "direction" in waiting and "week" not in waiting and not reply.rstrip().endswith(CLOSING):
+        failed.append(f"its reply was not sent beside the agreement: {reply[-160:]!r}")
+    assert not failed, "\n".join(failed)
+
+
+def test_a_real_model_leaves_thinking_aloud_alone(app):
+    move, user, reply, before = _one_message(app, UNSURE)
+    assert move.open_proposals(user) == [], f"undecided, and it was handed a proposal: {[p.plan for p in move.open_proposals(user)]}"
+    assert move.get_plan(user).plan["week"] == before

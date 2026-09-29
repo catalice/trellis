@@ -312,10 +312,13 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Several fit: it waits, and they are asked. Never guessed.
 
 **What was agreed**
-- A plan proposal can carry a `direction`: what, why, when to look again.
-- Same buttons. Only their press makes it agreed. The day is Python's.
+- A `direction`: what, why, when to look again. Sent the turn they settle, unasked.
+- Its own record and its own buttons (migration 034). A week waiting is not touched by it.
+- Only their press makes it agreed. The day is Python's.
+- The reply is sent beside it (`core_actions.Beside`). A week still replaces the reply.
 - Agreed, proposed and said are told apart in context.
 - It rides every turn, not only Move's.
+- Not guaranteed: a model can still promise and record nothing. Measured in the evaluations.
 
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.
@@ -475,6 +478,8 @@ The snapshot does not grow. Any new line must pass: *does this tell Claude somet
 - **Content belongs to Claude.** Never hardcode session content, coaching rules, or synthesis logic in Python.
 - **max_tokens too low truncates JSON silently.** Always set 16000+ for structured responses (on Sonnet 5, thinking shares the max_tokens cap).
 - **Preferences are rows.** One rule, one row, one id (migration 021) — add/list/update/remove individually; a new rule can never touch an old one. They project to Atlas/Brain/Preferences.md, where the user reviews them.
+- **A rule is theirs to approve (migration 034).** add, update and remove are held. The card shows the wording, where it applies, what it replaces. Only their press makes it a rule. A rule changed since it was proposed is not overwritten. Pending wording is in nothing a conversation reads.
+- **What decides whether a save needs their press is what the record will DO.** Kept because they said it: saved at once. A standing rule, or an agreement: their press. Every approval goes through one seam (`core_actions.Decisions`).
 - **Python shapes what the model writes into always-loaded slots.** Context lines and preference rules: 10 words, refused if longer, never trimmed; a near-repeat is saved and named (`LineGuard`). Narrative memory never states what is currently true — stores and computed lines do; summaries are dated and past-tense.
 - **Exactness ≠ permanence.** One exact prescription per session (their preference row, not prompt text — given options they'll overreach or always take the easy one), but every prescription is re-chosen in the weekly review — never carried forward by default. When the review happens is theirs too (the check-in reminder), not the coach's.
 - **Don't revert a commit by amending.** Create a new commit.
