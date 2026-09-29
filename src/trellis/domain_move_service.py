@@ -88,6 +88,22 @@ _MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
 _PHASES = {"warmup": "warmup", "work": "work", "recovery": "rest/recovery", "cooldown": "cooldown"}
 
 
+def _direction(raw: Any) -> dict | None:
+    """What was agreed about the approach: what, why, when to look again.
+    None: none was sent. MalformedProposal: one was, and can't be held."""
+    if raw in (None, "", {}):
+        return None
+    if not isinstance(raw, dict) or not str(raw.get("what") or "").strip():
+        raise MalformedProposal('a direction needs "what": {"what": ..., "why": ..., "revisit": "YYYY-MM-DD"}')
+    held = {"what": str(raw["what"]).strip(), "why": str(raw.get("why") or "").strip() or None, "revisit": None}
+    if raw.get("revisit"):
+        try:
+            held["revisit"] = date.fromisoformat(str(raw["revisit"])).isoformat()
+        except ValueError:
+            raise MalformedProposal(f"revisit needs a real date (YYYY-MM-DD): {raw['revisit']!r}")
+    return held
+
+
 def _is_sport(workout: RunLog, sport: str) -> bool:
     """'run' fits 'running' and 'trail_running'; 'strength' fits 'strength_training'."""
     want = sport.strip().lower().replace(" ", "_")
@@ -166,9 +182,12 @@ class MoveService:
             if day in seen:
                 raise MalformedProposal(f"two entries for {day} — one entry per day; put both sessions in its detail")
             seen.add(day)
-        if not seen:
-            raise MalformedProposal("no dated days")
+        direction = _direction(plan.get("direction"))
+        if not seen and direction is None:
+            raise MalformedProposal("no dated days and no direction")
         held = {**plan, "week": sorted(week, key=lambda s: str(s["date"]))}
+        if direction is not None:
+            held["direction"] = direction
         return self._repo.save_proposal(PlanProposal(
             id=uuid4(), user_id=user_id, plan=held, replace_week=replace_week,
             status="open", created_at=now,
@@ -194,11 +213,12 @@ class MoveService:
         if proposal.status != "open":
             raise ProposalNotOpen(proposal.status)
         today = now.astimezone(self._tz).date()
-        if all(date.fromisoformat(str(s["date"])) < today for s in proposal.plan["week"]):
+        week = proposal.plan.get("week") or []
+        if week and all(date.fromisoformat(str(s["date"])) < today for s in week):
             self._repo.resolve_proposal(proposal.id, "withdrawn", now)
             raise ProposalNotOpen("out of date — every day in it has passed")
         record = self._merged(user_id, plan=proposal.plan, baseline=None, goal_id=goal_id,
-                              replace_week=proposal.replace_week)
+                              replace_week=proposal.replace_week, agreed_on=today)
         if not self._repo.store_agreed(proposal.id, record, now):      # one transaction; one press wins
             raise ProposalNotOpen("no longer open")
         self._project_plan(user_id)
@@ -214,7 +234,7 @@ class MoveService:
         return proposal is not None and self._repo.resolve_proposal(proposal.id, "withdrawn", now)
 
     def _merged(self, user_id: UUID, *, plan: dict | None, baseline: str | None, goal_id: UUID | None,
-                replace_week: bool) -> TrainingPlan:
+                replace_week: bool, agreed_on: date | None = None) -> TrainingPlan:
         """The record a save would write — computed, not written."""
         existing = self._repo.get(user_id)
         stored = dict(existing.plan) if existing and existing.plan else {}
@@ -222,8 +242,12 @@ class MoveService:
         if plan:
             if plan.get("arc"):
                 merged["arc"] = plan["arc"]
+            direction = _direction(plan.get("direction"))
+            if direction is not None:
+                # A new direction replaces the old one. The day is their press.
+                merged["direction"] = {**direction, "agreed_on": agreed_on.isoformat() if agreed_on else None}
             incoming = plan.get("week")
-            if isinstance(incoming, list):
+            if isinstance(incoming, list) and (incoming or replace_week):
                 incoming = [s for s in incoming if isinstance(s, dict) and s.get("date")]
                 if replace_week:
                     merged["week"] = sorted(incoming, key=lambda x: str(x["date"]))

@@ -90,7 +90,7 @@ MOVE_UPDATE_TOOL: dict = {
         "owe them an answer or an explanation? Give it in a turn where you don't propose. Once stored, days MERGE by date (days not sent survive; nothing is removed unless "
         "replace_week=true). what=baseline: wholesale replace. what=workout: their words on a "
         "recorded workout, any sport — how it felt, what the watch can't see; appends, never erases. "
-        "The activity is never guessed: a day with several needs sport, and one not synced yet is refused. "
+        "The activity is never guessed: a day with several needs sport. Not synced yet: their words are kept, awaiting it. "
         "Result reports what's now stored — read it."
     ),
     "input_schema": {
@@ -106,8 +106,11 @@ MOVE_UPDATE_TOOL: dict = {
                     'plan: {"arc": "<where they are, where this is going>", '
                     '"week": [{"date": "YYYY-MM-DD", '
                     '"type": "easy|long|intervals|tempo|recovery|strength|rest", '
-                    '"detail": "the session"}, ...]}. Real dates from move_get week. '
-                    'Strength days are "strength", never "rest".'
+                    '"detail": "the session"}, ...], '
+                    '"direction": {"what": "<the approach you both settled on>", "why": "<their reasons>", '
+                    '"revisit": "YYYY-MM-DD"}}. week, direction or both. Real dates from move_get week. '
+                    'Strength days are "strength", never "rest". '
+                    'direction: only what they agreed to, in their terms — it becomes AGREED on their press.'
                 ),
             },
             "replace_week": {
@@ -328,12 +331,26 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
     return refused("Unknown request. Use what: plan, baseline, or workout.")
 
 
+def _direction_lines(direction: dict | None) -> list[str]:
+    if not direction or not direction.get("what"):
+        return []
+    lines = [f"Direction: {direction['what']}"]
+    if direction.get("why"):
+        lines.append(f"Why: {direction['why']}")
+    if direction.get("revisit"):
+        lines.append(f"Look again: {date.fromisoformat(direction['revisit']).strftime('%a %-d %b')}")
+    return lines
+
+
 def _week_lines(plan: dict) -> str:
-    return "\n".join("  " + _fmt_session(s) for s in plan.get("week", []) if isinstance(s, dict) and s.get("date"))
+    return "\n".join(["  " + line for line in _direction_lines(plan.get("direction"))]
+                     + ["  " + _fmt_session(s) for s in plan.get("week", []) if isinstance(s, dict) and s.get("date")])
 
 
 _ONLY_THE_PROPOSAL = OnlyVersion(introduction="I've put a week together — it's in the next message, with its buttons. "
                                               "Ask me why for any of it.")
+_ONLY_THE_DIRECTION = OnlyVersion(introduction="I've written down what we'd be agreeing — it's in the next message, "
+                                               "with its buttons.")
 
 
 def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
@@ -345,7 +362,7 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
         except json.JSONDecodeError:
             plan = None
     if not isinstance(plan, dict):
-        return refused("A plan change needs a plan: {'arc': ..., 'week': [{'date', 'type', 'detail'}]}.")
+        return refused("A plan change needs a plan: {'arc': ..., 'week': [{'date', 'type', 'detail'}], 'direction': {...}}.")
     try:
         proposal = move_service.propose_plan(
             user_id, plan=plan, replace_week=bool(input_dict.get("replace_week", False)), now=now)
@@ -360,14 +377,14 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
         "Change it buttons — only their press stores it. Whatever you write this turn is NOT sent: they get a "
         "fixed line, what else you did this turn (from the record), and the proposal. So say nothing that "
         "matters here. If they want it different, propose again with the full prescription — this one is replaced.",
-        only_version=_ONLY_THE_PROPOSAL,
+        only_version=_ONLY_THE_PROPOSAL if proposal.plan.get("week") else _ONLY_THE_DIRECTION,
     )
 
 
 def render_proposal(proposal) -> str:
     """The proposal as the PERSON sees it — built from the record, so what they
     press Store under is what is held, and what is held is what gets stored."""
-    lines = ["Proposed — not stored yet:"]
+    lines = ["Proposed — not stored yet:", *_direction_lines(proposal.plan.get("direction"))]
     for session in proposal.plan.get("week", []):
         day = date.fromisoformat(str(session["date"]))
         detail = str(session.get("detail") or "").strip()
@@ -766,6 +783,19 @@ def _fmt_lately(book, begins: date | None) -> str | None:
     return "\n".join(lines)
 
 
+def _fmt_agreed(direction: dict | None, today: date) -> str | None:
+    """What they agreed to, by their press — not what was only suggested."""
+    lines = _direction_lines(direction)
+    if not lines:
+        return None
+    when = direction.get("agreed_on")
+    head = "AGREED — their press" + (f", {date.fromisoformat(when).strftime('%-d %b')}" if when else "") + ":"
+    due = direction.get("revisit")
+    if due and date.fromisoformat(due) <= today:
+        lines.append("It is due to be looked at again — raise it.")
+    return head + "\n" + "\n".join("  " + line for line in lines)
+
+
 def _nothing_in(book, sport: str | None, latest: list) -> str:
     what = f"No {sport} is" if sport else "Nothing is"
     said = f"{what} recorded for {_span(book.first, book.last)}."
@@ -904,6 +934,9 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
             else:
                 if plan.plan.get("arc"):
                     parts.append("Arc: " + str(plan.plan["arc"]))
+                agreed = _fmt_agreed(plan.plan.get("direction"), now.astimezone(move_service.timezone).date())
+                if agreed:
+                    parts.append(agreed)
                 if plan.baseline:
                     parts.append("Baseline: " + plan.baseline)
         except Exception:

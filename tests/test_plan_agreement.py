@@ -289,3 +289,78 @@ class TestUnfinishedBusinessIsARecord:
         _press(decisions, user, "store", _propose(move, user))
         assert "NOT STORED" not in move_context_loader(move, _Goals())(user, T2)
         assert "waiting" not in (move_snapshot(move)(user, T2) or "")
+
+
+EASIER = {"direction": {"what": "easier running, no hard sessions",
+                        "why": "poor sleep and a cold; they want to enjoy it",
+                        "revisit": "2026-03-23"}}
+
+
+class TestWhatWasAgreedOutlivesTheConversation:
+    """An easier approach was agreed in conversation. It was stored nowhere,
+    and the next morning a week was prescribed as if it had never been said."""
+
+    def _context(self, move, user, at):
+        return move_context_loader(move, _Goals())(user, at)
+
+    def test_a_direction_is_held_like_any_proposal_and_shown_as_the_record(self, app):
+        move, decisions, user, _ = app
+        result = handle_move_update(user, {"what": "plan", "plan": EASIER}, T1, move_service=move)
+        assert result.startswith("PROPOSED — NOT STORED")
+        assert result.only_version.introduction.startswith("I've written down what we'd be agreeing")
+        (decision,) = decisions.waiting(user)
+        assert decision.text.splitlines() == [
+            "Proposed — not stored yet:",
+            "Direction: easier running, no hard sessions",
+            "Why: poor sleep and a cold; they want to enjoy it",
+            "Look again: Mon 23 Mar"]
+        assert move.get_plan(user) is None
+
+    def test_suggested_is_not_agreed(self, app):
+        move, _, user, _ = app
+        _propose(move, user, plan=EASIER)
+        context = self._context(move, user, T2)
+        assert "AGREED" not in context
+        assert "PROPOSED BY YOU, NOT STORED" in context and "Direction: easier running" in context
+
+    def test_their_press_makes_it_agreed_and_it_is_there_days_later(self, app):
+        move, decisions, user, _ = app
+        move.save_plan(user, plan=WEEK)
+        held = _propose(move, user, plan=EASIER)
+        said = _press(decisions, user, "store", held)
+        assert said.startswith("Stored, exactly as shown:") and "Direction: easier running, no hard sessions" in said
+        assert [s["date"] for s in _stored(move, user)] == [s["date"] for s in WEEK["week"]]   # the week is untouched
+        context = self._context(move, user, T2 + timedelta(days=4))
+        assert ("AGREED — their press, 8 Mar:\n  Direction: easier running, no hard sessions\n"
+                "  Why: poor sleep and a cold; they want to enjoy it\n  Look again: Mon 23 Mar") in context
+        assert "due to be looked at again" not in context
+
+    def test_on_the_day_it_is_due_the_coach_is_told_to_raise_it(self, app):
+        move, decisions, user, _ = app
+        _press(decisions, user, "store", _propose(move, user, plan=EASIER))
+        assert "It is due to be looked at again — raise it." in self._context(
+            move, user, datetime(2026, 3, 23, 9, 0, tzinfo=timezone.utc))
+
+    def test_a_later_agreement_replaces_it(self, app):
+        move, decisions, user, _ = app
+        _press(decisions, user, "store", _propose(move, user, plan=EASIER))
+        back = {"direction": {"what": "back to the full plan", "why": "slept well all week"}}
+        _press(decisions, user, "store", _propose(move, user, plan=back, at=T3), at=T3 + timedelta(minutes=1))
+        context = self._context(move, user, T3 + timedelta(days=1))
+        assert "Direction: back to the full plan" in context and "easier running" not in context
+
+    def test_change_it_stores_nothing(self, app):
+        move, decisions, user, _ = app
+        _press(decisions, user, "change", _propose(move, user, plan=EASIER))
+        assert move.get_plan(user) is None and "AGREED" not in self._context(move, user, T3)
+
+    @pytest.mark.parametrize("direction, why", [
+        ({"why": "tired"}, 'a direction needs "what"'),
+        ({"what": "easier", "revisit": "after the holiday"}, "revisit needs a real date"),
+        ("easier running", 'a direction needs "what"'),
+    ])
+    def test_a_direction_that_cannot_be_held_as_shown_is_refused(self, app, direction, why):
+        move, _, user, _ = app
+        result = handle_move_update(user, {"what": "plan", "plan": {"direction": direction}}, T1, move_service=move)
+        assert result.status is Status.FAILED and why in result
+        assert move.open_proposal(user) is None
