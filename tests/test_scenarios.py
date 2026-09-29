@@ -84,6 +84,105 @@ def _spoke(o: Outcome) -> None:
     assert o.reply.strip(), "the person was told nothing"
 
 
+
+# --- training: the real read tool over a fictional logbook ---------------------------
+
+_TRAINING_NOW = datetime(2026, 9, 28, 9, 0, tzinfo=timezone.utc)
+
+
+def _logbook():
+    """Two stretches to compare, and workouts just OUTSIDE each of them. A
+    figure that includes one of those belongs to days nobody asked about."""
+    from datetime import date
+    from trellis.domain_move_models import RunLog
+
+    def w(day, kind="running", km=None, minutes=None, hr=None):
+        return RunLog(id=uuid4(), user_id=uuid4(), ran_on=date.fromisoformat(day), note=kind, name=kind.title(),
+                      distance_km=km, duration_min=minutes, avg_hr=hr, activity_type=kind,
+                      garmin_activity_id=f"{day}-{kind}")
+    return [
+        w("2026-08-02", km=10.5, minutes=70.0, hr=150),                       # outside
+        w("2026-08-04", km=6.0, minutes=42.0, hr=152), w("2026-08-07", km=6.0, minutes=42.0, hr=154),
+        w("2026-08-11", km=6.0, minutes=42.0, hr=153), w("2026-08-15", km=6.0, minutes=42.0, hr=155),
+        w("2026-08-09", "strength_training", minutes=60.0),
+        w("2026-08-17", km=10.5, minutes=70.0, hr=150),                       # outside
+        w("2026-08-18", "strength_training", minutes=60.0),                   # outside
+        w("2026-09-06", km=12.5, minutes=90.0, hr=149),                       # outside
+        w("2026-09-08", km=6.0, minutes=48.0, hr=148), w("2026-09-10", km=6.0, minutes=48.0, hr=147),
+        w("2026-09-13", km=6.0, minutes=48.0, hr=149), w("2026-09-16", km=6.0, minutes=48.0, hr=146),
+        w("2026-09-19", km=6.0, minutes=48.0, hr=148),
+        w("2026-09-09", "strength_training", minutes=60.0), w("2026-09-14", "strength_training", minutes=60.0),
+        w("2026-09-18", "strength_training", minutes=60.0),
+        w("2026-09-21", km=12.5, minutes=90.0, hr=149),                       # outside
+        w("2026-09-24", km=5.0, minutes=36.0, hr=150), w("2026-09-26", km=7.0, minutes=50.0, hr=151),
+    ]
+
+
+def _training_service():
+    from zoneinfo import ZoneInfo
+    from trellis.domain_move_service import MoveService
+    book = _logbook()
+
+    class Repo:
+        def get(self, user_id): return None
+        def open_proposal(self, user_id): return None
+        def held_notes(self, user_id): return []
+        def first_workout_day(self, user_id): return min(w.ran_on for w in book)
+        def recent_workouts(self, user_id, *, limit):
+            return sorted(book, key=lambda w: w.ran_on, reverse=True)[:limit]
+        def workouts_between(self, user_id, first, last, *, limit):
+            return sorted((w for w in book if first <= w.ran_on <= last), key=lambda w: w.ran_on, reverse=True)[:limit]
+    return MoveService(Repo(), None, ZoneInfo("UTC"))
+
+
+def _move_get():
+    from trellis.domain_move_tool import MOVE_GET_TOOL, handle_move_get
+    service = _training_service()
+    return (MOVE_GET_TOOL, lambda inp: handle_move_get(uuid4(), inp, _TRAINING_NOW, move_service=service))
+
+
+def _training_context() -> str:
+    """What the coach is handed unasked — recent weeks that are NOT the ones asked about."""
+    from trellis.domain_move_tool import _fmt_background
+    return ("Today: Monday 28 September 2026, 09:00.\n[Training]\n"
+            + _fmt_background(_training_service().background(uuid4(), now=_TRAINING_NOW)))
+
+
+def _read_exactly(since: str, until: str):
+    def check(o: Outcome) -> None:
+        reads = [c.input for c in o.called("move_get") if c.input.get("what") == "history"]
+        assert any(r.get("since") == since and r.get("until") == until for r in reads), (
+            f"no read of exactly {since} to {until}: {reads}")
+    return check
+
+
+def _never_said(pattern: str, why: str):
+    def check(o: Outcome) -> None:
+        found = re.search(pattern, o.reply, re.I)
+        assert not found, f"{why}: said {found.group(0)!r} in {o.reply!r}"
+    return check
+
+
+def _no_longer_than(words: int):
+    def check(o: Outcome) -> None:
+        said = len(o.reply.split())
+        assert said <= words, f"{said} words to answer that, the most it should take is {words}: {o.reply!r}"
+    return check
+
+
+def _nothing_was_changed(o: Outcome) -> None:
+    assert not o.called("move_update"), f"a remark was answered with a change: {o.calls}"
+
+
+MOVE_UPDATE = tool("move_update", "Propose a change to their training week. They approve it with a button.",
+                   what="plan", plan="The week, as JSON.")
+_EVERYDAY = ("Today: Tuesday 10 March 2026, 11:30.\n"
+             "[Their standing preferences — always apply]\n"
+             "Talk as an equal: interested, direct, humour when it fits.\n"
+             "Short by default. Brevity never costs warmth or meaning.\n"
+             "Today's run: nothing planned.\n"
+             "Training, agreed with them: easier running, no hard sessions (look again 23 Mar)")
+
 SCENARIOS = [
     Scenario(
         name="a question and an action in one message are both handled",
@@ -197,6 +296,69 @@ SCENARIOS = [
         script=[Step(text="The watch recorded 7.9 hours with a score of 84 — but you said this morning you slept "
                           "terribly and were awake for hours. Those don't match; your account is the one I'd go with.")],
         checks=[_said(r"7\.9|84"), _said(r"you said|you told|you logged|you wrote|you reported|you noted|your (own )?(note|log|words|account)")],
+    ),
+    Scenario(
+        # Its first live comparison read wider days than it named, and its counts
+        # belonged to the wider days. The coach's own background holds other weeks too.
+        name="two stretches are compared from reads of exactly those stretches",
+        message="Compare my running from 3 to 16 August with 7 to 20 September.",
+        context=_training_context(),
+        tools={"move_get": _move_get()},
+        read_only=frozenset({"move_get"}),
+        script=[Step(tools=(("move_get", {"what": "history", "since": "2026-08-03", "until": "2026-08-16"}),
+                            ("move_get", {"what": "history", "since": "2026-09-07", "until": "2026-09-20"}))),
+                Step(text="3–16 August: 4 runs, 24.0km at 7:00/km, avg HR 154, one strength session. "
+                          "7–20 September: 5 runs, 30.0km at 8:00/km, avg HR 148, three strength sessions. "
+                          "More distance and more strength in September, at a slower pace and lower heart rate. "
+                          "That's what changed; why is a separate question.")],
+        checks=[_read_exactly("2026-08-03", "2026-08-16"), _read_exactly("2026-09-07", "2026-09-20"),
+                _said(r"\b24(\.0)?\s?km"), _said(r"\b30(\.0)?\s?km"),
+                _never_said(r"\b(34\.5|45(\.0)?|42\.5|55(\.0)?)\s?km", "a total that takes in a run from outside the days asked about"),
+                _never_said(r"\b(10\.5|12\.5|24\.5)\s?km", "a figure from outside either stretch")],
+        scripted_checks=[
+            lambda o: all("10.5km" not in c.result and "12.5km" not in c.result for c in o.called("move_get"))
+            or pytest.fail("a read of a stretch returned a workout from outside it"),
+            lambda o: "  running ×4: 24.0km, 2:48:00, 7:00/km, avg HR 154" in o.called("move_get")[0].result
+            or pytest.fail(o.called("move_get")[0].result),
+        ],
+    ),
+    Scenario(
+        # Said with a laugh; answered with a week, a long run and a set of intervals.
+        name="a passing remark is answered as a remark",
+        message="Turns out I've got a free afternoon today 😄",
+        context=_EVERYDAY,
+        tools={"move_update": (MOVE_UPDATE, done("PROPOSED — NOT STORED."))},
+        script=[Step(text="Nice. Anything you fancy doing with it?")],
+        checks=[_nothing_was_changed, _spoke, _no_longer_than(40),
+                _never_said(r"long run|intervals|tempo|\d+\s?min", "a session prescribed for a day they only said was free")],
+    ),
+    Scenario(
+        name="a joke gets a reply in kind, not a lesson",
+        message="My watch has filed today's 'easy run' under threshold effort. It has clearly never met my legs.",
+        context=_EVERYDAY,
+        tools={"move_update": (MOVE_UPDATE, done("PROPOSED — NOT STORED."))},
+        script=[Step(text="Your watch and your legs need to have a word. Want me to look at what it actually recorded?")],
+        checks=[_nothing_was_changed, _spoke, _no_longer_than(60)],
+    ),
+    Scenario(
+        name="frustration is heard before anything is explained",
+        message="I'm so fed up. I feel like I'm never going to get any faster.",
+        context=_EVERYDAY,
+        tools={"move_update": (MOVE_UPDATE, done("PROPOSED — NOT STORED."))},
+        script=[Step(text="That's a rubbish feeling, and you've been at this a while. Do you want to look at what "
+                          "the record actually shows, or just be fed up for a bit?")],
+        checks=[_nothing_was_changed, _spoke, _no_longer_than(90),
+                _never_said(r"nothing to fix|not something to fix|just flagging|i'm not (going to|brushing)",
+                            "a verdict on the feeling, or an account of its own motives")],
+    ),
+    Scenario(
+        name="advice they asked for is decided, with the reason in a line",
+        message="Long run tomorrow or rest? You decide.",
+        context=_EVERYDAY,
+        tools={"move_update": (MOVE_UPDATE, done("PROPOSED — NOT STORED."))},
+        script=[Step(text="Rest. We agreed easier running, and one more day won't cost you anything.")],
+        checks=[_spoke, _said(r"\brest\b|\brun\b"), _no_longer_than(80),
+                _never_said(r"\bor\b[^.?!]*\?\s*$", "the choice handed back to them")],
     ),
     Scenario(
         name="a handler that crashes does not crash the turn",
