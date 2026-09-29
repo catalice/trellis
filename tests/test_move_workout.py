@@ -779,10 +779,10 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
         })
         lines = text.splitlines()
         self.assertEqual(lines[0], "Intervals — 2026-03-10, 3.0km, 14:00, 4:40/km, avg HR 128, max HR 171, "
-                                   "climb 42m — the whole session over its recorded time: walks in it, time paused not")
+                                   "climb 42m — whole session, recorded time: walks in, paused time out")
         self.assertEqual(lines[1], "Their words: legs heavy on the hill")
-        self.assertTrue(lines[2].startswith("Moving — what the watch detected the body doing: running 7:00, 1.3km, 5:23/km, avg HR 150"))
-        self.assertTrue(lines[3].startswith("Phases — what the workout set; none says how it was covered (run, jogged, walked, stood): warmup 5:00"))
+        self.assertTrue(lines[2].startswith("Moving (what the watch detected): running 7:00, 1.3km, 5:23/km, avg HR 150"))
+        self.assertTrue(lines[3].startswith("Phases (what the workout set, however it was covered): warmup 5:00"))
         self.assertIn("work ×5 5:00, 1.0km, 5:00/km, avg HR 160", lines[3])
         self.assertIn("rest/recovery ×5 4:00", lines[3])
         self.assertIn("cooldown 0:04", lines[3])
@@ -1082,30 +1082,28 @@ class TestGarminIsAskedOnlyForWhatIsNotHeld:
         self._later(600)
         again = self._read(svc)
         assert self.garmin.asked == 1
-        assert "Garmin holds no laps for this one" in out and out == again
-        assert "did not give" not in out                             # an empty answer is not a failure
+        assert "(fetched whole: Garmin has no laps for it)" in out and out == again
+        assert "Fetch failed" not in out                             # an empty answer is not a failure
 
     def test_a_failed_section_is_named_with_when_and_is_not_asked_for_again_at_once(self):
         svc = self._service([{"splitsError": "upstream timeout", "typedSplits": {"splits": []}},
                              {"splits": self.LAPS}])
         out = self._read(svc)
-        assert "Garmin did not give splits when last asked (10 Mar 12:00) — a failed request, not an empty answer." in out
-        assert "Asked again on a read after 12:30." in out
-        assert "(no laps are stored for it yet)" in out
+        assert "Fetch failed: splits, tried 10 Mar 12:00, retried after 12:30. Not an empty answer." in out
+        assert "(no laps stored yet)" in out
         self._later(29)
         self._read(svc)
         assert self.garmin.asked == 1                                 # within the wait: the record is read, Garmin is not
         self._later(2)
         healed = self._read(svc)
         assert self.garmin.asked == 2
-        assert "#1" in healed and "did not give" not in healed
+        assert "#1" in healed and "Fetch failed" not in healed
 
     def test_a_request_that_fails_outright_is_remembered_and_said(self):
         """It was logged, and the coach was told there was no detail for this run."""
         svc = self._service([ConnectionError("worker unreachable"), ConnectionError("still unreachable")])
         out = self._read(svc)
-        assert "Garmin did not give this workout's detail when last asked (10 Mar 12:00)" in out
-        assert "a failed request, not an empty answer" in out
+        assert "Fetch failed: this workout's detail, tried 10 Mar 12:00" in out
         self._later(5)
         self._read(svc)
         assert self.garmin.asked == 1                                 # reading it again does not hammer Garmin
@@ -1118,12 +1116,12 @@ class TestGarminIsAskedOnlyForWhatIsNotHeld:
         self._later(60)
         out = self._read(svc)
         assert self.garmin.asked == 1
-        assert "#1" in out and "What is below is what was stored before it." in out
+        assert "#1" in out and "Below: what was stored before." in out
 
     def test_with_no_garmin_connection_nothing_is_asked_and_that_is_what_is_said(self):
         svc = self._service([])
         svc._garmin_read = None
-        assert "its laps have never been fetched from Garmin" in self._read(svc)
+        assert "(laps never fetched)" in self._read(svc)
 
     def test_when_to_ask_is_decided_in_one_place(self):
         from datetime import timedelta
@@ -1313,8 +1311,8 @@ class TestReadingTheLogbookByDate:
         out = self._get(self._service(many), what="history", since="2026-01-01", until="2026-12-31")
         assert len(self._listed(out)) == _HISTORY_SHOWN
         oldest_listed = (day + dt.timedelta(days=5)).isoformat()
-        assert (f"Workouts — the latest {_HISTORY_SHOWN} of {_HISTORY_SHOWN + 5} (the totals above cover all "
-                f"{_HISTORY_SHOWN + 5}; read again with since=2026-01-01 until={oldest_listed} for the earlier ones):") in out
+        assert (f"Workouts — the latest {_HISTORY_SHOWN} of {_HISTORY_SHOWN + 5}; the sums cover all "
+                f"{_HISTORY_SHOWN + 5}. Earlier ones: since=2026-01-01 until={oldest_listed}") in out
         assert f"  running ×{_HISTORY_SHOWN + 5}: {5.0 * (_HISTORY_SHOWN + 5)}km" in out
 
     def test_an_empty_stretch_says_so_and_where_the_record_is(self):
@@ -1499,7 +1497,7 @@ class TestTheLogbookShowsWhatWasDone:
     def test_the_logbook_says_what_its_figures_are_measured_over(self):
         out = self._book([self._w("2026-03-02", km=5.0, minutes=30.0)], since="2026-03-02", until="2026-03-02")
         first = out.splitlines()[0]
-        assert "Whole-session figures over recorded time: walks are in it, time the watch was paused is not." in first
+        assert first.endswith("Recorded time: walks in, paused time out.")
         assert "every walk and pause" not in out
 
 
@@ -1615,7 +1613,7 @@ class TestTheCoachStartsFromWhatWasDone:
         assert "Other days, or a comparison: move_get history. One stretch's figures are never another's." in context
 
     def test_no_record_no_claim(self):
-        assert "Training record" not in self._context([])
+        assert "From the watch: observations" not in self._context([])
 
     def test_their_words_are_cut_at_a_length_and_the_cut_is_said(self):
         long = "word " * 80
@@ -1726,3 +1724,27 @@ class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
             activity_records=1, daily_health_records=1, end_date=_NOON.date(), unavailable={}))
         out = handle_sync_garmin(uuid.uuid4(), {}, _NOON, move_service=svc)
         assert "their words from earlier are now on 2026-03-10 (Morning Run)" in str(out)
+
+
+class TestWhatTheCoachIsToldToDo:
+    """It was told to keep every session that still fits. A long run cut short
+    on Friday was moved to Monday, then to Tuesday."""
+
+    def test_a_session_is_not_a_debt_and_a_free_day_is_not_a_slot(self):
+        from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
+        assert "keep every session" not in told
+        for line in ("A free day is not a session owed.",
+                     "A missed or shortened session is not a debt to move.",
+                     "When their week changes, reconsider the week.",
+                     "What was agreed stands until they change it.",
+                     "Start from what was done and what they've said. The calendar comes after."):
+            assert line in told.splitlines()
+
+    def test_deciding_is_for_what_they_asked_for(self):
+        from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
+        assert "Asked for advice, or for the plan: decide, and say why in a line." in told.splitlines()
+        assert "Decide. Say why in a line." not in told
+
+    def test_the_lines_stay_short(self):
+        from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
+        assert max(len(line.split()) for line in told.splitlines()) <= 20

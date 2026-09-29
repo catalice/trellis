@@ -52,8 +52,8 @@ MOVE_GET_TOOL: dict = {
                     "week: this week's real dates + what's stored on each. "
                     "today: today's stored session. "
                     "baseline: stored fitness baseline. "
-                    "history: the logbook for a stretch of days — totals per sport and per week, then each workout with time, pace, heart rate, climb and their words. Whole-session figures over recorded time: walks are in it, time the watch was paused is not. "
-                    "run_detail: one workout, any type — the latest, or the one on date. The whole session, what the watch detected (running / walking / standing), the workout's phases, then laps. The review read. "
+                    "history: a stretch of days — sums per sport and per week, then each workout. Recorded time: walks in, paused time out. "
+                    "run_detail: one workout — the latest, or the one on date. Whole session, moving, phases, laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
                     "(Readiness is in context every turn — not here.)"
                 ),
@@ -744,7 +744,7 @@ def _fmt_logbook(book, sport: str | None) -> str:
     only = f", {sport} only" if sport else ""
     count = len(book.workouts)
     lines = [f"Logbook {_span(book.first, book.last)}{only} — {count} workout{'s' if count != 1 else ''}. "
-             "Whole-session figures over recorded time: walks are in it, time the watch was paused is not."]
+             "Recorded time: walks in, paused time out."]
     lines.append("Totals:")
     lines.extend("  " + _fmt_total(t) for t in book.totals)
     if len(book.weeks) > 1:
@@ -752,8 +752,8 @@ def _fmt_logbook(book, sport: str | None) -> str:
         lines.extend(_fmt_week(w) for w in book.weeks)
     shown = book.workouts[:_HISTORY_SHOWN]
     if count > len(shown):
-        lines.append(f"Workouts — the latest {len(shown)} of {count} (the totals above cover all {count}; "
-                     f"read again with since={book.first.isoformat()} until={shown[-1].ran_on.isoformat()} for the earlier ones):")
+        lines.append(f"Workouts — the latest {len(shown)} of {count}; the sums cover all {count}. "
+                     f"Earlier ones: since={book.first.isoformat()} until={shown[-1].ran_on.isoformat()}")
     else:
         lines.append("Workouts (most recent first):")
     lines.extend(_fmt_workout(w) for w in shown)
@@ -893,13 +893,12 @@ def _fmt_laps_state(laps: dict, tz) -> str | None:
         return None
     missing = laps.get("missing") or []
     what = "this workout's detail" if "fetch" in missing else ", ".join(missing)
-    said = f"Garmin did not give {what}"
+    said = f"Fetch failed: {what}"
     if laps.get("tried_at"):
-        said += f" when last asked ({laps['tried_at'].astimezone(tz).strftime('%-d %b %H:%M')})"
-    said += " — a failed request, not an empty answer."
+        said += f", tried {laps['tried_at'].astimezone(tz).strftime('%-d %b %H:%M')}"
     if laps.get("asked_again_after"):
-        said += f" Asked again on a read after {laps['asked_again_after'].astimezone(tz).strftime('%H:%M')}."
-    return said + " What is below is what was stored before it."
+        said += f", retried after {laps['asked_again_after'].astimezone(tz).strftime('%H:%M')}"
+    return said + ". Not an empty answer. Below: what was stored before."
 
 
 def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
@@ -922,14 +921,14 @@ def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
         bits.append(f"climb {round(o['climb_m'])}m")
     lines = [f"{head} — " + ", ".join(bits) if bits else head]
     if o.get("pace_secs"):
-        lines[0] += " — the whole session over its recorded time: walks in it, time paused not"
+        lines[0] += " — whole session, recorded time: walks in, paused time out"
     if o.get("their_words"):
         lines.append(f"Their words: {o['their_words']}")
     if detail.get("moving"):
-        lines.append("Moving — what the watch detected the body doing: "
+        lines.append("Moving (what the watch detected): "
                      + " · ".join(_fmt_type_total(r) for r in detail["moving"]))
     if detail.get("phases"):
-        lines.append("Phases — what the workout set; none says how it was covered (run, jogged, walked, stood): "
+        lines.append("Phases (what the workout set, however it was covered): "
                      + " · ".join(_fmt_type_total(r) for r in detail["phases"]))
     laps = detail.get("laps") or {}
     failed_fetch = _fmt_laps_state(laps, tz)
@@ -966,11 +965,11 @@ def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
                 seg.append(f"(max {s['max_hr']})")
             lines.append(" ".join(seg))
     elif laps.get("state") == "never":
-        lines.append("(its laps have never been fetched from Garmin — nothing is stored to read)")
+        lines.append("(laps never fetched)")
     elif laps.get("state") == "incomplete":
-        lines.append("(no laps are stored for it yet)")
+        lines.append("(no laps stored yet)")
     else:
-        lines.append("(Garmin holds no laps for this one — its detail arrived whole, without any)")
+        lines.append("(fetched whole: Garmin has no laps for it)")
     return "\n".join(lines)
 
 
