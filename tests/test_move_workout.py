@@ -1501,3 +1501,71 @@ class TestTheLogbookShowsWhatWasDone:
         first = out.splitlines()[0]
         assert "Whole-session figures over recorded time: walks are in it, time the watch was paused is not." in first
         assert "every walk and pause" not in out
+
+
+class TestTheCoachStartsFromWhatWasDone:
+    """Every turn the coach was handed the goal, the plan, this week's dates and
+    the readiness numbers — and nothing of what had actually been run. What was
+    done lately now rides its context, as sums, marked as background."""
+
+    def _context(self, workouts, now=_NOON):
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_service import MoveService
+        from trellis.domain_move_tool import move_context_loader
+
+        class _Repo:
+            def get(self, user_id): return None
+            def open_proposal(self, user_id): return None
+            def workouts_between(self, user_id, first, last, *, limit):
+                found = sorted((w for w in workouts if first <= w.ran_on <= last),
+                               key=lambda w: w.ran_on, reverse=True)
+                return found[:limit]
+            def first_workout_day(self, user_id):
+                return min((w.ran_on for w in workouts), default=None)
+
+        class _Goals:
+            def list_training_goals(self, uid): return []
+
+        svc = MoveService(_Repo(), _Goals(), ZoneInfo("UTC"))
+        return move_context_loader(svc, _Goals())(uuid.uuid4(), now)
+
+    _w = staticmethod(TestTheLogbookShowsWhatWasDone._w)
+
+    def test_this_week_so_far_and_the_four_whole_weeks_before_it(self):
+        context = self._context([                                    # today is Tuesday 10 March 2026
+            self._w("2026-03-10", km=5.0, minutes=30.0, hr=150, name="Easy Run", words="legs fine"),
+            self._w("2026-03-04", km=8.0, minutes=48.0, hr=152),
+            self._w("2026-02-09", km=6.0, minutes=36.0),              # the first day of the background
+            self._w("2026-02-08", km=42.0, minutes=300.0),            # the day before it
+            self._w("2025-11-02", km=10.0, minutes=60.0),
+        ])
+        block = context[context.index("Done lately"):context.index("The record begins")]
+        assert block.startswith("Done lately — BACKGROUND, 2026-02-09 to 2026-03-10 only.")
+        weeks = block[block.index("By week"):block.index("Latest:")].splitlines()[1:]
+        assert [w.strip().split(":")[0] for w in weeks] == [
+            "9 Mar – 10 Mar (part week", "2 Mar – 8 Mar", "23 Feb – 1 Mar", "16 Feb – 22 Feb", "9 Feb – 15 Feb"]
+        assert "nothing recorded" in weeks[2] and "nothing recorded" in weeks[3]
+        assert "42.0km" not in context                               # the day before the background is not in it
+        assert "  2026-03-10 — 5.0km, 30:00, 6:00/km, avg HR 150: Easy Run — legs fine" in block.splitlines()
+        assert "The record begins 2025-11-02 — any stretch since then can be read with move_get history." in context
+
+    def test_it_says_what_it_is_not(self):
+        context = self._context([self._w("2026-03-04", km=8.0, minutes=48.0)])
+        assert "Figures for one stretch are not figures for another: for other days, or to compare, read them." in context
+
+    def test_nothing_lately_is_said_with_how_far_back_the_record_goes(self):
+        context = self._context([self._w("2025-11-02", km=10.0, minutes=60.0)])
+        assert ("Done lately: nothing recorded from 2026-02-09 to 2026-03-10. "
+                "The record begins 2025-11-02") in context
+
+    def test_no_record_no_claim(self):
+        assert "Done lately" not in self._context([])
+
+    def test_it_is_a_handful_of_lines_not_the_logbook(self):
+        import datetime as dt
+        many = [self._w((dt.date(2026, 3, 10) - dt.timedelta(days=i)).isoformat(), km=5.0, minutes=30.0)
+                for i in range(30)]
+        context = self._context(many)
+        block = context[context.index("Done lately"):context.index("The record begins")]
+        listed = [line for line in block.splitlines() if line[2:6].isdigit()]
+        assert len(listed) == 3 and len(block.splitlines()) <= 12

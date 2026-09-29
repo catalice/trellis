@@ -426,7 +426,7 @@ Three tiers. Every piece of data belongs in exactly one.
 **Tier 1b — House-routed** (loaded when the house lights up):
 - **Focus:** active task count + recent ideas summary + active goals
 - **Sense:** recent state logs + latest health/readiness detail
-- **Move:** training-relevant goals + current plan context
+- **Move:** training-relevant goals + current plan context + what was done lately (this week so far and the four whole weeks before it, as sums per week, and the latest three workouts — marked as background for those days only; a stretch they ask about is read, never answered from it)
 
 **Tier 2 — Snapshot** (always loaded, existence and urgency only):
 ```

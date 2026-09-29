@@ -81,6 +81,7 @@ _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
 _RECENT_DAYS = 28        # the stretch read when no days are named
+_WEEKS_OF_BACKGROUND = 4 # whole weeks, before this one, that ride the coach's context
 _PACED = ("run", "walk", "hik")   # the sports spoken of in minutes per km
 _PACE_NEEDS_M = 200      # a pace over less ground than this is noise; its time and distance are still given
 _MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
@@ -289,6 +290,17 @@ class MoveService:
             found = [w for w in found if _is_sport(w, sport)]
         return Logbook(first=first, last=last, workouts=tuple(found),
                        totals=by_sport(found), weeks=by_week(found, first, last))
+
+    def lately(self, user_id: UUID, *, now: datetime) -> Logbook:
+        """This week so far and the whole weeks before it — what the coach is
+        given as background, so it never starts from the plan alone."""
+        today = now.astimezone(self._tz).date()
+        monday = today - timedelta(days=today.weekday())
+        return self.logbook(user_id, now=now, first=monday - timedelta(weeks=_WEEKS_OF_BACKGROUND), last=today)
+
+    def record_begins(self, user_id: UUID) -> date | None:
+        """The first day anything was recorded — how far back a read can reach."""
+        return self._repo.first_workout_day(user_id)
 
     def _workout_on(self, user_id: UUID, on_date: date, sport: str | None) -> RunLog | None:
         """The ONE activity recorded that day — the single way a workout is

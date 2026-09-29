@@ -29,6 +29,7 @@ class TrainingRepository(Protocol):
     def recent_runs(self, user_id: UUID, *, limit: int) -> list[RunLog]: ...
     def recent_workouts(self, user_id: UUID, *, limit: int) -> list[RunLog]: ...
     def workouts_between(self, user_id: UUID, first: date, last: date, *, limit: int) -> list[RunLog]: ...
+    def first_workout_day(self, user_id: UUID) -> date | None: ...
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool: ...
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None: ...
     def record_watch_push(self, user_id: UUID, on_date: date, name: str, workout_id: str) -> None: ...
@@ -113,6 +114,18 @@ class PostgresMoveRepository:
                     (user_id, *bounds, limit),
                 )
                 return [_run_row(r, self._tz) for r in cur.fetchall()]
+
+    def first_workout_day(self, user_id: UUID) -> date | None:
+        """Where the record begins, on the user's clock. None: nothing recorded."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT MIN(start_time_epoch_seconds) FROM garmin_activities"
+                    " WHERE user_id = %s AND start_time_epoch_seconds IS NOT NULL",
+                    (user_id,),
+                )
+                (epoch,) = cur.fetchone()
+                return datetime.fromtimestamp(epoch, tz=self._tz).date() if epoch else None
 
     def set_user_note(self, user_id: UUID, activity_id: str, note: str) -> bool:
         with self._db.connect() as conn:

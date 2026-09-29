@@ -728,6 +728,29 @@ def _fmt_logbook(book, sport: str | None) -> str:
     return "\n".join(lines)
 
 
+_LATEST_IN_BACKGROUND = 3    # workouts named, newest first, under the weeks
+
+
+def _fmt_lately(book, begins: date | None) -> str | None:
+    """The coach's background: what was done lately, week by week, and how far
+    back the record can be read. It says which days it covers and that it is
+    not an answer about any others — a stretch they ask about is READ, and its
+    figures come from that read, never from these."""
+    if begins is None:
+        return None
+    reach = f"The record begins {begins.isoformat()} — any stretch since then can be read with move_get history."
+    if not book.workouts:
+        return (f"Done lately: nothing recorded from {book.first.isoformat()} to {book.last.isoformat()}. " + reach)
+    lines = [f"Done lately — BACKGROUND, {book.first.isoformat()} to {book.last.isoformat()} only. "
+             "Figures for one stretch are not figures for another: for other days, or to compare, read them.",
+             "By week (Monday to Sunday, newest first; recorded time — walks in it, time paused not):"]
+    lines.extend(_fmt_week(w) for w in book.weeks)
+    lines.append("Latest:")
+    lines.extend(_fmt_workout(w) for w in book.workouts[:_LATEST_IN_BACKGROUND])
+    lines.append(reach)
+    return "\n".join(lines)
+
+
 def _nothing_in(book, sport: str | None, latest: list) -> str:
     what = f"No {sport} is" if sport else "Nothing is"
     said = f"{what} recorded for {_span(book.first, book.last)}."
@@ -845,8 +868,8 @@ def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
 
 def move_context_loader(move_service, goal_reader) -> ContextLoader:
     """Loaded only when training is routed. Carries the role + the goal + the
-    stored plan + THIS WEEK's real dates, so the coach speaks from reality and
-    never invents dates."""
+    stored plan + what was done lately + THIS WEEK's real dates, so the coach
+    speaks from reality and never invents dates."""
     def loader(user_id: UUID, now: datetime) -> str | None:
         parts: list[str] = [MOVE_COACH_GUIDANCE]
 
@@ -870,6 +893,16 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
                     parts.append("Baseline: " + plan.baseline)
         except Exception:
             _log.warning("training_context: plan load failed", exc_info=True)
+
+        # What was DONE, beside what was planned: the plan is the path chosen,
+        # not evidence. Without this the coach met every conversation with the
+        # plan, the readiness numbers, and nothing of the running itself.
+        try:
+            lately = _fmt_lately(move_service.lately(user_id, now=now), move_service.record_begins(user_id))
+            if lately:
+                parts.append(lately)
+        except Exception:
+            _log.warning("training_context: recent training failed", exc_info=True)
 
         # Unfinished business is a RECORD, not something to remember: a proposal
         # they haven't answered is shown until they do.

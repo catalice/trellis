@@ -300,6 +300,17 @@ class TestWorkoutsByDay:
         assert (hilly.climb_m, hilly.duration_min, hilly.distance_km, hilly.avg_hr) == (139.4, 62.3, 8.29, 160)
         assert flat.climb_m is None                                  # not recorded is not zero
 
+    def test_where_the_record_begins_is_a_day_on_their_clock(self, pg_database, pg_user):
+        from datetime import date as _date
+        from zoneinfo import ZoneInfo
+        from trellis.domain_move_repo import PostgresMoveRepository
+        tz = ZoneInfo("Asia/Tokyo")
+        repo = PostgresMoveRepository(pg_database, tz)
+        assert repo.first_workout_day(pg_user) is None
+        self._record(pg_database, pg_user, "later", "2026-02-01T09:00:00", tz)
+        self._record(pg_database, pg_user, "first", "2026-01-11T00:30:00", tz)      # 10 Jan in UTC
+        assert repo.first_workout_day(pg_user) == _date(2026, 1, 11)
+
     def test_a_stretch_includes_both_its_ends_newest_first_and_nobody_elses(self, pg_database, pg_user):
         from datetime import date as _date
         from zoneinfo import ZoneInfo
