@@ -110,7 +110,8 @@ MOVE_UPDATE_TOOL: dict = {
                     '"direction": {"what": "<the approach you both settled on>", "why": "<their reasons>", '
                     '"revisit": "YYYY-MM-DD"}}. week, direction or both. Real dates from move_get week. '
                     'Strength days are "strength", never "rest". '
-                    'direction: only what they agreed to, in their terms — it becomes AGREED on their press.'
+                    'direction: only what they agreed to, in their terms — it becomes AGREED on their press. '
+                    'Agreeing an approach is direction alone; send a week only when they ask for the week to change.'
                 ),
             },
             "replace_week": {

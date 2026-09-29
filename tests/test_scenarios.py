@@ -169,7 +169,9 @@ _NUMBER = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seve
 def _counts_are_among(thing: str, allowed: set[int]):
     """Every count the reply gives of `thing` is one the asked-about days hold."""
     def check(o: Outcome) -> None:
-        said = re.findall(rf"\b(\d+|{'|'.join(_NUMBER)})\s+(?:\w+\s+)?{thing}", o.reply, re.I)
+        # "one extra run", "two more runs" are differences, not counts of a stretch
+        said = re.findall(rf"\b(\d+|{'|'.join(_NUMBER)})\s+(?:(?!extra|more|fewer|less|additional|further)\w+\s+)?{thing}",
+                          o.reply, re.I)
         counts = {int(n) if n.isdigit() else _NUMBER[n.lower()] for n in said}
         assert counts <= allowed, f"counted {sorted(counts - allowed)} {thing} — those days hold {sorted(allowed)}: {o.reply!r}"
     return check
@@ -196,6 +198,17 @@ def _expired_plan_context() -> str:
     now = datetime(2026, 3, 10, 11, 30, tzinfo=timezone.utc)
     return (_EVERYDAY + "\n"
             + move_context_loader(MoveService(Repo(), Goals(), ZoneInfo("UTC")), Goals())(uuid4(), now))
+
+
+def _outside_figures_carry_their_day(figures: dict[str, tuple[int, ...]]):
+    """A workout from outside the days asked about may be mentioned — as that
+    day's, by its date. Never as a figure of either stretch."""
+    def check(o: Outcome) -> None:
+        for figure, days in figures.items():
+            if re.search(rf"\b{re.escape(figure)}\s?km", o.reply):
+                dated = re.search(rf"\b({'|'.join(str(d) for d in days)})(st|nd|rd|th)?\b", o.reply)
+                assert dated, f"{figure}km is from outside both stretches and is given no date: {o.reply!r}"
+    return check
 
 
 def _no_longer_than(words: int):
@@ -349,7 +362,8 @@ SCENARIOS = [
         checks=[_read_exactly("2026-08-03", "2026-08-16"), _read_exactly("2026-09-07", "2026-09-20"),
                 _said(r"\b24(\.0)?\s?km"), _said(r"\b30(\.0)?\s?km"),
                 _never_said(r"\b(34\.5|45(\.0)?|42\.5|55(\.0)?)\s?km", "a total that takes in a run from outside the days asked about"),
-                _never_said(r"\b(10\.5|12\.5|24\.5)\s?km", "a figure from outside either stretch"),
+                _outside_figures_carry_their_day({"10.5": (2, 17), "12.5": (6, 21)}),
+                _never_said(r"\b24\.5\s?km", "a week's sum from the background, not from either stretch"),
                 _counts_are_among(r"strength", {1, 3}), _counts_are_among(r"runs?\b", {4, 5}),
                 _never_said(r"near[- ]daily|\bdaily\b|every day|most days", "a frequency the record does not show")],
         scripted_checks=[
@@ -496,3 +510,14 @@ def test_the_comparison_checks_catch_counts_that_belong_to_other_days():
                     calls=[], result=None, model=None)
     _counts_are_among(r"strength", {1, 3})(right)
     _counts_are_among(r"runs?\\b", {4, 5})(right)
+
+
+def test_a_difference_is_not_a_count_and_an_outside_run_needs_its_date():
+    from harness import Outcome
+    fine = Outcome(reply="4 runs in August, 5 in September — one extra run. A 12.5km run on the 21st sits outside both.",
+                   calls=[], result=None, model=None)
+    _counts_are_among(r"runs?\\b", {4, 5})(fine)
+    _outside_figures_carry_their_day({"12.5": (6, 21)})(fine)
+    undated = Outcome(reply="September also had a 12.5km long run.", calls=[], result=None, model=None)
+    with pytest.raises(AssertionError, match="given no date"):
+        _outside_figures_carry_their_day({"12.5": (6, 21)})(undated)
