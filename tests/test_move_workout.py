@@ -1676,8 +1676,9 @@ class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
         from trellis.core_actions import Status
         svc = self._service()
         out = self._say(svc)
-        assert out.status is Status.PARTIAL
-        assert str(out).startswith("Their words are KEPT, not yet on an activity — nothing is recorded on 2026-03-10 yet.")
+        assert out.status is Status.SUCCEEDED                          # nothing failed: they are saved
+        assert str(out).startswith("Kept, awaiting the activity — nothing is recorded on 2026-03-10 yet.")
+        assert "not on a workout yet" in str(out)
         (held,) = self.repo.held
         assert (held.words, held.on_date.isoformat(), held.said_at) == ("stopped short, legs heavy", "2026-03-10", _NOON)
 

@@ -596,8 +596,9 @@ def _update_workout(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         if not note:
             return failed(f"Nothing was removed — {why}.")
         move_service.hold_words(user_id, on_date, note, sport=sport, now=now)
-        return partial(f"Their words are KEPT, not yet on an activity — {why}. "
-                       "They go onto it when it syncs. Say so: kept, awaiting the activity.")
+        # Nothing failed: their words are saved. Only the attaching waits.
+        return done(f"Kept, awaiting the activity — {why}. Their words are saved and go onto it "
+                    "when the watch syncs. They are not on a workout yet: say kept and waiting.")
 
     try:
         workout = move_service.annotate_workout(user_id, on_date, note, sport=sport, remove=remove)
@@ -1061,9 +1062,8 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
 
 
 def move_snapshot(move_service) -> ContextLoader:
-    """Tier 2 — always loaded every turn (not gated by routing). Surfaces today's
-    run (if planned) so the coach always knows it exists. Readiness is in the Sense
-    room's snapshot, not duplicated here."""
+    """Tier 2 — every turn, whatever the routing. What exists: today's
+    session, a proposal waiting, what was agreed, words awaiting an activity."""
     def loader(user_id: UUID, now: datetime) -> str | None:
         lines = []
         try:
@@ -1077,6 +1077,19 @@ def move_snapshot(move_service) -> ContextLoader:
                 lines.append("Training: a week you proposed is waiting for their answer.")
         except Exception:
             _log.warning("move_snapshot proposal failed", exc_info=True)
+        # Whatever the message is about: what they agreed, and words still waiting.
+        try:
+            plan = move_service.get_plan(user_id)
+            agreed = (plan.plan.get("direction") if plan and plan.plan else None) or {}
+            if agreed.get("what"):
+                due = agreed.get("revisit")
+                lines.append(f"Training, agreed with them: {agreed['what']}"
+                             + (f" (look again {date.fromisoformat(due).strftime('%-d %b')})" if due else ""))
+            waiting = len(move_service.held_words(user_id))
+            if waiting:
+                lines.append(f"Training: their words on {waiting} workout{'s' if waiting != 1 else ''} await the activity.")
+        except Exception:
+            _log.warning("move_snapshot agreement failed", exc_info=True)
         return "\n".join(lines) or None
 
     return loader

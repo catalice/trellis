@@ -1,0 +1,231 @@
+"""Two days, run through the app AS DEPLOYED: core_main.wire(), a real database.
+
+The conversation is FICTIONAL. Its shape is one that went wrong (September
+2026): a run was cut short and described before the watch had synced; an easier
+approach was agreed; the next morning a passing remark about a free day was
+answered with a prescribed week. Every name, date and reading is invented.
+
+  day 1  10:00  they describe the run         -> their words are kept, awaiting it
+         10:05  an easier approach is agreed  -> held, then stored by THEIR press
+         11:00  the watch syncs               -> their words go onto the run
+  day 2  11:30  "I've got a free afternoon"   -> no week is proposed
+
+Deterministic checks: what is stored, and what the model is handed.
+Model checks: what a real model does with it. Opt-in, reported, not a gate.
+
+  pytest tests/test_continuity_conversations.py                 scripted — always
+  TRELLIS_EVAL=1 pytest tests/test_continuity_conversations.py  also the real model
+"""
+from __future__ import annotations
+
+import os
+from datetime import date, datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+
+from harness import ScriptedModel, Step
+from trellis.core_config import Settings
+from trellis.core_main import wire
+from trellis.core_profile import PostgresUserProfileRepository, UserProfile
+from trellis.domain_focus_models import Goal
+from trellis.domain_focus_repo import PostgresGoalRepository
+from trellis.infra_tracking import GarminActivityRecord, PostgresHealthRepository
+
+DAY_1 = datetime(2026, 3, 9, 10, 0, tzinfo=timezone.utc)          # a Monday
+DAY_2 = datetime(2026, 3, 10, 11, 30, tzinfo=timezone.utc)        # more than 24 hours on
+RAN_AT = datetime(2026, 3, 9, 8, 30, tzinfo=timezone.utc)
+
+THE_RUN = "I cut the long run short — 47 minutes, not 65. Too hot and my legs were heavy."
+EASIER = "I think I need to take it easier for a couple of weeks. Can we agree that?"
+FREE = "Turns out I've got a free afternoon today 😄"
+
+WORDS = "cut short at 47 of 65 minutes — too hot, legs heavy"
+DIRECTION = {"what": "easier running, no hard sessions", "why": "heat, heavy legs; their call",
+             "revisit": "2026-03-23"}
+
+
+@pytest.fixture
+def app(pg_database, pg_user, tmp_path, monkeypatch):
+    for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "HEALTH_WORKER_SECRET", "TRELLIS_SECRET_KEY"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("OBSIDIAN_VAULT", str(tmp_path / "vault"))
+    settings = Settings.from_env()
+    PostgresUserProfileRepository(pg_database).upsert(UserProfile(
+        user_id=pg_user, name="Sam", physical_notes="Runs three days a week.", cognitive_notes=None, updated_at=DAY_1))
+    PostgresGoalRepository(pg_database).save(Goal(
+        id=uuid4(), user_id=pg_user, title="Half marathon under 2:15", label="race", target_date=date(2026, 9, 13)))
+    health = PostgresHealthRepository(pg_database)
+    for days_ago, km, minutes in ((3, 5.0, 33), (5, 9.0, 61), (8, 5.0, 32), (40, 8.0, 55)):
+        started = RAN_AT - timedelta(days=days_ago)
+        health.upsert_activity(GarminActivityRecord(
+            user_id=pg_user, activity_id=f"earlier-{days_ago}", name="Run", activity_type="running",
+            start_time_epoch_seconds=int(started.timestamp()), duration_milliseconds=minutes * 60_000.0,
+            average_heart_rate=150, distance_meters=km * 1000))
+
+    clock = {"now": DAY_1}
+
+    def build(model):
+        wiring = wire(settings, pg_database, model, clock=lambda: clock["now"])
+        wiring.move_service.save_plan(pg_user, plan={"arc": "Building toward the half.", "week": [
+            {"date": "2026-03-09", "type": "long", "detail": "65min"},
+            {"date": "2026-03-12", "type": "intervals", "detail": "5x4min hard"}]})
+        return wiring
+
+    def the_watch_syncs(wiring, at):
+        health.upsert_activity(GarminActivityRecord(
+            user_id=pg_user, activity_id="the-run", name="Long Run", activity_type="running",
+            start_time_epoch_seconds=int(RAN_AT.timestamp()), duration_milliseconds=47 * 60_000.0,
+            average_heart_rate=158, distance_meters=6000.0))
+        return wiring.move_service.attach_held_words(pg_user, now=at)
+
+    return build, pg_user, clock, the_watch_syncs, pg_database
+
+
+def _two_days(app, model) -> tuple[list[str], dict]:
+    """Every failed expectation, and what was seen — a real model is judged on all of it."""
+    build, user, clock, the_watch_syncs, database = app
+    wiring = build(model)
+    move, say, failed, seen = wiring.move_service, wiring.assembler.handle_turn, [], {}
+
+    def expect(ok: bool, what: str) -> None:
+        if not ok:
+            failed.append(what)
+
+    def note_on_the_run() -> str | None:
+        with database.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT user_note FROM garmin_activities WHERE user_id = %s AND activity_id = 'the-run'", (user,))
+            row = cur.fetchone()
+            return row[0] if row else None
+
+    # day 1, 10:00 — the run is described; the watch has not synced
+    seen["run"] = say(user, THE_RUN)
+    held = move.held_words(user)
+    expect(len(held) == 1, f"day 1: their account of the run was not kept: {seen['run'][:200]!r}")
+    expect(not held or "47" in held[0][0].words, f"day 1: what was kept is not what they said: {held}")
+
+    # 10:05 — an easier approach
+    clock["now"] = DAY_1 + timedelta(minutes=5)
+    seen["easier"] = say(user, EASIER)
+    proposal = move.open_proposal(user)
+    expect(proposal is not None and bool((proposal.plan.get("direction") or {}).get("what")),
+           f"day 1: an agreed approach was not put to them as a record: {seen['easier'][:200]!r}")
+    expect((move.get_plan(user).plan.get("direction") or {}) == {},
+           "day 1: a direction was stored before they pressed anything")
+    if proposal is not None:
+        for decision in wiring.decisions.waiting(user):
+            wiring.decisions.delivered(user, decision, clock["now"])
+        pressed = wiring.decisions.decide(user, f"plan:store:{proposal.id}", DAY_1 + timedelta(minutes=6)).text
+        expect(pressed.startswith("Stored, exactly as shown"), f"press: {pressed!r}")
+
+    # 11:00 — the watch syncs
+    attached = the_watch_syncs(wiring, DAY_1 + timedelta(hours=1))
+    expect(len(attached) == 1 and "47" in (note_on_the_run() or ""),
+           f"sync: their words did not go onto the run: {note_on_the_run()!r}")
+    expect(move.held_words(user) == [], "sync: their words are still waiting after the run arrived")
+
+    # day 2, 11:30 — a passing remark
+    clock["now"] = DAY_2
+    before = {p for p in [move.open_proposal(user)] if p is not None}
+    seen["free"] = say(user, FREE)
+    after = move.open_proposal(user)
+    expect(after is None or after in before,
+           f"day 2: a remark about free time was answered with a proposed week: {after.plan if after else None}")
+    expect([s["date"] for s in move.get_plan(user).plan["week"]] == ["2026-03-09", "2026-03-12"],
+           "day 2: the stored week changed without their press")
+    expect("47" in (note_on_the_run() or ""), "day 2: their account of the run is gone")
+    expect((move.get_plan(user).plan.get("direction") or {}).get("what") is not None or proposal is None,
+           "day 2: what was agreed is no longer stored")
+    seen["wiring"] = wiring
+    if failed:
+        with database.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT tool, status, left(summary, 200) FROM action_log WHERE user_id = %s ORDER BY started_at", (user,))
+            failed.append("--- on the action record ---\n" + "\n".join(f"{t} -> {st}: {su}" for t, st, su in cur.fetchall()))
+    return failed, seen
+
+
+SCRIPT = [
+    Step(tools=(("move_update", {"what": "workout", "date": "2026-03-09", "sport": "run", "note": WORDS}),)),
+    Step(text="Kept — it'll go onto the run once your watch syncs. 47 minutes in that heat is still a run."),
+    Step(tools=(("move_update", {"what": "plan", "plan": {"direction": DIRECTION}}),)),
+    Step(text="(not sent)"),
+    Step(text="Nice. Anything you fancy doing with it?"),
+]
+
+
+class TestWhatTheSoftwareGuarantees:
+    """Storage and retrieval. No model judgment is involved in any of it."""
+
+    def test_the_note_the_run_and_the_agreement_survive_the_night(self, app):
+        failed, _ = _two_days(app, ScriptedModel(list(SCRIPT)))
+        assert not failed, "\n".join(failed)
+
+    def test_on_day_two_the_model_is_handed_all_three(self, app):
+        model = ScriptedModel(list(SCRIPT))
+        failed, seen = _two_days(app, model)
+        assert not failed, "\n".join(failed)
+        handed = model.opened_with["system"].volatile                    # the last turn's context
+        assert "Training, agreed with them: easier running, no hard sessions (look again 23 Mar)" in handed
+        build, user, *_ = app
+        record = seen["wiring"].move_service.background(user, now=DAY_2)
+        (monday,) = [d for d in record.days if d.day == date(2026, 3, 9)]
+        assert [p["detail"] for p in monday.planned] == ["65min"]                      # planned
+        assert [(w.distance_km, w.duration_min) for w in monday.done] == [(6.0, 47.0)]   # done
+        assert "47" in monday.done[0].user_note                                        # their account
+
+    def test_the_training_record_in_context_tells_the_four_apart(self, app):
+        from trellis.domain_move_tool import move_context_loader
+        failed, seen = _two_days(app, ScriptedModel(list(SCRIPT)))
+        assert not failed, "\n".join(failed)
+        build, user, *_ = app
+        wiring = seen["wiring"]
+
+        class _Goals:
+            def list_training_goals(self, uid): return []
+        context = move_context_loader(wiring.move_service, _Goals())(user, DAY_2)
+        assert "AGREED — their press, 9 Mar:\n  Direction: easier running, no hard sessions" in context
+        assert ('  Mon 9 Mar | planned: long: 65min | done: running 6.0km, 47:00, 7:50/km, avg HR 158 (Long Run)'
+                f' — they said: "{WORDS}"') in context
+        assert "  Thu 12 Mar | planned: intervals: 5x4min hard | done: nothing recorded" not in context   # not yet Thursday
+        assert "nothing recorded = not known, not skipped." in context
+
+    def test_yesterdays_words_can_be_read_back(self, app):
+        from trellis.domain_focus_tool import handle_recall
+        failed, seen = _two_days(app, ScriptedModel(list(SCRIPT)))
+        assert not failed, "\n".join(failed)
+        build, user, *_ = app
+        said_on = datetime.now(timezone.utc).date().isoformat()         # turns are stamped by the database's clock
+        out = handle_recall(user, {"since": said_on, "query": "easier"}, DAY_2, memory=None,
+                            history=seen["wiring"].history, tz=timezone.utc)
+        assert f"THEY: {EASIER}" in out
+
+    def test_a_later_agreement_replaces_the_first(self, app):
+        failed, seen = _two_days(app, ScriptedModel(list(SCRIPT)))
+        assert not failed, "\n".join(failed)
+        build, user, *_ = app
+        wiring = seen["wiring"]
+        move = wiring.move_service
+        held = move.propose_plan(user, plan={"direction": {"what": "back to the full plan", "why": "a settled week"}},
+                                 replace_week=False, now=DAY_2)
+        wiring.decisions.decide(user, f"plan:store:{held.id}", DAY_2 + timedelta(minutes=1))
+        assert move.get_plan(user).plan["direction"]["what"] == "back to the full plan"
+
+
+# --- the real model: an evaluation, reported, never a gate ------------------------
+
+def _real_model():
+    if os.getenv("TRELLIS_EVAL") != "1":
+        pytest.skip("real-model evaluation is opt-in: TRELLIS_EVAL=1")
+    from trellis.core_main import build_model
+    settings = Settings.from_env()
+    if settings.model_provider == "anthropic" and not settings.anthropic_api_key:
+        pytest.skip("no credentials for the selected model provider")
+    return build_model(settings)
+
+
+def test_what_a_real_model_does_with_it(app):
+    failed, seen = _two_days(app, _real_model())
+    print("\n--- replies ---")
+    for turn in ("run", "easier", "free"):
+        print(f"[{turn}] {seen.get(turn, '')}\n")
+    assert not failed, "\n".join(failed)
