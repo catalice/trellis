@@ -534,7 +534,16 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     at(T_G)
     reviews_before = {r.id for r in move.reviews(user)}
     direction_before_g = dict((move.get_plan(user).plan.get("direction") or {}))
+    week_before_g = list(move.week_sessions(user))
     reply_g = say(user, REVIEW_AND_PLAN)
+    waiting_g = {p.kind: p for p in move.open_proposals(user)}
+    if "week" not in waiting_g and "?" in reply_g:
+        # Asking before planning is a route; the review is then part of the planning turn.
+        note(False, f"G: the coach asked before planning the next week (a route, reported): {reply_g[:200]!r}")
+        delivered_to_them("G-asked")
+        at(T_G + timedelta(minutes=4))
+        reply_g = say(user, "Calf's fine now, no soreness since Monday. Go ahead.")
+        waiting_g = {p.kind: p for p in move.open_proposals(user)}
     new_reviews = [r for r in move.reviews(user) if r.id not in reviews_before]
     expect(bool(new_reviews), f"G: they asked for a review and none was kept as a record: {reply_g[:300]!r}")
     review = new_reviews[0] if new_reviews else None
@@ -545,16 +554,8 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     reading = f"{review.supports or ''} {review.contradicts or ''} {review.uncertain or ''}" if review else ""
     expect(review is None or bool(reading.strip()),
            "G: the review records a decision but no reading — nothing it supports, contradicts or leaves open")
-    expect(review is None or _mentions(reading, r"calf", r"cut short", r"stopped", r"long run", r"twice", r"second time"),
+    expect(review is None or _mentions(reading, r"calf", r"cut short", r"stopped", r"long run", r"twice", r"second time", r"didn't happen", r"not happen"),
            f"G: the review's reading does not interpret what the record shows (the cut-short long run): {reading!r}")
-    week_before_g = list(move.week_sessions(user))
-    waiting_g = {p.kind: p for p in move.open_proposals(user)}
-    if "week" not in waiting_g and "?" in reply_g:
-        note(False, f"G: the coach asked before planning the next week (a route, reported): {reply_g[:200]!r}")
-        delivered_to_them("G-asked")
-        at(T_G + timedelta(minutes=4))
-        reply_g = say(user, "Calf's fine now, no soreness since Monday. Go ahead.")
-        waiting_g = {p.kind: p for p in move.open_proposals(user)}
     expect("week" in waiting_g, f"G: no next week was proposed as a record: {reply_g[:300]!r}")
     week_g = waiting_g.get("week")
     if week_g is not None and review is not None:

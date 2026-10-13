@@ -1,5 +1,53 @@
 # Coaching evaluations — 13 Oct 2026
 
+## Run 6 — the acceptance run after the record-first design (fb5b05d)
+
+`2026-10-13-coaching-run6.md`. 25 billable calls; spent ≈ $0.72 of the
+$1.00 cap, enforced in the connector. One run.
+
+The record-first design, in the transcript:
+
+- **Review before the next week — demonstrated, with recovery in-turn.** In
+  G the coach proposed the next week; the software refused it (the stored
+  week 9–15 Mar had finished, unreviewed); the coach reviewed — its first
+  review was refused for a 64-word decision, the second was kept — and
+  re-proposed. The review's record is Python's: Tue and Thu "nothing
+  recorded", Sun 15 "running 3.3km 25min HR 148 — their words: cut long run
+  short — right calf tightness". Its reading: the frequency step didn't
+  happen; one cut-short run doesn't say the body is reclaiming the load.
+  Its decision: repeat the rebuild step rather than advance; long run held
+  similar, not grown. The next week's reasoning: "Last week's rebuild step
+  didn't actually happen — only the long run occurred, cut short by calf
+  tightness … this repeats the frequency/volume rebuild rather than
+  advancing" — and the long run went from 5.5km to 5km. That is a decision
+  made from the review, after the window closed, consistent with it.
+- **Assessment before the strategy — demonstrated** (kept in B, before the
+  direction in C).
+- **The press schedules the review check-in — demonstrated** (Mon 23 Mar
+  09:00 their time; the review's decision even names it).
+- **Asking through the record — demonstrated from E on.** The calf question
+  was saved and put to them by Trellis in E; in G they answered something
+  else ("fine now"), the coach kept that as said and left the question
+  standing as asked — unresolved uncertainty preserved, correctly.
+- **Claims matched the record** every turn.
+
+The one requirement not met:
+
+- **The first-turn question is still not held** (A). Six runs out of six.
+  The coach reads the record, writes the analysis and asks "what happened
+  around February 1st?" in prose, calling nothing. The asking operation,
+  the context line and the guidance all say to ask through the record; from
+  E onward the model does. In A it does not. There is no record operation in
+  a read-and-talk turn for the question to be part of, and the phrase nudge
+  is excluded by design. Model behaviour; unresolved.
+
+Harness defect found by this run, fixed: the G review check ran after the
+coach's ask-first turn instead of after the planning turn, so run 6
+reported a review failure the record contradicts.
+
+Verdict: **INCOMPLETE** on the first-turn question; every other agreed
+requirement is demonstrated on record in run 6.
+
 ## Run 5 — the acceptance run (afc7123, one run, hard cap $1.00)
 
 `2026-10-13-coaching-run5.md`. Seven conversations; 25 billable calls;
