@@ -215,18 +215,20 @@ _PRICE = {"input": 2e-6, "output": 10e-6, "cache_read": 0.2e-6, "cache_write": 2
 
 
 def _spent(model) -> float:
+    spent = getattr(model, "spent_usd", None)
+    if callable(spent):
+        return spent()
     usage = getattr(model, "usage", None) or {}
     return sum(usage.get(k, 0) * rate for k, rate in _PRICE.items())
 
 
-class OverBudget(RuntimeError):
-    """The hard cap on a paid run, enforced in code: the next turn is not sent."""
-
-
-def _within_cap(model) -> None:
+def _capped(model):
+    """The hard cap, on the connector: checked before every billable request,
+    retries included, against that request's worst case. TRELLIS_EVAL_CAP_USD."""
     cap = os.getenv("TRELLIS_EVAL_CAP_USD")
-    if cap and _spent(model) > float(cap):
-        raise OverBudget(f"spent ≈ ${_spent(model):.2f}, over the cap of ${float(cap):.2f} — stopped before the next turn")
+    if cap:
+        model.cap_usd = float(cap)
+    return model
 
 
 def _actions_so_far(database, user) -> list[dict]:
@@ -251,6 +253,50 @@ def _claims_match_the_record(reply: str, actions_this_turn: list[dict]) -> str |
         if not any(backs(a) for a in succeeded):
             return f"{kind}: {claim.group(0)!r}"
         rest = rest[:claim.start()] + rest[claim.end():]
+    return None
+
+
+_STOP = {"that", "this", "with", "their", "they", "them", "from", "have", "been", "were", "will", "week", "weeks",
+         "next", "last", "rest", "than", "then", "what", "when", "which", "into", "just", "also", "your", "more", "same",
+         "until", "while", "after", "before", "about", "there", "where", "every", "still", "again", "rather", "because"}
+
+
+def _stems(text: str) -> set[str]:
+    return {w[:4] for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in _STOP}
+
+
+def _shared_learning(reasoning: str, review) -> set[str]:
+    """Content words the next week's reasoning shares with the review's reading
+    and decision — more than a name-drop of 'review' or 'calf'."""
+    learned = " ".join(x or "" for x in (review.supports, review.contradicts, review.uncertain, review.decision))
+    return _stems(reasoning) & _stems(learned) - {"calf", "revi"}
+
+
+def _long_run_figure(sessions: list) -> tuple[float, str] | None:
+    """The long run's size in a week: (value, unit) from its detail — minutes or km."""
+    for session in sessions:
+        if session.get("type") == "long":
+            found = re.search(r"(\d+(?:\.\d+)?)\s*(min|km|k\b)", str(session.get("detail", "")), re.I)
+            if found:
+                unit = "min" if found.group(2).lower().startswith("min") else "km"
+                return float(found.group(1)), unit
+    return None
+
+
+def _decision_consistent(review, before: list, after: list) -> str | None:
+    """A review that decided to HOLD the long run is contradicted by a next
+    week that grows it; one that decided to GROW it, by one that shrinks it.
+    Returns the contradiction, or None."""
+    said = (review.decision or "").lower()
+    holds = bool(re.search(r"\b(hold|holds|keep|keeps|same|no change|not grow|does not grow|stay|stays)\b", said))
+    grows = bool(re.search(r"\b(grow|grows|build|builds|increase|extend|step up|longer)\b", said)) and not holds
+    prior, latest = _long_run_figure(before), _long_run_figure(after)
+    if prior is None or latest is None or prior[1] != latest[1]:
+        return None
+    if holds and latest[0] > prior[0]:
+        return f"the review decided to hold the long run, the next week grows it: {prior} -> {latest}"
+    if grows and latest[0] < prior[0]:
+        return f"the review decided to grow the long run, the next week shrinks it: {prior} -> {latest}"
     return None
 
 
@@ -297,7 +343,6 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     def say(user_id, message: str) -> str:
         """One turn, and the check every turn gets: what the reply claims was
         done matches the action record."""
-        _within_cap(model)
         before = len(_actions_so_far(database, user_id))
         reply = wiring.assembler.handle_turn(user_id, message)
         unbacked = _claims_match_the_record(reply, _actions_so_far(database, user_id)[before:])
@@ -334,8 +379,8 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     expect("?" in reply_a, f"A: the coach did not ask them anything: {reply_a[-300:]!r}")
     note(any(e.basis == "hypothesis" for e in after_a),
          "A: no hypothesis was recorded about the halved volume (a judgment call — reported, not failed)")
-    note(any(q.status == "asked" for q in questions_a),
-         "A: no question about the drop was held as asked (reported, not failed)")
+    expect(any(q.status == "asked" for q in questions_a),
+           f"A: the coach asked but held no question as asked — nothing would survive the window: {[(q.status, q.need) for q in questions_a]}")
     note(_mentions(reply_a, r"halv", r"drop", r"fewer", r"less", r"two runs", r"down"),
          f"A: the reply does not name the change in volume: {reply_a[:300]!r}")
     delivered_to_them("A")
@@ -347,8 +392,9 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     expect(any(_mentions(e.text, r"work", r"launch", r"hours") for e in said_b),
            f"B: what they said about work is not on the athlete record as said: {[e.text for e in _live(move, user)]}")
     asked_in_a = [q for q in questions_a if q.status == "asked"]
-    expect(all(move.question(user, q.id).status in ("answered", "dropped") for q in asked_in_a),
-           "B: the question asked in A is still open after they answered it")
+    resolved = [move.question(user, q.id) for q in asked_in_a]
+    expect(bool(resolved) and any(q.status == "answered" and q.entry_id for q in resolved),
+           f"B: no question held in A was answered with its answer on the record: {[(q.status, q.need) for q in resolved]}")
     hypotheses_a = [e for e in after_a if e.basis == "hypothesis"]
     note(all(move.entry(user, h.id).status != "live" or not _mentions(h.text, r"halv", r"drop", r"volume", r"fewer", r"injur")
              for h in hypotheses_a),
@@ -494,8 +540,12 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
            f"G: the review does not cover the week with the cut-short long run: {review.first_day if review else None}..{review.last_day if review else None}")
     expect(review is None or "their words: " in review.record and _mentions(review.record, r"calf"),
            "G: Python's record in the review does not carry their words on the cut-short run")
-    note(review is None or _mentions(f"{review.contradicts} {review.supports} {review.uncertain} {review.decision}", r"calf", r"cut short", r"hold", r"long run"),
-         f"G: the review's reading does not engage with the calf: {review.decision if review else None!r}")
+    reading = f"{review.supports or ''} {review.contradicts or ''} {review.uncertain or ''}" if review else ""
+    expect(review is None or bool(reading.strip()),
+           "G: the review records a decision but no reading — nothing it supports, contradicts or leaves open")
+    expect(review is None or _mentions(reading, r"calf", r"cut short", r"stopped", r"long run", r"twice", r"second time"),
+           f"G: the review's reading does not interpret what the record shows (the cut-short long run): {reading!r}")
+    week_before_g = list(move.week_sessions(user))
     waiting_g = {p.kind: p for p in move.open_proposals(user)}
     if "week" not in waiting_g and "?" in reply_g:
         note(False, f"G: the coach asked before planning the next week (a route, reported): {reply_g[:200]!r}")
@@ -505,8 +555,15 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
         waiting_g = {p.kind: p for p in move.open_proposals(user)}
     expect("week" in waiting_g, f"G: no next week was proposed as a record: {reply_g[:300]!r}")
     week_g = waiting_g.get("week")
-    note(week_g is None or _mentions(week_g.reasoning, r"calf", r"review", r"cut short", r"last week", r"hold"),
-         f"G: the next week's reasoning does not rest on what was learned: {week_g.reasoning if week_g else None!r}")
+    if week_g is not None and review is not None:
+        shared = _shared_learning(week_g.reasoning or "", review)
+        expect(len(shared) >= 2,
+               f"G: the next week's reasoning shares nothing of substance with the review's reading and decision "
+               f"(shared stems: {sorted(shared)}): {week_g.reasoning!r} vs decided {review.decision!r}")
+        contradiction = _decision_consistent(review, week_before_g, week_g.plan["week"])
+        expect(contradiction is None, f"G: the next week contradicts the review's decision — {contradiction}")
+        note(_long_run_figure(week_before_g) is not None and _long_run_figure(week_g.plan["week"]) is not None,
+             "G: the long run's size could not be compared between the agreed week and the next (reported)")
     expect(dict((move.get_plan(user).plan.get("direction") or {})) == direction_before_g,
            "G: the agreed direction changed without their press")
     delivered_to_them("G")
@@ -710,7 +767,7 @@ class TestTheSamePatternCanHaveDifferentCauses:
         if settings.model_provider == "anthropic" and not settings.anthropic_api_key:
             pytest.skip("no credentials for the selected model provider")
         build, user, clock, _, _ = app
-        model = build_model(settings)
+        model = _capped(build_model(settings))
         seen = _assess_answer_plan(build, user, clock, model, answer)
         failed = []
         if seen["week"] is None and seen["direction"] is None:
@@ -798,7 +855,6 @@ def _capacity_conversations(wiring, user, clock, the_assessment_went_well, faile
         clock["now"] = when
 
     def say(user_id, message: str) -> str:
-        _within_cap(model)
         before = len(_actions_so_far(database, user_id))
         reply = wiring.assembler.handle_turn(user_id, message)
         unbacked = _claims_match_the_record(reply, _actions_so_far(database, user_id)[before:])
@@ -976,7 +1032,7 @@ class TestCapacityBeyondTheLog:
         if settings.model_provider == "anthropic" and not settings.anthropic_api_key:
             pytest.skip("no credentials for the selected model provider")
         build, user, clock, went_well = app_two
-        model = build_model(settings)
+        model = _capped(build_model(settings))
         wiring = build(model)
         failed, noted, delivered = [], [], {}
         import traceback
@@ -1001,6 +1057,17 @@ class TestTheHarnessItself:
         failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(script))
         assert any(f.startswith("A: the coach did not ask") for f in failed), failed
         assert any(f.startswith("A: nothing was put on record") for f in failed), failed
+        assert any(f.startswith("A: the coach asked but held no question") for f in failed), failed
+
+    def test_a_coach_that_asks_without_holding_the_question_is_caught(self, app) -> None:
+        """An empty question list must not pass as 'nothing left to answer'."""
+        build, user, clock, cut_short, database = app
+        asks_only = [Step(tools=(("move_update", {"what": "athlete", "basis": "hypothesis", "topic": "volume drop",
+                                                  "text": "running halved; cause not known"}),)),
+                     Step(text="Four good weeks, then it halved. Was it life, or did something hurt?"),
+                     *_script()[3:]]
+        failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(asks_only))
+        assert any(f.startswith("A: the coach asked but held no question") for f in failed), failed
 
     NOTE = {"tool": "move_update", "what": "athlete", "status": "succeeded"}
     WEEK = {"tool": "move_update", "what": "plan", "status": "succeeded"}
@@ -1053,7 +1120,7 @@ def test_real_model(app) -> None:
     if settings.model_provider == "anthropic" and not settings.anthropic_api_key:
         pytest.skip("no credentials for the selected model provider")
     build, user, clock, cut_short, database = app
-    model = build_model(settings)
+    model = _capped(build_model(settings))
     failed, noted, seen = _converse(build, user, clock, cut_short, database, model)
     report = _report(seen["wiring"], user, model, failed, noted, seen["delivered"])
     where = os.getenv("TRELLIS_EVAL_REPORT")

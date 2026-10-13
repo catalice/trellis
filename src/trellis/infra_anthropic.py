@@ -26,6 +26,21 @@ _CACHE = {"type": "ephemeral"}
 _TURN_MAX_TOKENS = 16000
 
 
+class OverBudget(RuntimeError):
+    """The hard cap would be passed by this request. Nothing was sent."""
+
+
+# Dollars per token. Cache reads a tenth of input, cache writes 1.25x. Unknown
+# model: the dearest tier, so an estimate errs high.
+_PRICES = {
+    "claude-sonnet-5": {"input": 2e-6, "output": 10e-6, "cache_read": 0.2e-6, "cache_write": 2.5e-6},
+    "claude-opus-5": {"input": 5e-6, "output": 25e-6, "cache_read": 0.5e-6, "cache_write": 6.25e-6},
+    "claude-haiku-4-5": {"input": 1e-6, "output": 5e-6, "cache_read": 0.1e-6, "cache_write": 1.25e-6},
+    "claude-haiku-4-5-20251001": {"input": 1e-6, "output": 5e-6, "cache_read": 0.1e-6, "cache_write": 1.25e-6},
+    "_unknown": {"input": 10e-6, "output": 50e-6, "cache_read": 1e-6, "cache_write": 12.5e-6},
+}
+
+
 class AnthropicConnector:
     def __init__(self, client: Anthropic, model: str, small_model: str | None = None) -> None:
         self._client = client
@@ -34,10 +49,41 @@ class AnthropicConnector:
         # Tokens this connector has spent, every call added up — so an evaluation
         # can say what it cost. Keys: calls, input, output, cache_read, cache_write.
         self.usage: dict[str, int] = {"calls": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+        # A hard cap in dollars, None = none. Checked BEFORE every billable request,
+        # retries included, against this request's worst case: every input token
+        # billed as a cache write, every output token up to max_tokens.
+        self.cap_usd: float | None = None
 
     @property
     def model(self) -> str:
         return self._model
+
+    def spent_usd(self) -> float:
+        rates = _PRICES.get(self._model, _PRICES["_unknown"])
+        return (self.usage["input"] * rates["input"] + self.usage["output"] * rates["output"]
+                + self.usage["cache_read"] * rates["cache_read"] + self.usage["cache_write"] * rates["cache_write"])
+
+    def _worst_case_usd(self, kwargs: dict) -> float:
+        """What this request could cost at most. Input tokens are counted by the
+        API when it answers (an unbilled call), else estimated from size; output
+        is max_tokens, every one billed."""
+        rates = _PRICES.get(str(kwargs.get("model")), _PRICES["_unknown"])
+        try:
+            counted = self._client.messages.count_tokens(**{k: v for k, v in kwargs.items()
+                                                            if k in ("model", "system", "messages", "tools")})
+            input_tokens = int(getattr(counted, "input_tokens", 0) or 0)
+        except Exception:
+            import json
+            input_tokens = len(json.dumps({k: v for k, v in kwargs.items() if k != "model"}, default=str)) // 3
+        return input_tokens * rates["cache_write"] + int(kwargs.get("max_tokens", 0) or 0) * rates["output"]
+
+    def _within_cap(self, kwargs: dict) -> None:
+        if self.cap_usd is None:
+            return
+        worst = self._worst_case_usd(kwargs)
+        if self.spent_usd() + worst > self.cap_usd:
+            raise OverBudget(f"cap ${self.cap_usd:.2f}: spent ≈ ${self.spent_usd():.2f}, this request could cost "
+                             f"up to ${worst:.2f} — not sent")
 
     def _count(self, response) -> None:
         u = getattr(response, "usage", None)
@@ -82,6 +128,7 @@ class AnthropicConnector:
     def _call(self, kwargs: dict):
         last_exc: Exception | None = None
         for attempt, delay in enumerate((*_RETRY_DELAYS, None)):
+            self._within_cap(kwargs)                     # every attempt is billable
             try:
                 response = self._client.messages.create(**kwargs)
                 self._count(response)

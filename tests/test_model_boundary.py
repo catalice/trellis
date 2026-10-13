@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+import pytest
 from types import SimpleNamespace
 
 from trellis.core_model import SystemPrompt
@@ -131,3 +132,79 @@ def test_brain_dump_and_discovery_run_on_any_connector():
     result = BrainDumpClaude(dump).synthesise("plant quince maybe", "Mon 1 Jan 2026 09:00")
     assert result is not None and result.cleaned_text == "plant quince"
     assert WatcherDiscovery(Scripted('{"hypotheses": []}')).propose("garden", []) is not None
+
+
+class TestTheHardCap:
+    """A paid run's cap is enforced in the connector, before every billable
+    attempt, against that request's worst case — not after the money is spent."""
+
+    def _connector(self, cap, *, input_tokens=1000, create=None):
+        from trellis.infra_anthropic import AnthropicConnector
+        calls = {"count": 0, "create": 0}
+
+        def count_tokens(**kwargs):
+            calls["count"] += 1
+            return SimpleNamespace(input_tokens=input_tokens)
+
+        def _create(**kwargs):
+            calls["create"] += 1
+            if create is not None:
+                return create(kwargs)
+            return SimpleNamespace(stop_reason="end_turn", content=[_text("hi")],
+                                   usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=500,
+                                                         cache_read_input_tokens=0, cache_creation_input_tokens=0))
+        client = SimpleNamespace(messages=SimpleNamespace(create=_create, count_tokens=count_tokens))
+        connector = AnthropicConnector(client, "claude-sonnet-5")
+        connector.cap_usd = cap
+        return connector, calls
+
+    def test_a_request_that_could_pass_the_cap_is_not_sent(self):
+        from trellis.infra_anthropic import OverBudget
+        # worst case: 1000 input tokens as cache writes ($0.0025) + 16000 output ($0.16) = $0.1625
+        connector, calls = self._connector(0.10)
+        with pytest.raises(OverBudget):
+            connector.open("sys", [{"role": "user", "content": "hi"}], []).next()
+        assert calls["create"] == 0 and calls["count"] == 1
+
+    def test_within_the_cap_it_is_sent_and_the_spend_counts(self):
+        connector, calls = self._connector(0.50)
+        connector.open("sys", [{"role": "user", "content": "hi"}], []).next()
+        assert calls["create"] == 1
+        assert abs(connector.spent_usd() - (1000 * 2e-6 + 500 * 10e-6)) < 1e-9
+        # a second request would take the worst case over the cap: 0.007 + 0.1625 < 0.5 — fine; a tight cap is not
+        connector.cap_usd = 0.16
+        from trellis.infra_anthropic import OverBudget
+        with pytest.raises(OverBudget):
+            connector.open("sys", [{"role": "user", "content": "hi"}], []).next()
+        assert calls["create"] == 1
+
+    def test_a_retry_is_checked_again(self):
+        import anthropic
+        from trellis.infra_anthropic import OverBudget
+        state = {"n": 0}
+
+        def flaky(kwargs):
+            state["n"] += 1
+            raise anthropic.APIConnectionError(request=None)
+        connector, calls = self._connector(0.20, create=flaky)
+        connector.cap_usd = 0.20
+        # First attempt is within the cap and fails; before the retry the cap is checked again — still within,
+        # so retries run; then a cap below the worst case stops the next attempt before it is sent.
+        import trellis.infra_anthropic as module
+        original = module._RETRY_DELAYS
+        module._RETRY_DELAYS = (0,)
+        try:
+            with pytest.raises(anthropic.APIConnectionError):
+                connector.open("sys", [{"role": "user", "content": "hi"}], []).next()
+            assert state["n"] == 2 and calls["count"] == 2            # checked before each attempt
+            connector.cap_usd = 0.01
+            with pytest.raises(OverBudget):
+                connector.open("sys", [{"role": "user", "content": "hi"}], []).next()
+            assert state["n"] == 2                                      # nothing more was sent
+        finally:
+            module._RETRY_DELAYS = original
+
+    def test_no_cap_means_no_counting_call(self):
+        connector, calls = self._connector(None)
+        connector.open("sys", [{"role": "user", "content": "hi"}], []).next()
+        assert calls == {"count": 0, "create": 1}
