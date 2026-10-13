@@ -1108,6 +1108,8 @@ def _fmt_athlete_context(entries: list, questions: list, today: date) -> str:
     lines.append("  To correct or retire one: move_get athlete for its id.")
     standing = [q for q in questions if q.status in ("open", "asked")
                 or (q.status == "deferred" and q.until is not None and q.until <= today)]
+    if not standing:
+        lines.append("  No question held. Asking one whose answer would change a decision: hold it (what=question, asked=true).")
     if standing:
         lines.append("Questions you hold (ask when it would change a decision; record the answer with its id):")
         lines.extend("  " + _fmt_question(q, today, with_id=True) for q in standing[:_QUESTIONS_IN_CONTEXT])

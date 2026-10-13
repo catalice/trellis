@@ -476,10 +476,11 @@ class MoveService:
                      because: str | None = None) -> AthleteEntry:
         if basis not in _BASES:
             raise ValueError(f"basis must be one of {', '.join(_BASES)}")
-        topic_text = _capped("topic", topic, _TOPIC_WORDS)
         entry_text = _capped("text", text, _ENTRY_WORDS)
-        if topic_text is None or entry_text is None:
-            raise ValueError("topic and text are both needed")
+        if entry_text is None:
+            raise ValueError("text is needed — the one thing you now hold")
+        # No topic sent: the entry's own first words label it (the model left it out in evaluation).
+        topic_text = _capped("topic", topic, _TOPIC_WORDS) or " ".join(entry_text.split()[:_TOPIC_WORDS])
         ref = str(source or "").strip() or None
         if basis == "read":
             if ref is None:

@@ -385,6 +385,18 @@ class TestTheBaselineIsKeptAsUnknown:
         assert repo.get(uid).baseline == "Z2 around 7:00/km; longest recent run 12km"   # the column is not wiped
 
 
+class TestAnEntryWithoutATopic:
+    def test_is_labelled_by_its_own_first_words(self, move, pg_user):
+        result = handle_move_update(pg_user, {"what": "athlete", "basis": "said",
+                                              "text": "Dropped to two runs a week for five weeks, work, not injury"},
+                                    T1, move_service=move)
+        assert result.status is Status.SUCCEEDED
+        (entry,) = move.athlete(pg_user)
+        assert entry.topic == "Dropped to two runs a week"
+        nothing = handle_move_update(pg_user, {"what": "athlete", "basis": "said", "topic": "x"}, T1, move_service=move)
+        assert nothing.status is Status.FAILED and nothing.correctable
+
+
 class TestReviewFindings13Oct:
     """Each of these is a defect an independent review found in the first cut."""
 

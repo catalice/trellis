@@ -346,6 +346,13 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   A reasoning that names a figure the sessions don't carry is the shape of a contradiction —
   measured in the evaluations, not enforced.
 - A direction is a strategy: what, why it fits them and the goal, emphasis, reconsider-if, revisit.
+- A strategy's numbers are Python's to count (13 Oct): the time left to each dated goal rides Move
+  context; a direction may carry a `progression` (from, to, step per week) and Python counts its
+  weeks against the goal date — one that doesn't fit is refused, the count rides the card.
+- `assessment` is a session type. Whether one is needed, what it would show: the model's call.
+- What a press stores is what its card showed: a direction card stores the direction alone.
+- Answering a question and resolving it is one transaction; the same answer again is a no-op;
+  a different answer supersedes the first, with why.
 
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.

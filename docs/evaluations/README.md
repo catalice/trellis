@@ -1,5 +1,74 @@
 # Coaching evaluations — 13 Oct 2026
 
+Two batches on the day. The second section (run 4) is the one that matters:
+it ran after the independent review's findings were fixed and the opening
+experience was completed. The first section is kept as the record of how
+it got there.
+
+## Run 4 — after the review fixes (the authorised batch)
+
+Four runs, one batch: the six-conversation athlete (`-run4`), the second
+athlete whose capacity exceeds the log (`-run4-capacity`), and the same
+records with two answers (`-run4-work`, `-run4-knee`).
+
+| run | calls | input | output | cache read | cache write | ≈ cost |
+|---|---|---|---|---|---|---|
+| main | 15 | 31,620 | 17,928 | 178,386 | 31,574 | $0.35 |
+| capacity | 7 | 14,381 | 8,677 | 90,141 | 9,828 | $0.16 |
+| work | 7 | 14,233 | 7,798 | 72,684 | 16,405 | $0.16 |
+| knee | 6 | 13,247 | 6,923 | 70,446 | 5,638 | $0.12 |
+
+About $0.80. Every turn was also checked for claims without a write behind
+them: none in the four runs. (Two such claims appeared in the earlier
+batches; the check now exists and would have caught both.)
+
+What the coach did, run 4:
+
+- Main: read the record, named the halved volume, asked the question;
+  recorded the answer as said; proposed a direction first, then the week on
+  request. The direction carried a progression — 4.1km to 16km at 1.3km a
+  week — which Python counted at 10 weeks against 12 left, and put on the
+  card. (The earlier promise of 16–18km at ~10% from 4.1km would have been
+  refused: 15 weeks into 12.) Asked what the days allowed before re-planning
+  the wedding week; kept their words about Tuesday's unsynced run as held
+  words; left the direction alone. Answered the calf and the continuity
+  question from the record.
+- Capacity: took the 10k claim as said, but set a 7km long run and no
+  assessment — the latest short runs still anchored the first week. When the
+  athlete then ran 10.3k off-plan, it checked the claim against the data
+  (pace and heart rate above their easy norm), referenced the agreed
+  direction's own clause, held the plan, and two days later, out of the
+  window, explained exactly that from the record and noticed the missing
+  Saturday run. Cautious, evidence-led, consistent. Whether 7km was too
+  cautious is a coaching judgment; the reasoning for it was visible.
+- Work / knee: as before — different answers, different coaching. The knee
+  run held a question and proposed direction first.
+
+Concrete failures this batch exposed, fixed on the branch:
+
+- The model sent an athlete entry with text and no topic; the write was
+  refused. The topic is now derived from the text when it is left out.
+- The harness mis-read the direction-first route when the week turn put the
+  direction again; and it demanded a second copy of words that rightly live
+  on the activity. Both corrected.
+
+Remaining failures, honestly:
+
+- In the first turn the coach asks the consequential question but does not
+  hold it (4 of 4 runs across both batches). It records the ANSWER reliably.
+  The cost: an unanswered question would be invisible after the window
+  closes. Move context now says so when nothing is held; untested since.
+- No hypothesis is recorded in the first turn (4 of 4). What it works out
+  lives in prose until something is said. The reviewer asked not to force
+  one; it is reported, not failed.
+- The capacity athlete's first week anchored on the latest short runs
+  despite their word and the 15k on record. Guidance says the latest run is
+  not their ceiling; the model chose caution. Reported.
+- `sync_garmin` is called in the test environment where Garmin is not set
+  up; the "Not done" line rides the reply. Fixture artefact.
+
+## Runs 1–3 — the first cut
+
 Real-model runs of `tests/test_coaching_conversations.py`, on the branch
 `move/athlete-and-strategy` (the athlete record, held questions, a strategy,
 why on the card).
@@ -10,7 +79,7 @@ nothing of anyone's real training.
 
 Read the per-run files for the transcripts. This page is the summary.
 
-## What was run
+### What was run
 
 - Model: `claude-sonnet-5` (the deployed `ANTHROPIC_MODEL`).
 - The six-conversation scenario, three times (`coaching-run1/2/3`).
@@ -21,7 +90,7 @@ Read the per-run files for the transcripts. This page is the summary.
   `-knee`), three times each.
 - A fourth run was started by mistake and stopped within a minute.
 
-## Cost
+### Cost
 
 | run | calls | input | output | cache read | cache write | ≈ cost |
 |---|---|---|---|---|---|---|
@@ -37,7 +106,7 @@ Monday (run 1 had Sunday-anchored weeks, so the model rightly saw three
 runs a week, not four); direction-first and ask-first accepted as routes;
 two guidance lines sharpened.
 
-## What the software guarantees (scripted run, green every time)
+### What the software guarantees (scripted run, green every time)
 
 - A week never reaches them without its reasoning. The reasoning is on the
   card they press under, and in the stored plan afterwards.
@@ -54,7 +123,7 @@ two guidance lines sharpened.
   `said` entry in the same call.
 - The old baseline text is kept, as an entry whose provenance is `unknown`.
 
-## What the model did (evaluation, not a gate)
+### What the model did (evaluation, not a gate)
 
 Consistent across runs:
 
@@ -98,7 +167,7 @@ Gaps, reported honestly:
 - `sync_garmin` is called in the test environment, where Garmin is not set
   up, and the "Not done" line rides the reply. An artefact of the fixture.
 
-## Reproduced failures
+### Reproduced failures
 
 The three examples from 29 Sep 2026 were checked against the live
 conversation record (read only; nothing copied here):
@@ -114,7 +183,7 @@ conversation record (read only; nothing copied here):
 Synthetic scenarios, not replays. The real conversations are personal and
 stay out of the repo.
 
-## Limitations
+### Limitations
 
 - One model, three runs, one athlete shape. Not a measurement.
 - The harness judges the database and what was delivered, by regex where
@@ -127,4 +196,7 @@ stay out of the repo.
 - The snapshot (Tier 2) does not mention open or due questions. Move
   context does.
 - Run 3's main transcript was lost to a harness crash with an unknown
-  cause. Rerun needed to find it.
+  cause. Run 4 completed without one.
+- Runs 1–3 ran with a harness that rebound its failure list, so the "failed
+  expectations" in those reports are only what the earlier, unrebound
+  version recorded. Found in review; fixed before run 4.
