@@ -259,6 +259,7 @@ The running coach — a lean module (Claude + tools; coaching happens in the tur
 
 **What it owns:**
 - Weekly training plans and sessions (`move_update`, `move_get`)
+- The athlete record and the questions the coach holds (`move_update what=athlete|question`, `move_get athlete`)
 - Garmin activities: push workouts to watch, read recent workouts, on-demand sync
 - Coaching judgment: what kind of week, how much load — Claude's, never hardcoded
 
@@ -320,6 +321,31 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Agreed, proposed and said are told apart in context.
 - It rides every turn, not only Move's.
 - Not guaranteed: a model can still promise and record nothing. Measured in the evaluations.
+
+**The athlete record (migration 035)**
+- One thing per entry. How it is known is on the row: `said` (their words, Python-dated),
+  `read` (names a held record — activity / health day / goal — checked, or refused),
+  `hypothesis` (the coach's reading; stays one), `unknown` (the old baseline, carried over).
+- The model cannot label something `recorded`. A read without a record is refused and named a hypothesis.
+- Never edited in place. A correction is a new entry that supersedes, with why. Retired with why.
+- A press on a week or a direction changes nothing here. Tested.
+- Live entries ride Move context (a cut of 20); `move_get athlete` is the whole record, chain and all.
+- Projected to Training/Plan.md under "Athlete".
+
+**What the coach still needs to know**
+- `coach_questions`: need, why it would change a decision, open / asked / answered / deferred / dropped.
+- The model decides the questions and reads the answers. Python remembers where each stands,
+  so a gap is not re-opened once the conversation window closes.
+- Answering creates the `said` entry in the same call. Deferred needs a day; due ones resurface.
+- Not a questionnaire: coaching does not wait on every gap.
+
+**Why, on the card**
+- A week proposal needs its reasoning (under 80 words); refused without. It is rendered on the card
+  above the sessions and stored with the week on their press.
+- The sessions are the prescription; the reasoning is why. Nothing checks one against the other.
+  A reasoning that names a figure the sessions don't carry is the shape of a contradiction —
+  measured in the evaluations, not enforced.
+- A direction is a strategy: what, why it fits them and the goal, emphasis, reconsider-if, revisit.
 
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.
@@ -406,7 +432,7 @@ logs, propose the global fold.** If the middle rung misbehaves instead, fix or
 regress it first. Candidate riding the same review: `update_current_context` +
 `save_preferences` → one meta pair.
 
-**The tool count must not grow — ideally shrink.** The ceiling is 30; we hold at 18 (move folded 15 Sep — save_training_plan + update_workout → `move_update what=plan|baseline|workout`, the user's call; push_to_watch keeps its name as the act with its own risk. sense_get added 5 Sep — months of cycle history were invisible to the fast mind, which now borrows the Watcher's eyes on demand. Learn born 30 Aug at exactly its funnel-law budget of two. dispatch writes collapsed Focus 30 Aug: create/update x task/goal/reminder/effort folded into focus_add/focus_update. cleanup_session retired 30 Aug — its inbox was focus_get's, its suggestions were the oracle's own judgment wearing a June-era sub-brain, its assign folded into save_to_effort. update_run added 9 Aug, renamed update_workout 30 Aug with the one-logbook restructure — their account of any workout lands on its activity; pattern_response added 9 Aug with the Watcher — the user's verdicts on patterns must persist. Both flagged, both the user's call. complete_task folded into update_task status='done' 12 Aug — the user's call, the shrink direction working). A restructure ADDS ZERO tools — it redistributes. If a change tempts a new tool, flag it and default to NOT adding it. Less is more.
+**The tool count must not grow — ideally shrink.** The ceiling is 30; we hold at 18 (13 Oct: the athlete record and held questions rode `move_update what=athlete|question` + `move_get athlete`, zero added, the baseline door closed. move folded 15 Sep — save_training_plan + update_workout → `move_update what=plan|baseline|workout`, the user's call; push_to_watch keeps its name as the act with its own risk. sense_get added 5 Sep — months of cycle history were invisible to the fast mind, which now borrows the Watcher's eyes on demand. Learn born 30 Aug at exactly its funnel-law budget of two. dispatch writes collapsed Focus 30 Aug: create/update x task/goal/reminder/effort folded into focus_add/focus_update. cleanup_session retired 30 Aug — its inbox was focus_get's, its suggestions were the oracle's own judgment wearing a June-era sub-brain, its assign folded into save_to_effort. update_run added 9 Aug, renamed update_workout 30 Aug with the one-logbook restructure — their account of any workout lands on its activity; pattern_response added 9 Aug with the Watcher — the user's verdicts on patterns must persist. Both flagged, both the user's call. complete_task folded into update_task status='done' 12 Aug — the user's call, the shrink direction working). A restructure ADDS ZERO tools — it redistributes. If a change tempts a new tool, flag it and default to NOT adding it. Less is more.
 
 ---
 
@@ -427,7 +453,7 @@ Three tiers. Every piece of data belongs in exactly one.
 **Tier 1b — House-routed** (loaded when the house lights up):
 - **Focus:** active task count + recent ideas summary + active goals
 - **Sense:** recent state logs + latest health/readiness detail
-- **Move:** training-relevant goals + current plan context + what was done lately (weekly sums, marked background)
+- **Move:** training-relevant goals + agreed strategy + why the stored week + the athlete record (a cut) + open questions + what was done lately (weekly sums, marked background)
 
 **Tier 2 — Snapshot** (always loaded, existence and urgency only):
 ```
@@ -503,4 +529,5 @@ The snapshot does not grow. Any new line must pass: *does this tell Claude somet
 - Tests: `.venv/bin/pytest tests/ -q`
 - Whole conversations (`tests/test_planning_conversations.py`): run through `core_main.wire()` — the app as deployed, real database — and judged on what is in the database, not on wording.
 - Scenarios (`tests/test_scenarios.py`, `tests/harness.py`): one set, run with a scripted model always, and with the real model when `TRELLIS_EVAL=1` — an evaluation of the model, not a gate on the software. Add a scenario immediately before fixing the fault it shows.
+- Coaching conversations (`tests/test_coaching_conversations.py`): six conversations over nine days, the window closing between them, through `wire()`. Scripted always; real model with `TRELLIS_EVAL=1`, report to `TRELLIS_EVAL_REPORT=<path>`. Results and cost in `docs/evaluations/`. Every real run spends money: a small batch, then check.
 - The embedding model is baked into the image (Dockerfile) — the bot embeds offline at runtime.

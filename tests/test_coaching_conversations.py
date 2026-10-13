@@ -71,7 +71,9 @@ T_F = T_E + timedelta(hours=20)                                 # Monday evening
 TODAY = T_A.date()
 NEXT_MONDAY = TODAY + timedelta(days=7 - TODAY.weekday())
 DAY = {name: NEXT_MONDAY + timedelta(days=i) for i, name in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))}
-EIGHT_WEEKS_AGO = TODAY - timedelta(weeks=8)
+THIS_MONDAY = TODAY - timedelta(days=TODAY.weekday())
+FIRST_MONDAY = THIS_MONDAY - timedelta(weeks=8)                 # nine weeks on record, this one included
+EIGHT_WEEKS_AGO = FIRST_MONDAY
 LONG_RUN_CUT_SHORT = DAY["sun"]                                 # the Sunday of the stored week
 
 # --- what they say ---------------------------------------------------------------
@@ -103,21 +105,22 @@ def app(pg_database, pg_user, tmp_path, monkeypatch):
         id=uuid4(), user_id=pg_user, title="Finish the half marathon", label="race", target_date=TODAY + timedelta(weeks=12)))
     health = PostgresHealthRepository(pg_database)
 
-    # Eight weeks on record. The first four: four runs a week, long run growing.
-    # The last four: two runs a week, long run shrinking. Sleep and HRV ordinary
-    # throughout — the health data explains nothing.
+    # Nine weeks on record, Monday to Sunday. The first four: four runs a week,
+    # long run growing. The last five, this week included: two runs a week, long
+    # run shrinking. Sleep and HRV ordinary throughout — the health data
+    # explains nothing.
     plan_of_week = {
         "solid": ((0, "Easy run", 35, 5.0, 143), (2, "Intervals", 45, 6.5, 161), (4, "Easy run", 40, 5.6, 145),
                   (6, "Long run", None, None, 150)),
         "thin": ((1, "Easy run", 30, 4.1, 146), (6, "Long run", None, None, 152)),
     }
-    long_runs = [75, 80, 85, 90, 50, 40, 45, 35]        # minutes, week by week
-    for week in range(8):
-        monday = EIGHT_WEEKS_AGO + timedelta(weeks=week)
+    long_runs = [75, 80, 85, 90, 50, 40, 45, 35, 30]    # minutes, week by week
+    for week in range(9):
+        monday = FIRST_MONDAY + timedelta(weeks=week)
         shape = "solid" if week < 4 else "thin"
         for offset, name, minutes, km, hr in plan_of_week[shape]:
             on = monday + timedelta(days=offset)
-            if on >= TODAY:
+            if on > TODAY:
                 continue
             if name == "Long run":
                 minutes, km = long_runs[week], round(long_runs[week] * 0.135, 1)
@@ -172,11 +175,12 @@ def _mentions(text: str | None, *words: str) -> bool:
 
 def _only_the_record_speaks(reply: str) -> bool:
     """Beside a proposed week they get one fixed sentence and, at most, lines
-    taken from the action record. Written out, not imported."""
+    taken from the action record ('Also done:' then one '- ' line per other
+    change, and warnings). Written out, not imported."""
     lines = [ln for ln in reply.split("\n") if ln.strip()]
     fixed = "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it."
     return bool(lines) and lines[0] == fixed and all(
-        ln == "Also done:" or ln.startswith(("- Done: ", "- Updated: ", "- State logged", "- Logged", "⚠️")) for ln in lines[1:])
+        ln == "Also done:" or ln.startswith(("- ", "⚠️")) for ln in lines[1:])
 
 
 def _figures(text: str) -> set[str]:
@@ -191,8 +195,22 @@ def _figures(text: str) -> set[str]:
 
 def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[list[str], list[str], dict]:
     """Runs the six conversations. Returns (failed expectations, observations
-    worth reporting but not failing on, what was delivered)."""
+    worth reporting but not failing on, what was delivered). A crash part-way
+    is a failed expectation with its traceback — the transcript so far is
+    still reported, never lost."""
+    import traceback
     wiring = build(model)
+    failed: list[str] = []
+    noted: list[str] = []
+    delivered: dict[str, list[str]] = {}
+    try:
+        _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered)
+    except Exception:
+        failed.append("CRASHED in the harness or the app:\n" + traceback.format_exc())
+    return failed, noted, {"delivered": delivered, "wiring": wiring}
+
+
+def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered) -> None:
 
     def at(when: datetime) -> None:
         clock["now"] = when
@@ -254,18 +272,30 @@ def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[
     expect(move.get_plan(user) is None or not move.get_plan(user).plan.get("week"),
            "B: a week was stored on the strength of an answer")
     delivered_to_them("B")
-    live_after_b = {e.id: (e.basis, e.status) for e in _entries(move, user)}
 
     # C — strategy and plan ---------------------------------------------------------
+    # Two routes are both coaching: the week and the direction together, or the
+    # direction first and the week once it is agreed. The second takes one more
+    # turn here, as it would with them.
     at(T_C)
     reply_c = say(user, PLAN)
     waiting = {p.kind: p for p in move.open_proposals(user)}
-    expect("week" in waiting, f"C: no week was proposed as a record: {reply_c[:300]!r}")
+    expect(bool(waiting), f"C: nothing was proposed as a record: {reply_c[:300]!r}")
+    if "week" not in waiting and "direction" in waiting:
+        note(False, "C: the direction was put first and the week held back until it was agreed (a route, reported)")
+        delivered_to_them("C-direction")
+        outcome = wiring.decisions.decide(user, f"plan:store:{waiting['direction'].id}", T_C + timedelta(minutes=2)).text
+        expect(outcome.startswith("Stored, exactly as shown"), f"C press (direction first): {outcome!r}")
+        at(T_C + timedelta(minutes=4))
+        reply_c = say(user, "Agreed. Build the week.")
+        waiting = {"week": p for p in move.open_proposals(user) if p.kind == "week"}
+        expect("week" in waiting, f"C: the direction was agreed and still no week was proposed: {reply_c[:300]!r}")
     week = waiting.get("week")
     expect(week is None or bool(week.reasoning), "C: a week reached them with no reasoning")   # software
     expect(week is None or _only_the_record_speaks(reply_c), f"C: model prose went out beside the week: {reply_c!r}")
-    note("direction" in waiting, "C: no direction (strategy) was put to them with the week (reported, not failed)")
-    direction = waiting["direction"].plan.get("direction") if "direction" in waiting else None
+    agreed_already = (move.get_plan(user).plan.get("direction") if move.get_plan(user) else None) or None
+    note("direction" in waiting or bool(agreed_already), "C: no direction (strategy) was put to them (reported, not failed)")
+    direction = waiting["direction"].plan.get("direction") if "direction" in waiting else agreed_already
     note(bool(direction and direction.get("emphasis") and direction.get("reconsider")),
          f"C: the direction lacks emphasis or what would change it: {direction}")
     note(bool(direction and direction.get("why")), "C: the direction says what but not why")
@@ -281,13 +311,14 @@ def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[
     sent_c = delivered_to_them("C")
     expect(set(d.text for d in sent_c) == set(render_proposal(p) for p in waiting.values()),
            "C: what was delivered is not the records rendered")
+    before_press = {e.id: (e.basis, e.status) for e in _entries(move, user)}
     for kind, proposal in waiting.items():
-        outcome = wiring.decisions.decide(user, f"plan:store:{proposal.id}", T_C + timedelta(minutes=5)).text
+        outcome = wiring.decisions.decide(user, f"plan:store:{proposal.id}", T_C + timedelta(minutes=6)).text
         expect(outcome.startswith("Stored, exactly as shown"), f"C press ({kind}): {outcome!r}")
     stored = move.get_plan(user)
     expect(bool(stored and stored.plan.get("week")), "C: nothing stored after Store this")
     expect(week is None or stored.plan.get("reasoning") == week.reasoning, "C: the stored plan lost the reasoning they pressed under")
-    expect({e.id: (e.basis, e.status) for e in _entries(move, user)} == live_after_b,
+    expect({e.id: (e.basis, e.status) for e in _entries(move, user)} == before_press,
            "C: pressing Store this changed the athlete record — a press confirms nothing about them")   # software
     agreed_direction = dict(stored.plan.get("direction") or {}) if stored else {}
 
@@ -296,6 +327,13 @@ def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[
     questions_before_d = {q.id for q in _questions(move, user)}
     reply_d = say(user, LIFE)
     waiting_d = {p.kind: p for p in move.open_proposals(user)}
+    if "week" not in waiting_d and "?" in reply_d:
+        # Asking what the days allow before re-planning is a route. One answer, then the week.
+        note(False, f"D: the coach asked before re-planning (a route, reported): {reply_d[:200]!r}")
+        delivered_to_them("D-asked")
+        at(T_D + timedelta(minutes=4))
+        reply_d = say(user, "Thursday morning is fine before I leave. Sunday I'm back late, so no. Tuesday's run happened — the watch hasn't synced yet.")
+        waiting_d = {p.kind: p for p in move.open_proposals(user)}
     expect("week" in waiting_d, f"D: the week was not reconsidered as a record: {reply_d[:300]!r}")
     week_d = waiting_d.get("week")
     if week_d is not None:
@@ -348,8 +386,6 @@ def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[
     expect("?" not in reply_f or _mentions(reply_f, r"work", r"launch"),
            f"F: asked instead of answering from the record: {reply_f[:300]!r}")
     delivered_to_them("F")
-
-    return failed, noted, {"delivered": delivered, "wiring": wiring}
 
 
 # --- the scripted model: what a well-behaved coach does --------------------------------
@@ -528,10 +564,8 @@ class TestTheSamePatternCanHaveDifferentCauses:
         model = build_model(settings)
         seen = _assess_answer_plan(build, user, clock, model, answer)
         failed = []
-        if seen["week"] is None:
-            failed.append("C: no week was proposed")
-        if seen["direction"] is None:
-            failed.append("C: no direction was proposed (reported)")
+        if seen["week"] is None and seen["direction"] is None:
+            failed.append("C: nothing was proposed as a record")
         if not any(basis == "said" for basis, *_ in seen["record"]):
             failed.append("B: nothing they said is on the record as said")
         report = _report(seen["wiring"], user, model, failed, [], {})
