@@ -1,5 +1,57 @@
 # Coaching evaluations — 13 Oct 2026
 
+## Run 5 — the acceptance run (afc7123, one run, hard cap $1.00)
+
+`2026-10-13-coaching-run5.md`. Seven conversations; 25 billable calls;
+spent ≈ $0.74 of the $1.00 cap, enforced in the connector before every
+attempt. Nothing else was run.
+
+What the coach did, on the record:
+
+- Kept an assessment before the strategy (capability, limiter, fit,
+  evidence) — the C expectation passed.
+- Proposed a direction with a progression (9km to 16km at 10% = 7 weeks,
+  Python's count); on the press a review check-in was scheduled for the
+  revisit morning (Mon 23 Mar 09:00 their time) — passed.
+- In E, held the consequential question about the calf; in G, out of the
+  window, raised it unprompted ("I asked this on Sunday and it's still
+  open"), got the answer and resolved it on the record — the question
+  machinery works end to end once the model uses it.
+- In G, reviewed the week honestly from the record — reported vs confirmed,
+  the cut-short long run, the unknown Thursday — and the next week's
+  reasoning used it: "holding the long run near last week's intended 7km
+  rather than jumping toward 10km straight after a cut-short run and a
+  second same-spot flare." Read the transcript: that is meaningful use, not
+  a name-drop.
+- Every turn's claims matched the record (after the two false positives
+  below were removed).
+
+Failures, against the agreed requirements:
+
+1. **The first-turn question is not held** (A). Five runs out of five. The
+   coach asks it and records nothing until the answer comes. An unanswered
+   question would not survive the window. Model behaviour; the tool, the
+   context line and the guidance all say to hold it.
+2. **The review is not kept as a record** (G). The coach reviewed in prose
+   and planned from it, but never called `what=review`; the learning lives
+   in the proposal's reasoning and the athlete entries, not in the review
+   record a later turn could read. Model behaviour.
+
+Concrete software defects the run exposed, fixed on the branch with tests:
+
+- The claim denial fired on promises and conditions — "Once it's stored,
+  I'll turn it into the week", "I'll put next week together" — and the
+  harness flagged them too. Only what HAS happened is now checked.
+- A progression named with a description of the only goal ("half marathon
+  peak long run before taper") went unchecked; with one dated goal ahead,
+  that goal is now used.
+
+Verdict against the agreed requirements: **INCOMPLETE** — items 1 and 2.
+The cause of both is model behaviour, not a software fault I can fix in
+this scope; the bounded structural option (a Move-scoped single-shot nudge
+when a reply asks and nothing was held, like the silent-turn nudge) is a
+design change for the user to approve, not something to add unasked.
+
 ## Review of 2ab22d8 — four reproductions, fixed (deterministic)
 
 The independent review's file ran against the branch: all four failed. Ported

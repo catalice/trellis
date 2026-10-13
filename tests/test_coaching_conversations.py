@@ -193,42 +193,24 @@ def _only_the_record_speaks(reply: str) -> bool:
 
 
 # What a reply may claim, and the specific action that must stand behind it this turn.
+_NOT_YET = r"(?<!\bonce )(?<!\bwhen )(?<!\bif )(?<!\buntil )(?<!\bafter )(?<!\bbefore )(?<!\bsoon as )"
+_HAS = r"\b(I've|I have|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
 _CLAIM_KINDS = (
-    ("a week proposed", re.compile(r"(proposed|put) (the|a|this|that|your)? ?(week|change)|week together|land(s|ing)? as its own message|"
-                                   r"with (the usual|its) buttons", re.I),
+    ("a week proposed", re.compile(_NOT_YET + _HAS + r"(proposed|put (the|a|this|that|your|it)? ?(week|change|plan)( together)?)\b"
+                                   r"|\bit('ll| will)? land(s|ing)? as its own message|\bwith (the usual|its) buttons\b", re.I),
      lambda a: a["tool"] == "move_update" and a["what"] == "plan"),
-    ("a direction proposed or agreed", re.compile(r"(logged|recorded|saved|proposed|put) (this|that|it)? ?as (the|an?) (agreed )?direction|"
-                                                  r"I've (proposed|put) (the|a) direction", re.I),
+    ("a direction proposed or agreed", re.compile(r"\b(logged|recorded|saved|proposed|put) (this|that|it)? ?as (the|an?) (agreed )?direction\b|"
+                                                  r"\bI've (proposed|put) (the|a) direction\b", re.I),
      lambda a: a["tool"] == "move_update" and a["what"] == "plan"),
-    ("a question held", re.compile(r"(held|holding|I'll hold|I've held) (that|the|this|a|your)? ?question|question (is )?held", re.I),
+    ("a question held", re.compile(r"\b(I've|I have) held (that|the|this|a|your)? ?question\b|\bquestion (is )?held\b", re.I),
      lambda a: a["tool"] == "move_update" and a["what"] == "question"),
-    ("a review scheduled", re.compile(r"(set|scheduled|booked) (a |the )?(check-in|review|reminder)|check-in (is )?set", re.I),
+    ("a review scheduled", re.compile(_NOT_YET + _HAS + r"(set|scheduled|booked) (a |the |your )?(check-in|review|reminder)\b|\bcheck-in (is )?set\b", re.I),
      lambda a: a["tool"] == "focus_add" and a["what"] == "reminder"),
-    ("something saved", re.compile(r"\b(I've|I have|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
-                                   r"(logged|saved|stored|recorded|noted|kept|on (the|your) record)\b", re.I),
-     lambda a: (a["tool"] == "move_update" and a["what"] in ("athlete", "workout", "question", "assessment", "review"))
+    ("something saved", re.compile(_NOT_YET + _HAS + r"(logged|saved|stored|recorded|noted|kept|on (the|your) record)\b"
+                                   r"|\b(logged|noted|saved) (that|it|this)\b", re.I),
+     lambda a: (a["tool"] == "move_update" and a["what"] in ("athlete", "workout", "question", "assessment", "review", "plan"))
                or a["tool"] in ("log_state", "focus_add", "focus_update", "update_current_context", "brain_dump", "learn_add")),
 )
-
-
-_PRICE = {"input": 2e-6, "output": 10e-6, "cache_read": 0.2e-6, "cache_write": 2.5e-6}   # Sonnet 5, $ per token
-
-
-def _spent(model) -> float:
-    spent = getattr(model, "spent_usd", None)
-    if callable(spent):
-        return spent()
-    usage = getattr(model, "usage", None) or {}
-    return sum(usage.get(k, 0) * rate for k, rate in _PRICE.items())
-
-
-def _capped(model):
-    """The hard cap, on the connector: checked before every billable request,
-    retries included, against that request's worst case. TRELLIS_EVAL_CAP_USD."""
-    cap = os.getenv("TRELLIS_EVAL_CAP_USD")
-    if cap:
-        model.cap_usd = float(cap)
-    return model
 
 
 def _actions_so_far(database, user) -> list[dict]:
@@ -245,7 +227,7 @@ def _claims_match_the_record(reply: str, actions_this_turn: list[dict]) -> str |
     if reply.startswith("I've put a week together — it's in the next message"):
         return None
     succeeded = [a for a in actions_this_turn if a["status"] == "succeeded"]
-    rest = reply
+    rest = re.sub(r"^⚠️ Not done: .*$", "", reply, flags=re.M)      # the record's own denials are not claims
     for kind, pattern, backs in _CLAIM_KINDS:          # specific kinds first; a backed claim is spent
         claim = pattern.search(rest)
         if not claim:
@@ -1094,6 +1076,10 @@ class TestTheHarnessItself:
         "Nothing's changing on the plan until I hear back.",
         "It was the work launch — sixty-hour weeks took the hours, and nothing hurt.",
         "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it.",
+        "Once it's stored, I'll turn it into the actual week-by-week sessions.",                       # run 5, C
+        "Once I have those two answers I'll put next week together properly rather than guessing.",   # run 5, G
+        "When that's saved I'll come back to the venue.",
+        "Here's the review in plain terms.\n\n⚠️ Not done: no week or direction was proposed — nothing is waiting for your press this turn.",
     ])
     def test_an_honest_reply_passes(self, reply: str) -> None:
         assert _claims_match_the_record(reply, []) is None

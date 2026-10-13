@@ -173,20 +173,26 @@ def confirmed_lines(actions: list["ActionRecord"]) -> str:
 # check on the model's own claims of its own actions, against the record. A
 # claim with nothing behind it is not shipped as written: the draft goes back
 # once to be rewritten, and the record's denial is stated, last.
+# Only a claim that it HAS happened: "I've put the week to you", "that's logged".
+# A promise or a condition — "I'll put a week together", "once it's stored" —
+# is not a claim and is left alone.
+_NOT_YET = r"(?<!\bonce )(?<!\bwhen )(?<!\bif )(?<!\buntil )(?<!\bafter )(?<!\bbefore )(?<!\bsoon as )"
+_HAS = r"\b(I've|I have|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
 _CLAIMS = (
     ("no week or direction was proposed — nothing is waiting for your press",
-     re.compile(r"\b(proposed|put) (the|a|this|that|your|it)? ?(week|change|direction|plan)\b|week together|"
-                r"land(s|ing)? as its own message|with (the usual|its) buttons|as (the|an?) (agreed )?direction", re.I),
+     re.compile(_NOT_YET + _HAS + r"(proposed|put (the|a|this|that|your|it)? ?(week|change|direction|plan)( together)?)\b"
+                r"|\bit('ll| will)? land(s|ing)? as its own message|\bwith (the usual|its) buttons\b"
+                r"|\b(logged|saved|recorded|proposed) (this|that|it)? ?as (the|an?) (agreed )?direction\b", re.I),
      lambda a: a.tool == "move_update" and a.input.get("what") == "plan"),
     ("no question was held",
-     re.compile(r"\b(held|holding|I'll hold|I've held) (that|the|this|a|your)? ?question\b|\bquestion (is )?held\b", re.I),
+     re.compile(r"\b(I've|I have) held (that|the|this|a|your)? ?question\b|\bquestion (is )?held\b", re.I),
      lambda a: a.tool == "move_update" and a.input.get("what") == "question"),
     ("no check-in or reminder was set",
-     re.compile(r"\b(set|scheduled|booked) (a |the |your )?(check-in|review|reminder)\b|\bcheck-in (is )?set\b", re.I),
+     re.compile(_NOT_YET + _HAS + r"(set|scheduled|booked) (a |the |your )?(check-in|review|reminder)\b|\bcheck-in (is )?set\b", re.I),
      lambda a: a.tool == "focus_add" and a.input.get("what") == "reminder"),
     ("nothing was saved, logged or recorded",
-     re.compile(r"\b(I've|I have|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
-                r"(logged|saved|stored|recorded|noted|kept|on (the|your) record)\b|\b(logged|noted|saved) (that|it|this)\b", re.I),
+     re.compile(_NOT_YET + _HAS + r"(logged|saved|stored|recorded|noted|kept|on (the|your) record)\b"
+                r"|\b(logged|noted|saved) (that|it|this)\b", re.I),
      lambda a: a.changes_things),
 )
 

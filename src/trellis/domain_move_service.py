@@ -352,9 +352,11 @@ class MoveService:
         ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
         unsure = None
         if named:
-            matches = [t for t in ahead if named.lower() in t.title.lower()]
+            matches = [t for t in ahead if named.lower() in t.title.lower() or t.title.lower() in named.lower()]
             if len(matches) == 1:
                 goal = matches[0]
+            elif not matches and len(ahead) == 1:
+                goal = ahead[0]                        # the name was a description; the only goal is the goal
             else:
                 goal = None
                 unsure = (f"no dated goal is called {named!r}" if not matches

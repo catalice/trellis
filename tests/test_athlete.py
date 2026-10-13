@@ -580,10 +580,19 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
         card = render_proposal(held)
         assert "= 8 weeks" in card and "Not checked against a date: no dated goal ahead" in card
 
-    def test_a_named_goal_that_fits_none_gives_no_verdict(self, pg_database, pg_user):
+    def test_a_named_goal_that_fits_none_is_the_only_goal_when_there_is_one(self, pg_database, pg_user):
+        """Run 5: the model named the goal 'half marathon peak long run before taper' and the
+        count went unchecked although only one dated goal existed. A description of the only
+        goal is the only goal; with two or more ahead, a name that fits none still gives no verdict."""
         move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
-        claim = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1, "goal": "ultra",
+        claim = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1,
+                                              "goal": "half marathon peak long run before taper",
                                               "rebuild_weeks": 0, "taper_weeks": 0}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
+        assert (held.plan["direction"]["progression"]["goal"], held.plan["direction"]["progression"]["fits"]) == ("Finish the half marathon", True)
+        two = _DatedGoals(date(2026, 5, 31), "Finish the half marathon", ("Local 5k with friends", date(2026, 3, 22)))
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), two, TZ)
+        claim["progression"]["goal"] = "ultra"
         (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
         assert held.plan["direction"]["progression"]["fits"] is None
         assert "no dated goal is called 'ultra'" in render_proposal(held)
@@ -851,6 +860,18 @@ class TestWhatWasDoneIsSaidByTheRecord:
         assert "✓ On your record (said): calf — tight on Sunday" in text
         assert "⚠️ Not done: no week or direction was proposed" in text
         assert "nothing was saved" not in text
+
+    @pytest.mark.parametrize("promise", [
+        "That direction is still sitting in the message with Store this / Change it. Once it's stored, I'll turn it into the week.",
+        "Once I have those two answers I'll put next week together properly rather than guessing around them.",
+        "If you say yes I'll log that and set a check-in for Monday.",
+    ])
+    def test_a_promise_or_a_condition_is_not_a_claim(self, move, pg_user, promise):
+        """Run 5 (13 Oct): two honest replies were denied for saying what would
+        happen next. Only what HAS happened is checked against the record."""
+        from harness import Step
+        text = self._turn(move, pg_user, [Step(text=promise)])
+        assert text == promise
 
     def test_a_backed_claim_is_left_alone(self, move, pg_user):
         from harness import Step
