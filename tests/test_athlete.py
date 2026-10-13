@@ -601,3 +601,241 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
         (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         assert held.plan["direction"]["progression"] is None
         assert "Progression:" not in render_proposal(held)
+
+
+# =====================================================================================
+# The complete experience's remaining guarantees (13 Oct, second pass)
+# =====================================================================================
+
+class _Reminders:
+    """The check-in machinery's shape, remembered."""
+    def __init__(self) -> None:
+        self.set_calls: list[dict] = []
+        self.cancelled: list = []
+
+    def set(self, user_id, label, remind_at, *, task_id=None, recurrence=None, kind="remind", now):
+        from types import SimpleNamespace
+        made = SimpleNamespace(id=uuid4(), user_id=user_id, label=label, remind_at=remind_at, kind=kind)
+        self.set_calls.append({"label": label, "remind_at": remind_at, "kind": kind})
+        return made
+
+    def cancel(self, reminder_id) -> bool:
+        self.cancelled.append(reminder_id)
+        return True
+
+
+class TestEvidenceBehindAnEntry:
+    def test_a_read_entry_keeps_what_the_record_said(self, move, pg_user, activity):
+        entry = move.note_athlete(pg_user, basis="read", topic="long run", text="held 70 minutes at 149",
+                                  now=T1, source="activity:act-7")
+        assert entry.evidence == "activity:act-7 = 2026-03-07 Long run: 10.2km, 70min, avg HR 149"
+        page = handle_move_get(pg_user, {"what": "athlete"}, T2, move_service=move)
+        assert "evidence: activity:act-7 = 2026-03-07 Long run: 10.2km, 70min, avg HR 149" in page
+
+    def test_a_hypothesis_may_name_its_evidence_and_several_records(self, move, pg_user, activity):
+        said = move.note_athlete(pg_user, basis="said", topic="sleep", text="slept badly before it", now=T1)
+        guess = move.note_athlete(pg_user, basis="hypothesis", topic="long run", text="the slow finish was the night, not fitness",
+                                  now=T2, source=f"activity:act-7, health:2026-03-08, entry:{said.id}")
+        assert "activity:act-7 = 2026-03-07 Long run" in guess.evidence
+        assert "health:2026-03-08 = 2026-03-08 health: sleep score 58, sleep min 385, HRV 39, RHR 55" in guess.evidence
+        assert f"entry:{said.id} = [said 2026-03-08] sleep: slept badly before it" in guess.evidence
+
+    def test_a_record_that_is_not_held_is_refused_even_beside_ones_that_are(self, move, pg_user, activity):
+        with pytest.raises(BadSource):
+            move.note_athlete(pg_user, basis="hypothesis", topic="x", text="y", now=T1,
+                              source="activity:act-7, activity:never-synced")
+        assert move.athlete(pg_user) == []
+
+    def test_a_said_entry_carries_no_evidence_but_its_own_words(self, move, pg_user, activity):
+        entry = move.note_athlete(pg_user, basis="said", topic="x", text="y", now=T1, source="activity:act-7")
+        assert (entry.source, entry.evidence) == (None, None)
+
+
+class TestTheCurrentAssessment:
+    def test_kept_dated_with_its_evidence_and_shown_in_context(self, move, pg_user, activity):
+        read = move.note_athlete(pg_user, basis="read", topic="long run", text="held 70 minutes at 149", now=T1,
+                                 source="activity:act-7")
+        result = handle_move_update(pg_user, {
+            "what": "assessment", "capability": "comfortable at 70 minutes easy; nothing faster on record",
+            "limiter": "long-run specific endurance after five thin weeks", "fit": "rebuild frequency first, then distance",
+            "uncertain": "whether the thin weeks were hours or the body", "evidence": f"entry:{read.id}, activity:act-7"},
+            T2, move_service=move)
+        assert result.status is Status.SUCCEEDED and result.confirm.startswith("Assessment updated 8 Mar")
+        made = move.assessment(pg_user)
+        assert made["updated_on"] == "2026-03-08" and "activity:act-7 = 2026-03-07 Long run" in made["evidence"]
+        context = _context(move, pg_user, T3)
+        assert "Assessment (yours, 8 Mar — revise it when the evidence does):" in context
+        assert "Capability: comfortable at 70 minutes easy" in context and "Still unknown: whether the thin weeks" in context
+        assert "Evidence:" not in context                                             # the cut; the read has it
+        page = handle_move_get(pg_user, {"what": "plan"}, T3, move_service=move)
+        assert "Assessment (yours, 8 Mar):" in page and "Evidence: entry:" in page
+
+    def test_without_evidence_it_is_refused(self, move, pg_user):
+        result = handle_move_update(pg_user, {"what": "assessment", "capability": "a", "limiter": "b", "fit": "c"},
+                                    T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable and "evidence" in result
+        assert move.assessment(pg_user) is None
+        assert "No assessment yet" in _context(move, pg_user, T1)
+
+    def test_a_later_one_replaces_it_and_the_stored_week_survives(self, move, pg_user, activity):
+        (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T1)
+        move.assess(pg_user, capability="a", limiter="b", fit="c", evidence="activity:act-7", now=T2)
+        move.assess(pg_user, capability="a2", limiter="b2", fit="c2", evidence="activity:act-7", now=T3)
+        assert move.assessment(pg_user)["capability"] == "a2"
+        assert len(move.get_plan(pg_user).plan["week"]) == 2 and move.get_plan(pg_user).plan["reasoning"] == WHY
+
+
+class TestTheReviewAndTheDecisions:
+    def test_what_happened_is_pythons_record_beside_what_was_meant(self, move, pg_user, activity):
+        (held,) = move.propose_plan(pg_user, plan={"week": [
+            {"date": "2026-03-07", "type": "long", "detail": "70min"}, {"date": "2026-03-09", "type": "easy", "detail": "30min"}]},
+            replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T1)
+        move.annotate_workout(pg_user, date(2026, 3, 7), "legs heavy from the start", sport="run")
+        result = handle_move_update(pg_user, {
+            "what": "review", "since": "2026-03-06", "until": "2026-03-09", "intended": "confirm the long run at 70",
+            "experienced": "heavy legs, fine the next day", "supports": "the 70 holds", "contradicts": "",
+            "decision": "nothing changes; the long run grows next week as agreed"}, T3, move_service=move)
+        assert result.status is Status.SUCCEEDED and result.confirm.startswith("Review kept for")
+        (review,) = move.reviews(pg_user)
+        assert "Sat 7 Mar: planned long (70min); running 10.2km 70min HR 149 — their words: legs heavy from the start" in review.record
+        assert "Mon 9 Mar: planned easy (30min); nothing recorded" in review.record
+        assert "Totals 2026-03-06 to 2026-03-09: running: 1 session(s), 10.2km, 70min" in review.record
+        page = handle_move_get(pg_user, {"what": "decisions"}, T3, move_service=move)
+        assert "Agreed weeks (their press), newest first:" in page and f"why: {WHY}" in page
+        assert "Decided: nothing changes; the long run grows next week as agreed" in page
+        assert "Proposed = yours, unanswered" in page
+
+    def test_a_review_needs_its_purpose_and_a_decision(self, move, pg_user):
+        result = handle_move_update(pg_user, {"what": "review", "since": "2026-03-02", "until": "2026-03-08",
+                                              "intended": "x"}, T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable
+        assert move.reviews(pg_user) == []
+        backwards = handle_move_update(pg_user, {"what": "review", "since": "2026-03-08", "until": "2026-03-02",
+                                                 "intended": "x", "decision": "y"}, T1, move_service=move)
+        assert backwards.status is Status.FAILED
+
+    def test_decisions_tell_agreed_from_proposed(self, move, pg_user):
+        (first,) = move.propose_plan(pg_user, plan={"direction": {"what": "easy month", "why": "tired"}}, replace_week=False, now=T1)
+        move.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
+        move.propose_plan(pg_user, plan={"direction": {"what": "a harder month", "why": "rested"}}, replace_week=False, now=T2)
+        page = handle_move_get(pg_user, {"what": "decisions"}, T3, move_service=move)
+        assert "Direction: easy month" in page and "a harder month" not in page
+
+
+class TestAnAgreedRevisitIsAScheduledReview:
+    def _service(self, pg_database, reminders):
+        return MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, reminders=reminders)
+
+    def test_the_press_sets_a_check_in_that_morning_on_their_clock(self, pg_database, pg_user):
+        reminders = _Reminders()
+        move = self._service(pg_database, reminders)
+        (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        assert "Look again: Sun 5 Apr — a review check-in is set that morning on your press" in render_proposal(held)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        (made,) = reminders.set_calls
+        assert made["kind"] == "check_in" and made["label"].startswith("Review the training direction: Build the long run")
+        assert made["remind_at"] == datetime(2026, 4, 5, 9, 0, tzinfo=TZ)
+        agreed = move.get_plan(pg_user).plan["direction"]
+        assert agreed["review_reminder_id"]
+        assert "Review check-in: Sun 5 Apr, morning" in _context(move, pg_user, T3)
+
+    def test_a_new_direction_replaces_the_check_in(self, pg_database, pg_user):
+        reminders = _Reminders()
+        move = self._service(pg_database, reminders)
+        (first,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        move.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
+        earlier = move.get_plan(pg_user).plan["direction"]["review_reminder_id"]
+        (second,) = move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "what": "ease off", "revisit": "2026-03-22"}},
+                                      replace_week=False, now=T2)
+        move.approve_proposal(pg_user, second.id, goal_id=None, now=T2)
+        assert [str(c) for c in reminders.cancelled] == [earlier]
+        assert len(reminders.set_calls) == 2 and reminders.set_calls[1]["remind_at"].date() == date(2026, 3, 22)
+
+    def test_no_revisit_or_a_past_one_sets_nothing_and_the_record_says_so(self, pg_database, pg_user):
+        reminders = _Reminders()
+        move = self._service(pg_database, reminders)
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "two easy weeks", "why": "tired"}}, replace_week=False, now=T1)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T1)
+        (past,) = move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "revisit": "2026-03-01"}}, replace_week=False, now=T2)
+        move.approve_proposal(pg_user, past.id, goal_id=None, now=T2)
+        assert reminders.set_calls == []
+        assert move.get_plan(pg_user).plan["direction"]["review_reminder_id"] is None
+        assert "no check-in could be set; the date alone is not a scheduled review" in _context(move, pg_user, T3)
+
+    def test_without_the_machinery_the_date_is_kept_and_nothing_is_claimed(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        assert move.get_plan(pg_user).plan["direction"]["review_reminder_id"] is None
+        assert "no check-in could be set" in _context(move, pg_user, T3)
+
+
+class TestASourceCitedWasRead:
+    def _read(self, pg_database, pg_user, url: str, at: datetime, status: str = "succeeded") -> None:
+        from trellis.core_actions import PostgresActionLog, Status as S
+        log = PostgresActionLog(pg_database, pg_user)
+        handle = log.begin("web_search", {"read": url})
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE action_log SET started_at = %s WHERE id = %s", (at, handle.id))
+        log.finish(handle, S.SUCCEEDED if status == "succeeded" else S.FAILED, "read")
+
+    def test_a_source_not_read_this_turn_is_not_cited(self, move, pg_user):
+        cited = {**STRATEGY, "sources": [{"url": "https://example.org/long-run-progression", "title": "Long run progression"}]}
+        with pytest.raises(MalformedProposal, match="was not read this turn"):
+            move.propose_plan(pg_user, plan={"direction": cited}, replace_week=False, now=T1)
+        assert move.open_proposals(pg_user) == []
+
+    def test_a_source_read_this_turn_rides_the_card(self, move, pg_user, pg_database):
+        url = "https://example.org/long-run-progression"
+        self._read(pg_database, pg_user, url, T1 - timedelta(minutes=2))
+        cited = {**STRATEGY, "sources": [{"url": url, "title": "Long run progression"}]}
+        (held,) = move.propose_plan(pg_user, plan={"direction": cited}, replace_week=False, now=T1)
+        assert f"Source read: Long run progression — {url}" in render_proposal(held)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        assert move.get_plan(pg_user).plan["direction"]["sources"][0]["url"] == url
+
+    def test_a_read_long_ago_or_one_that_failed_does_not_count(self, move, pg_user, pg_database):
+        url = "https://example.org/old"
+        self._read(pg_database, pg_user, url, T1 - timedelta(hours=3))
+        self._read(pg_database, pg_user, "https://example.org/failed", T1 - timedelta(minutes=1), status="failed")
+        for bad in (url, "https://example.org/failed"):
+            with pytest.raises(MalformedProposal):
+                move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "sources": [bad]}}, replace_week=False, now=T1)
+
+
+class TestWhatWasDoneIsSaidByTheRecord:
+    """A reply's claim of a save is not what the person relies on: a ✓ line from
+    the record follows the reply. Where there is no line, nothing was kept."""
+
+    def _turn(self, move, user, steps):
+        from harness import ScriptedModel
+        from trellis.core_model import SystemPrompt
+        from trellis.core_oracle import Oracle
+        from trellis.domain_move_tool import MOVE_UPDATE_TOOL
+        handlers = {"move_update": lambda inp: handle_move_update(user, inp, T1, move_service=move)}
+        return Oracle(ScriptedModel(steps)).run(SystemPrompt(stable="", volatile=""),
+                                                [{"role": "user", "content": "My calf tightened on Sunday."}],
+                                                [MOVE_UPDATE_TOOL], handlers).text
+
+    def test_a_kept_entry_and_a_held_question_are_confirmed_beside_the_reply(self, move, pg_user):
+        from harness import Step
+        text = self._turn(move, pg_user, [
+            Step(tools=(("move_update", {"what": "athlete", "basis": "said", "topic": "right calf", "text": "tightens on long runs"}),
+                        ("move_update", {"what": "question", "need": "sore the day after?", "why": "decides the long run", "asked": True}))),
+            Step(text="Noted — I'll keep an eye on the calf. How is it today?")])
+        assert text.startswith("Noted — I'll keep an eye on the calf. How is it today?")
+        assert "✓ On your record (said): right calf — tightens on long runs" in text
+        assert "✓ Question held (asked): sore the day after?" in text
+
+    def test_a_claim_with_nothing_behind_it_has_no_line(self, move, pg_user):
+        from harness import Step
+        text = self._turn(move, pg_user, [Step(text="Logged that, and I've put the week to you.")])
+        assert text == "Logged that, and I've put the week to you."           # the absence is the truth
+
+    def test_a_refused_write_is_not_confirmed(self, move, pg_user):
+        from harness import Step
+        text = self._turn(move, pg_user, [
+            Step(tools=(("move_update", {"what": "athlete", "basis": "read", "topic": "x", "text": "y"}),)),
+            Step(text="Saved.")])
+        assert "✓" not in text and "⚠️ Not done" in text

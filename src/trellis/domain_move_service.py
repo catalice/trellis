@@ -10,13 +10,13 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from trellis.domain_move_models import (
-    AthleteEntry, Background, CoachQuestion, DayView, Logbook, MonthTotal, PendingNote, PlanProposal, RunLog,
-    SportTotal, TrainingPlan, WeekTotal,
+    AthleteEntry, Background, CoachQuestion, CoachingReview, DayView, Logbook, MonthTotal, PendingNote, PlanProposal,
+    RunLog, SportTotal, TrainingPlan, WeekTotal,
 )
 from trellis.domain_move_repo import TrainingRepository
 
@@ -135,6 +135,11 @@ _TOPIC_WORDS = 6         # an entry's label
 _ENTRY_WORDS = 30        # one athlete entry; a longer one is two
 _REASONING_WORDS = 80    # why this week, on the card
 _QUESTION_WORDS = 30     # the need, and the why, each
+_ASSESSMENT_WORDS = 60   # each part of the assessment
+_REVIEW_WORDS = 60       # each part of a review
+_DECISIONS_SHOWN = 6     # agreed weeks, agreed directions, reviews — each
+_SOURCE_READ_WITHIN = timedelta(minutes=30)   # a source cited on a direction was read this recently
+_REVIEW_HOUR = 9         # a review check-in wakes at this hour, their clock
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
 _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
@@ -147,6 +152,10 @@ _PACED = ("run", "walk", "hik")   # the sports spoken of in minutes per km
 _PACE_NEEDS_M = 200      # a pace over less ground than this is noise; its time and distance are still given
 _MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
 _PHASES = {"warmup": "warmup", "work": "work", "recovery": "rest/recovery", "cooldown": "cooldown"}
+
+
+def existing_direction(plan: TrainingPlan | None) -> dict | None:
+    return (plan.plan.get("direction") if plan and plan.plan else None) or None
 
 
 def _of_its_kind(proposal: PlanProposal) -> dict:
@@ -237,6 +246,15 @@ def _direction(raw: Any) -> dict | None:
             held["revisit"] = date.fromisoformat(str(raw["revisit"])).isoformat()
         except ValueError:
             raise MalformedProposal(f"revisit needs a real date (YYYY-MM-DD): {raw['revisit']!r}")
+    sources = raw.get("sources")
+    if sources not in (None, "", []):
+        if not isinstance(sources, list) or not all(isinstance(x, (str, dict)) for x in sources):
+            raise MalformedProposal('sources is a list: [{"url": ..., "title": ...}, ...]')
+        held["sources"] = [{"url": str(x.get("url") if isinstance(x, dict) else x).strip(),
+                            "title": str(x.get("title") or "").strip() if isinstance(x, dict) else ""}
+                           for x in sources]
+        if any(not x["url"] for x in held["sources"]):
+            raise MalformedProposal("every source needs its url")
     return held
 
 
@@ -266,6 +284,7 @@ class MoveService:
         garmin_sync: GarminSyncPort | None = None,
         health_repo=None,  # stored activity details (fetch-through cache)
         projection=None,   # vault view with .plan_changed(user_id); best-effort
+        reminders=None,    # the check-in machinery: .set(user_id, label, remind_at, kind=, now=) / .cancel(id)
     ) -> None:
         self._repo = repo
         self._goals = goals
@@ -275,6 +294,7 @@ class MoveService:
         self._garmin_sync = garmin_sync
         self._health = health_repo
         self._projection = projection
+        self._reminders = reminders
 
     @property
     def timezone(self) -> tzinfo:
@@ -386,6 +406,13 @@ class MoveService:
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
         if direction is not None:
+            # A source cited on a strategy was READ this turn, or it is not cited:
+            # the action log is the witness.
+            for cited in direction.get("sources") or []:
+                if not self._repo.source_read_recently(user_id, cited["url"], since=now - _SOURCE_READ_WITHIN):
+                    raise MalformedProposal(
+                        f"source {cited['url']} was not read this turn (web_search read=) — only what was read "
+                        "is cited; drop it or read it")
             # A progression that does not fit the time left is not put to them.
             # Python's arithmetic, the model's numbers: it re-proposes with ones that fit.
             sums = self.check_progression(user_id, direction, now=now)
@@ -455,10 +482,35 @@ class MoveService:
             agreed["reasoning"] = proposal.reasoning
         record = self._merged(user_id, plan=agreed, baseline=None, goal_id=goal_id,
                               replace_week=proposal.replace_week, agreed_on=today)
+        if proposal.kind == "direction":
+            record = self._with_review_checkin(user_id, record, previous=existing_direction(self._repo.get(user_id)), now=now)
         if not self._repo.store_agreed(proposal.id, record, now):      # one transaction; one press wins
             raise ProposalNotOpen("no longer open")
         self._project_plan(user_id)
         return proposal, record
+
+    def _with_review_checkin(self, user_id: UUID, record: TrainingPlan, *, previous: dict | None,
+                             now: datetime) -> TrainingPlan:
+        """An agreed revisit date is a scheduled review, not a line on a card:
+        a check-in on that morning, through the reminder machinery they already
+        use. The one set for the direction this replaces is cancelled. No
+        reminder machinery wired (tests, a bare service): the date is kept and
+        nothing is scheduled — and the record says so."""
+        direction = dict(record.plan.get("direction") or {})
+        if previous and previous.get("review_reminder_id") and self._reminders is not None:
+            try:
+                self._reminders.cancel(UUID(str(previous["review_reminder_id"])))
+            except Exception:
+                _log.warning("could not cancel the previous review check-in", exc_info=True)
+        direction["review_reminder_id"] = None
+        if direction.get("revisit") and self._reminders is not None:
+            when = datetime.combine(date.fromisoformat(direction["revisit"]), time(hour=_REVIEW_HOUR), tzinfo=self._tz)
+            if when > now:
+                reminder = self._reminders.set(
+                    user_id, f"Review the training direction: {direction['what']}", when, kind="check_in", now=now)
+                direction["review_reminder_id"] = str(reminder.id)
+        return TrainingPlan(user_id=record.user_id, goal_id=record.goal_id, baseline=record.baseline,
+                            plan={**record.plan, "direction": direction}, updated_at=record.updated_at)
 
     def proposal_status(self, user_id: UUID, proposal_id: UUID) -> str | None:
         proposal = self._repo.get_proposal(user_id, proposal_id)
@@ -542,19 +594,19 @@ class MoveService:
         # No topic sent: the entry's own first words label it (the model left it out in evaluation).
         topic_text = _capped("topic", topic, _TOPIC_WORDS) or " ".join(entry_text.split()[:_TOPIC_WORDS])
         ref = str(source or "").strip() or None
-        if basis == "read":
-            if ref is None:
-                raise BadSource("a 'read' entry names the record it was read from: activity:<id>, "
-                                "health:<YYYY-MM-DD> or goal:<id>")
-            if not self._repo.record_exists(user_id, ref):
-                raise BadSource(f"no record {ref!r} is held for them")
+        if basis == "read" and ref is None:
+            raise BadSource("a 'read' entry names the record it was read from: activity:<id>, "
+                            "health:<YYYY-MM-DD> or goal:<id>")
+        if basis == "said":
+            ref = None                                            # their words are their own evidence
+        evidence = self._evidence_for(user_id, ref) if ref else None
         if replaces is not None:
             old = self._repo.get_entry(user_id, replaces)
             if old is None or old.status != "live":
                 raise NoSuchEntry(str(replaces))
         entry = AthleteEntry(
             id=uuid4(), user_id=user_id, basis=basis, topic=topic_text, text=entry_text,
-            noted_on=now.astimezone(self._tz).date(), created_at=now, source=ref if basis == "read" else None,
+            noted_on=now.astimezone(self._tz).date(), created_at=now, source=ref, evidence=evidence,
             supersedes=replaces, because=_capped("because", because, _ENTRY_WORDS) if replaces else None,
         )
         try:
@@ -575,6 +627,112 @@ class MoveService:
 
     def entry(self, user_id: UUID, entry_id: UUID) -> AthleteEntry | None:
         return self._repo.get_entry(user_id, entry_id)
+
+    def _evidence_for(self, user_id: UUID, refs: str) -> str:
+        """Python's summary of each record named (comma-separated refs). A ref
+        that names nothing held is BadSource — existence is checked here;
+        whether the record SUPPORTS the text is for the reader, with the
+        figures beside it."""
+        parts = []
+        for ref in (r.strip() for r in refs.split(",") if r.strip()):
+            summary = self._repo.record_summary(user_id, ref)
+            if summary is None:
+                raise BadSource(f"no record {ref!r} is held for them")
+            parts.append(f"{ref} = {summary}")
+        if not parts:
+            raise BadSource("source names no record")
+        return "; ".join(parts)
+
+    # -- the current assessment ----------------------------------------------------
+    # The coach's reading of where they are: capability, what limits progress,
+    # why the approach fits, what is still unknown. Its evidence is named and
+    # summarised by Python. Revisable without a press — it is the coach's, not
+    # an agreement — and dated.
+
+    def assess(self, user_id: UUID, *, capability: str, limiter: str, fit: str, now: datetime,
+               uncertain: str | None = None, evidence: str | None = None) -> dict:
+        parts = {"capability": _capped("capability", capability, _ASSESSMENT_WORDS),
+                 "limiter": _capped("limiter", limiter, _ASSESSMENT_WORDS),
+                 "fit": _capped("fit", fit, _ASSESSMENT_WORDS),
+                 "uncertain": _capped("uncertain", uncertain, _ASSESSMENT_WORDS)}
+        if not all(parts[k] for k in ("capability", "limiter", "fit")):
+            raise ValueError("an assessment needs capability, limiter and fit")
+        refs = str(evidence or "").strip() or None
+        if refs is None:
+            raise BadSource("an assessment names its evidence: entry:<id>, activity:<id>, health:<date> or goal:<id>, "
+                            "comma-separated")
+        assessment = {**parts, "evidence": self._evidence_for(user_id, refs),
+                      "updated_on": now.astimezone(self._tz).date().isoformat()}
+        existing = self._repo.get(user_id)
+        plan = dict(existing.plan) if existing and existing.plan else {}
+        self._repo.upsert(TrainingPlan(
+            user_id=user_id, goal_id=existing.goal_id if existing else None,
+            baseline=existing.baseline if existing else None, plan={**plan, "assessment": assessment}))
+        self._project_plan(user_id)
+        return assessment
+
+    def assessment(self, user_id: UUID) -> dict | None:
+        plan = self._repo.get(user_id)
+        return (plan.plan.get("assessment") if plan and plan.plan else None) or None
+
+    # -- the review: what was meant, what happened, what it means ---------------------
+
+    def review(self, user_id: UUID, *, first: date, last: date, intended: str, decision: str, now: datetime,
+               experienced: str | None = None, supports: str | None = None, contradicts: str | None = None,
+               uncertain: str | None = None) -> CoachingReview:
+        """What happened is Python's: the sessions stored for those days beside
+        what the watch recorded, every sport, and their words on it."""
+        if last < first:
+            raise ValueError("the stretch ends before it starts")
+        meant, decided = _capped("intended", intended, _REVIEW_WORDS), _capped("decision", decision, _REVIEW_WORDS)
+        if meant is None or decided is None:
+            raise ValueError("a review needs what the stretch was for, and what was decided — nothing is a decision too")
+        review = CoachingReview(
+            id=uuid4(), user_id=user_id, first_day=first, last_day=last, intended=meant,
+            record=self._record_of(user_id, first, last, now=now), decision=decided, created_at=now,
+            experienced=_capped("experienced", experienced, _REVIEW_WORDS),
+            supports=_capped("supports", supports, _REVIEW_WORDS),
+            contradicts=_capped("contradicts", contradicts, _REVIEW_WORDS),
+            uncertain=_capped("uncertain", uncertain, _REVIEW_WORDS))
+        self._repo.save_review(review)
+        return review
+
+    def _record_of(self, user_id: UUID, first: date, last: date, *, now: datetime) -> str:
+        """Planned beside recorded, day by day, for a stretch — computed, never written by the model."""
+        planned = {str(s.get("date")): s for s in self.week_sessions(user_id) if s.get("date")}
+        book = self.logbook(user_id, now=now, first=first, last=last)
+        done_by_day: dict[str, list[RunLog]] = {}
+        for w in book.workouts:
+            done_by_day.setdefault(w.ran_on.isoformat(), []).append(w)
+        lines = []
+        day = first
+        while day <= last:
+            key = day.isoformat()
+            plan = planned.get(key)
+            done = done_by_day.get(key, [])
+            if plan or done:
+                meant = f"planned {plan.get('type', 'session')}" + (f" ({plan.get('detail')})" if plan and plan.get("detail") else "") if plan else "nothing planned"
+                did = "; ".join(
+                    (w.activity_type or "activity") + (f" {w.distance_km:g}km" if w.distance_km is not None else "")
+                    + (f" {w.duration_min:g}min" if w.duration_min is not None else "")
+                    + (f" HR {w.avg_hr}" if w.avg_hr is not None else "")
+                    + (f" — their words: {w.user_note}" if w.user_note else "") for w in done) or "nothing recorded"
+                lines.append(f"{day.strftime('%a %-d %b')}: {meant}; {did}")
+            day += timedelta(days=1)
+        totals = "; ".join(f"{t.sport}: {t.sessions} session(s)" + (f", {t.distance_km:g}km" if t.distance_km is not None else "")
+                           + (f", {t.minutes:g}min" if t.minutes is not None else "") for t in book.totals)
+        return "\n".join(lines + [f"Totals {first.isoformat()} to {last.isoformat()}: {totals or 'nothing recorded'}"])
+
+    def reviews(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> list[CoachingReview]:
+        return self._repo.reviews(user_id, limit=limit)
+
+    def decisions(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> tuple[list[PlanProposal], list[PlanProposal], list[CoachingReview]]:
+        """What they agreed and what was concluded: agreed weeks with their
+        reasoning, agreed directions, reviews — newest first, each to a limit."""
+        agreed = self._repo.agreed_proposals(user_id, limit=limit * 2)
+        weeks = [p for p in agreed if p.kind == "week"][:limit]
+        directions = [p for p in agreed if p.kind == "direction"][:limit]
+        return weeks, directions, self._repo.reviews(user_id, limit=limit)
 
     # -- what the coach still needs to know -------------------------------------
 

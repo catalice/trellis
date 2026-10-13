@@ -54,6 +54,25 @@ class AthleteEntry:
     supersedes: UUID | None = None
     because: str | None = None
     resolved_at: datetime | None = None
+    evidence: str | None = None           # Python's summary of what source names, at the time
+
+
+@dataclass(frozen=True)
+class CoachingReview:
+    """A stretch of training reviewed: meant, happened (Python's record),
+    experienced, what that supports or contradicts, and what was decided."""
+    id: UUID
+    user_id: UUID
+    first_day: date
+    last_day: date
+    intended: str
+    record: str
+    decision: str
+    created_at: datetime
+    experienced: str | None = None
+    supports: str | None = None
+    contradicts: str | None = None
+    uncertain: str | None = None
 
 
 @dataclass(frozen=True)

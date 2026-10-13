@@ -259,7 +259,7 @@ The running coach — a lean module (Claude + tools; coaching happens in the tur
 
 **What it owns:**
 - Weekly training plans and sessions (`move_update`, `move_get`)
-- The athlete record and the questions the coach holds (`move_update what=athlete|question`, `move_get athlete`)
+- The athlete record, the questions, the assessment and the reviews (`move_update what=athlete|question|assessment|review`, `move_get athlete|decisions`)
 - Garmin activities: push workouts to watch, read recent workouts, on-demand sync
 - Coaching judgment: what kind of week, how much load — Claude's, never hardcoded
 
@@ -355,6 +355,26 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - What a press stores is what its card showed: a direction card stores the direction alone.
 - Answering a question and resolving it is one transaction; the same answer again is a no-op;
   a different answer supersedes the first, with why.
+
+**The assessment, the review, the decisions (migration 036)**
+- The assessment is the coach's current reading: capability, what limits progress, why the approach
+  fits, what is unknown. `move_update what=assessment`; lives at `plan["assessment"]`, dated by Python,
+  revisable without a press (it is a reading, not an agreement). Its evidence is named and Python keeps
+  what each record said beside it — existence is checked, support is for the reader to see.
+- An athlete entry's `source` (read: required; hypothesis: welcome) is summarised by Python into `evidence`.
+- A review (`move_update what=review`, table `coaching_reviews`): what a stretch was for, how they found
+  it, what it supports / contradicts / leaves open, what was decided. What HAPPENED is Python's record —
+  planned beside recorded, every sport, their words — attached at write time. Nothing changing is a decision.
+- `move_get decisions`: agreed weeks with their reasoning, agreed directions, reviews — newest first.
+  Proposed = unanswered, in context. Agreed = their press. Planned = the stored week. Done = history.
+- An agreed revisit date is a scheduled review: their press sets a `check_in` reminder that morning
+  (09:00 their clock) through the reminder machinery; a new direction cancels the old one. No machinery
+  wired, or the date past: nothing is set and the record says so. The card says what the press will do.
+- A source cited on a direction was read this turn (`web_search read=`), or it is refused — the action
+  log is the witness. Only what was read is cited.
+- What was kept, held or scheduled is said by the record: a `done(..., confirm=)` line is sent beside
+  the reply as `✓ …` (`core_actions.confirmed_lines`). Beside a decision the record already speaks. A
+  claim with no ✓ beside it is visible as one. Not every write confirms: the ones a reply tends to claim do.
 
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.

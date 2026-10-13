@@ -39,7 +39,7 @@ ContextLoader = Callable[[UUID, datetime], "str | None"]
 # ---------------------------------------------------------------------------
 
 _HISTORY_SHOWN = 40      # workouts LISTED for a stretch; the totals always cover all of them
-_KNOWN_READS = ("plan", "week", "today", "athlete", "history", "run_detail", "watch")
+_KNOWN_READS = ("plan", "week", "today", "athlete", "decisions", "history", "run_detail", "watch")
 
 MOVE_GET_TOOL: dict = {
     "name": "move_get",
@@ -55,8 +55,10 @@ MOVE_GET_TOOL: dict = {
                     "week: this week's real dates + what's stored on each. "
                     "today: today's stored session. "
                     "athlete: everything held about them — each entry with how it is known (said / read / "
-                    "hypothesis / unknown), its date and id; corrections under what replaced them; "
-                    "the questions still open. The whole record; context carries a cut. "
+                    "hypothesis / unknown), its date, id and the evidence it rests on; corrections under what "
+                    "replaced them; every question. The whole record; context carries a cut. "
+                    "decisions: what they agreed and what was concluded — agreed weeks with their reasoning, agreed "
+                    "directions, reviews (meant / happened / decided). Read before continuing or changing an approach. "
                     "history: a stretch of days — sums per sport and per week, then each workout. Recorded time: walks in, paused time out. "
                     "run_detail: one workout — the latest, or the one on date. Whole session, moving, phases, laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
@@ -100,6 +102,10 @@ MOVE_UPDATE_TOOL: dict = {
         "that replaces the old one — nothing is edited in place. "
         "what=question: something you still need to know that would change a decision — held so it is "
         "not asked twice; an answer becomes an athlete entry in the same call. "
+        "what=assessment: your current reading of them — capability, what limits progress, why the approach "
+        "fits, what is unknown — with the evidence it rests on, named. Replaces the last; dated by Python. "
+        "what=review: a stretch of training reviewed — what it was for, how they found it, what it supports "
+        "or contradicts, what you decided (nothing is a decision). What happened is Python's record, attached. "
         "what=workout: their words on a recorded workout, any sport — how it felt, what the watch can't see; "
         "appends, never erases. The activity is never guessed: a day with several needs sport. Not synced yet: "
         "their words are kept, awaiting it. Result reports what's now stored — read it."
@@ -109,7 +115,7 @@ MOVE_UPDATE_TOOL: dict = {
         "properties": {
             "what": {
                 "type": "string",
-                "enum": ["plan", "athlete", "question", "workout"],
+                "enum": ["plan", "athlete", "question", "assessment", "review", "workout"],
             },
             "plan": {
                 "type": "object",
@@ -122,7 +128,10 @@ MOVE_UPDATE_TOOL: dict = {
                     '"emphasis": "<what the coming weeks stress>", "reconsider": "<the evidence that would change it>", '
                     '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10 or "per_week_km": 1, '
                     '"goal": "<a few words of the goal it is for>", "rebuild_weeks": 2, "taper_weeks": 2}, '
+                    '"sources": [{"url": "...", "title": "..."}], '
                     '"revisit": "YYYY-MM-DD"}}. week, direction or both. Real dates from move_get week. '
+                    'revisit: on their press a review check-in is set for that morning. '
+                    'sources: only pages read THIS turn with web_search read=; the log is checked. '
                     'Strength days are "strength", never "rest". An assessment session says in detail what it would show. '
                     'progression: only when the strategy rests on one. Python counts its weeks against the growth window '
                     '(weeks to that goal, less rebuild_weeks before growth starts and taper_weeks at the end) and refuses one '
@@ -165,8 +174,25 @@ MOVE_UPDATE_TOOL: dict = {
             },
             "source": {
                 "type": "string",
-                "description": "athlete, basis=read: the record — activity:<id>, health:<YYYY-MM-DD>, goal:<id>. Refused if it isn't held.",
+                "description": (
+                    "athlete: the record(s) it rests on, comma-separated — activity:<id>, health:<YYYY-MM-DD>, "
+                    "goal:<id>, entry:<id>. Required for read; welcome on a hypothesis. Refused if one isn't held; "
+                    "Python keeps what each said beside the entry."
+                ),
             },
+            "capability": {"type": "string", "description": "assessment: what they can do now, under 60 words."},
+            "limiter": {"type": "string", "description": "assessment: what limits progress, under 60 words."},
+            "fit": {"type": "string", "description": "assessment: why the approach fits them and the goal."},
+            "uncertain": {"type": "string", "description": "assessment / review: what is still unknown."},
+            "evidence": {
+                "type": "string",
+                "description": "assessment: the records it rests on, comma-separated — entry:<id>, activity:<id>, health:<date>, goal:<id>. Required.",
+            },
+            "intended": {"type": "string", "description": "review: what the stretch (since..until) was meant to achieve."},
+            "experienced": {"type": "string", "description": "review: how they found it and recovered, as they said."},
+            "supports": {"type": "string", "description": "review: what the stretch supports."},
+            "contradicts": {"type": "string", "description": "review: what it contradicts."},
+            "decision": {"type": "string", "description": "review: what changes — assessment, strategy, next week — or nothing, and why. Required."},
             "replaces": {
                 "type": "string",
                 "description": "athlete: id of the live entry this corrects or supersedes; it is marked superseded, because says why.",
@@ -206,8 +232,9 @@ MOVE_UPDATE_TOOL: dict = {
             },
             "until": {
                 "type": "string",
-                "description": "question, deferred: YYYY-MM-DD, when to raise it again.",
+                "description": "question, deferred: YYYY-MM-DD, when to raise it again. review: last day of the stretch.",
             },
+            "since": {"type": "string", "description": "review: YYYY-MM-DD, first day of the stretch."},
             "date": {
                 "type": "string",
                 "description": "workout: YYYY-MM-DD (move_get history if unsure).",
@@ -336,6 +363,10 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         agreed = _fmt_agreed(plan.plan.get("direction"), now.astimezone(move_service.timezone).date())
         if agreed:
             lines.append(agreed)
+        if plan.plan.get("assessment"):
+            made = plan.plan["assessment"]
+            lines.append(f"Assessment (yours, {date.fromisoformat(made['updated_on']).strftime('%-d %b')}):")
+            lines.extend("  " + line for line in _fmt_assessment(made).splitlines())
         lines.append(f"Arc: {plan.plan.get('arc') or '(no arc summary yet)'}")
         if plan.plan.get("reasoning"):
             lines.append(f"Why the stored week: {plan.plan['reasoning']}")
@@ -349,6 +380,10 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         return _fmt_athlete(move_service.athlete(user_id, live_only=False),
                             move_service.questions(user_id, live_only=False),
                             now.astimezone(move_service.timezone).date())
+
+    if what == "decisions":
+        weeks, directions, reviews = move_service.decisions(user_id)
+        return _fmt_decisions(weeks, directions, reviews, move_service.timezone)
 
     if what == "history":
         if since is not None and until is not None and until < since:
@@ -415,9 +450,13 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
         return _update_athlete(user_id, input_dict, now, move_service=move_service)
     if what == "question":
         return _update_question(user_id, input_dict, now, move_service=move_service)
+    if what == "assessment":
+        return _update_assessment(user_id, input_dict, now, move_service=move_service)
+    if what == "review":
+        return _update_review(user_id, input_dict, now, move_service=move_service)
     if what == "workout":
         return _update_workout(user_id, input_dict, now, move_service=move_service)
-    return refused("Unknown request. Use what: plan, athlete, question, or workout.")
+    return refused("Unknown request. Use what: plan, athlete, question, assessment, review, or workout.")
 
 
 def _direction_lines(direction: dict | None) -> list[str]:
@@ -443,8 +482,16 @@ def _direction_lines(direction: dict | None) -> list[str]:
             lines.append(f"  {claim['weeks_left']} weeks to {claim['goal']}; rebuild and taper not counted — not a fit, a count")
         elif claim.get("unsure"):
             lines.append(f"  Not checked against a date: {claim['unsure']}")
+    for cited in direction.get("sources") or []:
+        lines.append(f"Source read: {cited.get('title') or cited['url']}" + (f" — {cited['url']}" if cited.get("title") else ""))
     if direction.get("revisit"):
-        lines.append(f"Look again: {date.fromisoformat(direction['revisit']).strftime('%a %-d %b')}")
+        when = date.fromisoformat(direction["revisit"]).strftime("%a %-d %b")
+        if "review_reminder_id" not in direction:
+            lines.append(f"Look again: {when} — a review check-in is set that morning on your press")
+        elif direction.get("review_reminder_id"):
+            lines.append(f"Review check-in: {when}, morning")
+        else:
+            lines.append(f"Look again: {when} — no check-in could be set; the date alone is not a scheduled review")
     return lines
 
 
@@ -586,7 +633,14 @@ class PlanDecisions:
             return refused("I can't find that proposal. Nothing was stored.")
         except ProposalNotOpen as state:
             return refused(f"That proposal is {state}, so it wasn't stored again. Nothing was changed.")
-        return done("Stored, exactly as shown:\n" + "\n".join(render_proposal(proposal).splitlines()[1:]))
+        stored = done("Stored, exactly as shown:\n" + "\n".join(render_proposal(proposal).splitlines()[1:]))
+        if proposal.kind == "direction":
+            agreed = (self._move.get_plan(user_id).plan.get("direction") or {})
+            if agreed.get("review_reminder_id"):
+                return done(str(stored) + f"\nReview check-in set: {date.fromisoformat(agreed['revisit']).strftime('%a %-d %b')}, morning.")
+            if agreed.get("revisit"):
+                return done(str(stored) + "\nNo review check-in could be set — the date alone is not a scheduled review.")
+        return stored
 
     def _remember(self, user_id: UUID, content: str) -> None:
         if self._history is None:
@@ -649,7 +703,8 @@ def _update_athlete(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         except Exception:
             _log.warning("move_update athlete retire failed", exc_info=True)
             return unknown("Retiring that entry hit an error part-way — read move_get athlete before saying which.")
-        return done(f"Retired: [{gone.basis}] {gone.topic}: {gone.text}" + (f" — because {because}" if because else ""))
+        return done(f"Retired: [{gone.basis}] {gone.topic}: {gone.text}" + (f" — because {because}" if because else ""),
+                    confirm=f"Retired from your record: {gone.topic} — {gone.text}")
     basis = str(input_dict.get("basis") or "").strip().lower()
     if basis not in ("said", "read", "hypothesis"):
         return refused("basis is required: said (their words), read (a record, with source) or hypothesis (your reading).")
@@ -670,11 +725,14 @@ def _update_athlete(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         _log.warning("move_update athlete failed", exc_info=True)
         return unknown("Keeping that entry hit an error part-way — read move_get athlete before saying which.")
     kept = f"Kept [{entry.basis}] {entry.topic}: {entry.text} (id {entry.id})"
+    if entry.evidence:
+        kept += f"\nEvidence, as the record says it: {entry.evidence}"
     if entry.supersedes is not None:
         kept += f"\nIt supersedes {entry.supersedes}" + (f" — because {because}" if because else "") + "."
     if entry.basis == "hypothesis":
         kept += "\nA hypothesis, until they confirm it or evidence replaces it. Say it as one."
-    return done(kept)
+    return done(kept, confirm=f"On your record ({entry.basis}): {entry.topic} — {entry.text}"
+                             + (" (replaces an earlier entry)" if entry.supersedes else ""))
 
 
 def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
@@ -695,7 +753,8 @@ def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_ser
             _log.warning("move_update question failed", exc_info=True)
             return unknown("Holding that question hit an error part-way — read move_get athlete before saying which.")
         state = "asked today" if held.status == "asked" else "not asked yet — ask when it matters"
-        return done(f"Held ({state}): {held.need} (id {held.id}). Why: {held.why}")
+        return done(f"Held ({state}): {held.need} (id {held.id}). Why: {held.why}",
+                    confirm=f"Question held ({'asked' if held.status == 'asked' else 'to ask'}): {held.need}")
     status = str(input_dict.get("status") or "").strip().lower()
     if not status:
         return refused("With id, status is required: asked, answered, deferred, dropped or open.")
@@ -717,10 +776,58 @@ def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_ser
         _log.warning("move_update question failed", exc_info=True)
         return unknown("Moving that question hit an error part-way — read move_get athlete before saying which.")
     if entry is not None:
-        return done(f"Answered: {moved.need}\nKept [said] {entry.topic}: {entry.text} (id {entry.id})")
+        return done(f"Answered: {moved.need}\nKept [said] {entry.topic}: {entry.text} (id {entry.id})",
+                    confirm=f"Answered and on your record: {moved.need} — {entry.text}")
     if moved.status == "deferred":
-        return done(f"Deferred until {moved.until.isoformat()}: {moved.need}")
-    return done(f"Now {moved.status}: {moved.need}")
+        return done(f"Deferred until {moved.until.isoformat()}: {moved.need}",
+                    confirm=f"Question deferred to {moved.until.strftime('%-d %b')}: {moved.need}")
+    return done(f"Now {moved.status}: {moved.need}", confirm=f"Question {moved.status}: {moved.need}")
+
+
+def _update_assessment(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
+    try:
+        made = move_service.assess(
+            user_id, capability=str(input_dict.get("capability") or ""), limiter=str(input_dict.get("limiter") or ""),
+            fit=str(input_dict.get("fit") or ""), uncertain=str(input_dict.get("uncertain") or "") or None,
+            evidence=str(input_dict.get("evidence") or "") or None, now=now)
+    except BadSource as problem:
+        return refused(f"Not kept — {problem}.")
+    except TooLongText as problem:
+        return refused(f"Not kept — {problem}.")
+    except ValueError as problem:
+        return refused(f"Not kept — {problem}.")
+    except Exception:
+        _log.warning("move_update assessment failed", exc_info=True)
+        return unknown("Keeping the assessment hit an error part-way — read move_get plan before saying which.")
+    return done("Assessment kept (replaces the last), dated " + made["updated_on"] + ":\n" + _fmt_assessment(made),
+                confirm=f"Assessment updated {date.fromisoformat(made['updated_on']).strftime('%-d %b')}: "
+                        f"{made['capability'][:80]}")
+
+
+def _update_review(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
+    try:
+        first, last = _read_date(input_dict, "since"), _read_date(input_dict, "until")
+    except ValueError as exc:
+        return refused(str(exc))
+    if first is None or last is None:
+        return refused("A review takes since and until — the stretch's first and last day.")
+    try:
+        review = move_service.review(
+            user_id, first=first, last=last, intended=str(input_dict.get("intended") or ""),
+            decision=str(input_dict.get("decision") or ""), now=now,
+            experienced=str(input_dict.get("experienced") or "") or None,
+            supports=str(input_dict.get("supports") or "") or None,
+            contradicts=str(input_dict.get("contradicts") or "") or None,
+            uncertain=str(input_dict.get("uncertain") or "") or None)
+    except TooLongText as problem:
+        return refused(f"Not kept — {problem}.")
+    except ValueError as problem:
+        return refused(f"Not kept — {problem}.")
+    except Exception:
+        _log.warning("move_update review failed", exc_info=True)
+        return unknown("Keeping the review hit an error part-way — read move_get decisions before saying which.")
+    return done("Review kept:\n" + _fmt_review(review) + "\nThe record above is Python's: speak from it.",
+                confirm=f"Review kept for {_span(review.first_day, review.last_day)} — decided: {review.decision[:80]}")
 
 
 def _update_workout(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
@@ -1063,6 +1170,52 @@ def _fmt_question(question, today: date, *, with_id: bool) -> str:
     return line
 
 
+def _fmt_assessment(made: dict) -> str:
+    lines = [f"Capability: {made['capability']}", f"Limits progress: {made['limiter']}", f"Why the approach fits: {made['fit']}"]
+    if made.get("uncertain"):
+        lines.append(f"Still unknown: {made['uncertain']}")
+    if made.get("evidence"):
+        lines.append(f"Evidence: {made['evidence']}")
+    return "\n".join(lines)
+
+
+def _fmt_review(review) -> str:
+    lines = [f"Review {_span(review.first_day, review.last_day)}:", f"  Meant: {review.intended}",
+             "  Happened (Python's record):"]
+    lines.extend("    " + line for line in review.record.splitlines())
+    for label, value in (("Experienced", review.experienced), ("Supports", review.supports),
+                         ("Contradicts", review.contradicts), ("Uncertain", review.uncertain)):
+        if value:
+            lines.append(f"  {label}: {value}")
+    lines.append(f"  Decided: {review.decision}")
+    return "\n".join(lines)
+
+
+def _fmt_decisions(weeks: list, directions: list, reviews: list, tz) -> str:
+    lines = ["Agreed directions (their press), newest first:"]
+    if not directions:
+        lines.append("  none yet")
+    for p in directions:
+        when = (p.resolved_at or p.created_at).astimezone(tz).strftime("%-d %b")
+        lines.append(f"  agreed {when}:")
+        lines.extend("    " + line for line in _direction_lines(p.plan.get("direction")))
+    lines.append("Agreed weeks (their press), newest first:")
+    if not weeks:
+        lines.append("  none yet")
+    for p in weeks:
+        when = (p.resolved_at or p.created_at).astimezone(tz).strftime("%-d %b")
+        lines.append(f"  agreed {when}" + (f" — why: {p.reasoning}" if p.reasoning else "") + ":")
+        lines.extend("    " + _fmt_session(x) for x in p.plan.get("week", []) if isinstance(x, dict) and x.get("date"))
+    lines.append("Reviews, newest first:")
+    if not reviews:
+        lines.append("  none yet")
+    for r in reviews:
+        lines.extend("  " + line for line in _fmt_review(r).splitlines())
+    lines.append("Proposed = yours, unanswered (in context). Agreed = their press. Planned = the stored week. "
+                 "Done = what the watch recorded (history).")
+    return "\n".join(lines)
+
+
 def _fmt_athlete(entries: list, questions: list, today: date) -> str:
     """The whole record: live entries, each with what it replaced beneath it;
     retired entries after, with their chains too; anything superseded that
@@ -1086,6 +1239,8 @@ def _fmt_athlete(entries: list, questions: list, today: date) -> str:
     for entry in live:
         shown.add(entry.id)
         lines.append("  " + _fmt_entry(entry, with_id=True))
+        if entry.evidence:
+            lines.append(f"    evidence: {entry.evidence}")
         lines.extend(chain(entry))
     retired = [e for e in entries if e.status == "retired"]
     if retired:
@@ -1265,7 +1420,8 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
         try:
             plan = move_service.get_plan(user_id)
             if plan is None or not plan.plan:
-                parts.append("No plan stored yet — understand their starting point, then build one.")
+                parts.append("No plan stored yet — understand their starting point, then build one.\n"
+                             "No assessment yet: read the record, then keep one (what=assessment) before a strategy.")
             else:
                 if plan.plan.get("arc"):
                     parts.append("Arc: " + str(plan.plan["arc"]))
@@ -1274,6 +1430,14 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
                     parts.append(agreed)
                 if plan.plan.get("reasoning"):
                     parts.append("Why the stored week: " + str(plan.plan["reasoning"]))
+                if plan.plan.get("assessment"):
+                    made = plan.plan["assessment"]
+                    parts.append(f"Assessment (yours, {date.fromisoformat(made['updated_on']).strftime('%-d %b')} — "
+                                 "revise it when the evidence does):\n"
+                                 + "\n".join("  " + line for line in _fmt_assessment(made).splitlines()
+                                              if not line.startswith("Evidence:")))
+                else:
+                    parts.append("No assessment yet: read the record, then keep one (what=assessment) before a strategy.")
         except Exception:
             _log.warning("training_context: plan load failed", exc_info=True)
 

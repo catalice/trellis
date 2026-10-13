@@ -316,7 +316,7 @@ class TestWhatWasAgreedOutlivesTheConversation:
             "Proposed — not agreed yet:",
             "Direction: easier running, no hard sessions",
             "Why: poor sleep and a cold; they want to enjoy it",
-            "Look again: Mon 23 Mar",
+            "Look again: Mon 23 Mar — a review check-in is set that morning on your press",
             "(Your training week is not changed by this.)"]
         assert move.get_plan(user) is None
 

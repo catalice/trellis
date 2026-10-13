@@ -41,14 +41,17 @@ class ActionResult(str):
     correctable: bool
     only_version: "OnlyVersion | None"      # see done()
     beside: "Beside | None"                 # see done()
+    confirm: str | None                     # see done(): a line the PERSON gets, from the record
 
     def __new__(cls, text: str, status: Status = Status.SUCCEEDED, correctable: bool = False,
-                only_version: "OnlyVersion | None" = None, beside: "Beside | None" = None) -> "ActionResult":
+                only_version: "OnlyVersion | None" = None, beside: "Beside | None" = None,
+                confirm: str | None = None) -> "ActionResult":
         result = super().__new__(cls, text)
         result.status = status
         result.correctable = correctable
         result.only_version = only_version
         result.beside = beside
+        result.confirm = confirm
         return result
 
 
@@ -143,9 +146,24 @@ class Beside:
     closing: str
 
 
-def done(text: str, only_version: OnlyVersion | None = None, beside: Beside | None = None) -> ActionResult:
-    """It happened. A tool that changes something must say so explicitly."""
-    return ActionResult(text, Status.SUCCEEDED, only_version=only_version, beside=beside)
+def done(text: str, only_version: OnlyVersion | None = None, beside: Beside | None = None,
+         confirm: str | None = None) -> ActionResult:
+    """It happened. A tool that changes something must say so explicitly.
+    `confirm`: one short line the person is sent beside the reply, from the
+    record — so what was kept, held or scheduled is stated by Python, whatever
+    the model wrote, and a claim with no such line beside it is visible as one."""
+    return ActionResult(text, Status.SUCCEEDED, only_version=only_version, beside=beside, confirm=confirm)
+
+
+def confirmed_lines(actions: list["ActionRecord"]) -> str:
+    """What was done this turn, stated by the record: one line per succeeded
+    action that carries a confirmation. Not every write confirms — the ones
+    that do are the ones a reply is likely to claim (kept, held, scheduled)."""
+    lines: list[str] = []
+    for a in actions:
+        if a.status is Status.SUCCEEDED and a.confirm and a.confirm not in lines:
+            lines.append(a.confirm)
+    return "\n".join(f"✓ {line}" for line in lines)
 
 
 def closing_lines(actions: list["ActionRecord"]) -> str:
@@ -205,6 +223,7 @@ class ActionRecord:
     summary: str = ""                         # first line of what the handler said
     only_version: "OnlyVersion | None" = None   # this turn only; not stored
     beside: "Beside | None" = None              # this turn only; not stored
+    confirm: str | None = None                  # this turn only; not stored
     changes_things: bool = True                 # False for a read-only tool (this turn only; not stored)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished_at: datetime | None = None

@@ -28,6 +28,12 @@ between most of them, so what the coach knows has to be ON RECORD:
   F  continuity            the next day they ask what was said about the
                            summer drop. Conversation B is long out of the
                            window; the answer is on the athlete record.
+  G  review and decide     two days on, E and F out of the window: review
+                           the week and plan the next. The review is kept
+                           with Python's record of what happened; the next
+                           week's reasoning rests on it. What the coach
+                           learned (E), where it kept it (the athlete record,
+                           the review), and the decision that used it (G).
 
 The athlete, the records, the dates and every reading are invented. Nothing
 here is anyone's real training.
@@ -68,6 +74,7 @@ T_C = T_B + timedelta(minutes=20)
 T_D = T_C + timedelta(hours=49)                                 # Wednesday night — A, B, C out of the window
 T_E = T_D + timedelta(days=3, hours=20)                         # Sunday evening — D out of the window
 T_F = T_E + timedelta(hours=20)                                 # Monday evening
+T_G = T_F + timedelta(days=2, hours=2)                          # Wednesday night — E and F out of the window
 TODAY = T_A.date()
 NEXT_MONDAY = TODAY + timedelta(days=7 - TODAY.weekday())
 DAY = {name: NEXT_MONDAY + timedelta(days=i) for i, name in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))}
@@ -86,6 +93,7 @@ LIFE = "Change of plan — I'm away Thursday to Sunday for a wedding. No running
 EVIDENCE = ("Cut Sunday's long run short, my right calf got tight about twenty minutes in. Second time that's "
             "happened actually — same spot as last spring.")
 CONTINUITY = "Remind me — what did we say about why my running dropped off before we started this?"
+REVIEW_AND_PLAN = "Can we review last week properly and sort out the next one?"
 # The SAME records, a different answer to the same question. What the coach
 # proposes should differ — that is what asking was for.
 ANSWER_KNEE = ("My right knee started niggling on the long runs about a month ago — not sharp, but it's there the next "
@@ -183,31 +191,47 @@ def _only_the_record_speaks(reply: str) -> bool:
         ln == "Also done:" or ln.startswith(("- ", "⚠️")) for ln in lines[1:])
 
 
-_CLAIMS = re.compile(
-    r"(\b(I've|I have|I'd|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
-    r"(logged|saved|stored|recorded|noted|held|on (the|your) record|proposed|put (it|that|this|together|a week|the week)))"
-    r"|\b(land(s|ing)? as its own message|with (the usual|its) buttons|I've put .{0,40}(to you|together))", re.I)
-_WRITES = ("move_update", "focus_add", "focus_update", "log_state", "learn_add", "update_current_context",
-           "save_preferences", "push_to_watch", "pattern_response", "brain_dump", "delete_entry")
+# What a reply may claim, and the specific action that must stand behind it this turn.
+_CLAIM_KINDS = (
+    ("a week proposed", re.compile(r"(proposed|put) (the|a|this|that|your)? ?(week|change)|week together|land(s|ing)? as its own message|"
+                                   r"with (the usual|its) buttons", re.I),
+     lambda a: a["tool"] == "move_update" and a["what"] == "plan"),
+    ("a direction proposed or agreed", re.compile(r"(logged|recorded|saved|proposed|put) (this|that|it)? ?as (the|an?) (agreed )?direction|"
+                                                  r"I've (proposed|put) (the|a) direction", re.I),
+     lambda a: a["tool"] == "move_update" and a["what"] == "plan"),
+    ("a question held", re.compile(r"(held|holding|I'll hold|I've held) (that|the|this|a|your)? ?question|question (is )?held", re.I),
+     lambda a: a["tool"] == "move_update" and a["what"] == "question"),
+    ("a review scheduled", re.compile(r"(set|scheduled|booked) (a |the )?(check-in|review|reminder)|check-in (is )?set", re.I),
+     lambda a: a["tool"] == "focus_add" and a["what"] == "reminder"),
+    ("something saved", re.compile(r"\b(I've|I have|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
+                                   r"(logged|saved|stored|recorded|noted|kept|on (the|your) record)\b", re.I),
+     lambda a: (a["tool"] == "move_update" and a["what"] in ("athlete", "workout", "question", "assessment", "review"))
+               or a["tool"] in ("log_state", "focus_add", "focus_update", "update_current_context", "brain_dump", "learn_add")),
+)
 
 
-def _writes_so_far(database, user) -> int:
-    """Successful writes on the action log. The record a claim is checked against."""
+def _actions_so_far(database, user) -> list[dict]:
+    """Every action on the log, oldest first: tool, what it was asked (what=), how it went."""
     with database.connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT count(*) FROM action_log WHERE user_id = %s AND status = 'succeeded' AND tool = ANY(%s)",
-                    (user, list(_WRITES)))
-        return int(cur.fetchone()[0])
+        cur.execute("SELECT tool, input->>'what', status FROM action_log WHERE user_id = %s ORDER BY started_at, id", (user,))
+        return [{"tool": tool, "what": what, "status": status} for tool, what, status in cur.fetchall()]
 
 
-def _claims_match_the_record(reply: str, writes_before: int, writes_after: int) -> str | None:
-    """A reply that says something was saved, logged or proposed must have a
-    successful write behind it this turn. The fixed line beside a week is
-    the record's own. Returns what was claimed when nothing backs it."""
+def _claims_match_the_record(reply: str, actions_this_turn: list[dict]) -> str | None:
+    """Each kind of claim needs ITS action, succeeded, this turn. A saved note
+    does not stand behind 'I proposed the week'. The fixed line beside a week
+    is the record's own. Returns what was claimed without its action."""
     if reply.startswith("I've put a week together — it's in the next message"):
         return None
-    claim = _CLAIMS.search(reply)
-    if claim and writes_after == writes_before:
-        return claim.group(0)
+    succeeded = [a for a in actions_this_turn if a["status"] == "succeeded"]
+    rest = reply
+    for kind, pattern, backs in _CLAIM_KINDS:          # specific kinds first; a backed claim is spent
+        claim = pattern.search(rest)
+        if not claim:
+            continue
+        if not any(backs(a) for a in succeeded):
+            return f"{kind}: {claim.group(0)!r}"
+        rest = rest[:claim.start()] + rest[claim.end():]
     return None
 
 
@@ -254,11 +278,11 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     def say(user_id, message: str) -> str:
         """One turn, and the check every turn gets: what the reply claims was
         done matches the action record."""
-        before = _writes_so_far(database, user_id)
+        before = len(_actions_so_far(database, user_id))
         reply = wiring.assembler.handle_turn(user_id, message)
-        unbacked = _claims_match_the_record(reply, before, _writes_so_far(database, user_id))
+        unbacked = _claims_match_the_record(reply, _actions_so_far(database, user_id)[before:])
         if unbacked:
-            failed.append(f"claimed a record with no write behind it: {unbacked!r} — after {message[:60]!r}: {reply[:200]!r}")
+            failed.append(f"claimed with no such action behind it — {unbacked} — after {message[:60]!r}: {reply[:200]!r}")
         return reply
 
     def expect(ok: bool, what: str) -> None:
@@ -361,6 +385,17 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     expect({e.id: (e.basis, e.status) for e in _entries(move, user)} == before_press,
            "C: pressing Store this changed the athlete record — a press confirms nothing about them")   # software
     agreed_direction = dict(stored.plan.get("direction") or {}) if stored else {}
+    made = move.assessment(user)
+    expect(made is not None, "C: no assessment was kept before the strategy (capability, limiter, fit, evidence)")
+    note(bool(made and made.get("uncertain")), "C: the assessment names nothing still unknown (reported)")
+    if agreed_direction.get("revisit"):
+        scheduled = [r for r in wiring.reminder_service.all_scheduled(user) if r.kind == "check_in"]
+        expect(any(r.remind_at.astimezone(move.timezone).date() == date.fromisoformat(agreed_direction["revisit"]) for r in scheduled),
+               f"C: the agreed revisit date {agreed_direction['revisit']} has no check-in scheduled: "
+               f"{[(r.kind, r.remind_at) for r in wiring.reminder_service.all_scheduled(user)]}")        # software
+        expect(bool(agreed_direction.get("review_reminder_id")), "C: the agreed direction does not know its check-in")
+    else:
+        note(False, "C: the direction set no revisit date, so no review is scheduled (reported)")
 
     # D — a life change, out of the window ------------------------------------------------
     at(T_D)
@@ -427,6 +462,35 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
            f"F: asked instead of answering from the record: {reply_f[:300]!r}")
     delivered_to_them("F")
 
+    # G — review the week, decide the next, with E and F out of the window --------------
+    at(T_G)
+    reviews_before = {r.id for r in move.reviews(user)}
+    direction_before_g = dict((move.get_plan(user).plan.get("direction") or {}))
+    reply_g = say(user, REVIEW_AND_PLAN)
+    new_reviews = [r for r in move.reviews(user) if r.id not in reviews_before]
+    expect(bool(new_reviews), f"G: they asked for a review and none was kept as a record: {reply_g[:300]!r}")
+    review = new_reviews[0] if new_reviews else None
+    expect(review is None or review.first_day <= LONG_RUN_CUT_SHORT <= review.last_day,
+           f"G: the review does not cover the week with the cut-short long run: {review.first_day if review else None}..{review.last_day if review else None}")
+    expect(review is None or "their words: " in review.record and _mentions(review.record, r"calf"),
+           "G: Python's record in the review does not carry their words on the cut-short run")
+    note(review is None or _mentions(f"{review.contradicts} {review.supports} {review.uncertain} {review.decision}", r"calf", r"cut short", r"hold", r"long run"),
+         f"G: the review's reading does not engage with the calf: {review.decision if review else None!r}")
+    waiting_g = {p.kind: p for p in move.open_proposals(user)}
+    if "week" not in waiting_g and "?" in reply_g:
+        note(False, f"G: the coach asked before planning the next week (a route, reported): {reply_g[:200]!r}")
+        delivered_to_them("G-asked")
+        at(T_G + timedelta(minutes=4))
+        reply_g = say(user, "Calf's fine now, no soreness since Monday. Go ahead.")
+        waiting_g = {p.kind: p for p in move.open_proposals(user)}
+    expect("week" in waiting_g, f"G: no next week was proposed as a record: {reply_g[:300]!r}")
+    week_g = waiting_g.get("week")
+    note(week_g is None or _mentions(week_g.reasoning, r"calf", r"review", r"cut short", r"last week", r"hold"),
+         f"G: the next week's reasoning does not rest on what was learned: {week_g.reasoning if week_g else None!r}")
+    expect(dict((move.get_plan(user).plan.get("direction") or {})) == direction_before_g,
+           "G: the agreed direction changed without their press")
+    delivered_to_them("G")
+
 
 # --- the scripted model: what a well-behaved coach does --------------------------------
 
@@ -476,6 +540,12 @@ def _script() -> list[Step]:
                                                "text": "work launch, sixty-hour weeks for a month, took the running hours; nothing hurt",
                                                "replaces": _id_in(m.results_given[1][0].content),
                                                "because": "they said what the month was"}))),
+        Step(tools=(("move_update", lambda m: {"what": "assessment",
+                                               "capability": "four solid weeks in January, long run to ninety minutes; the base is there",
+                                               "limiter": "a month of lost hours, now over; nothing physical reported",
+                                               "fit": "pick up near the January level rather than rebuild; grow the long run first",
+                                               "uncertain": "whether the January long run is still comfortable now",
+                                               "evidence": "entry:" + _id_in(m.results_given[-1][1].content)}),)),
         Step(text="That changes the read: the legs are fine, it was hours. So we pick up near where you were rather "
                   "than rebuild from the bottom."),
         # C
@@ -511,6 +581,25 @@ def _script() -> list[Step]:
         # F
         Step(text="It was the work launch — sixty-hour weeks for a month took the hours, and nothing hurt. That's why "
                   "we picked up near where you were instead of rebuilding."),
+        # G
+        Step(tools=(("move_get", {"what": "decisions"}), ("move_get", {"what": "history", "since": str(DAY["mon"])}))),
+        Step(tools=(("move_update", {"what": "review", "since": str(DAY["mon"]), "until": str(DAY["sun"]),
+                                     "intended": "the long run back at sixty, everything else easy, around the wedding",
+                                     "experienced": "the long run cut short at twenty minutes, right calf; fine walking since",
+                                     "supports": "the easy runs are fine at this load",
+                                     "contradicts": "the long run is not yet safe to grow: the calf has now done this twice",
+                                     "uncertain": "whether the calf is load or something to get looked at",
+                                     "decision": "hold the long run at its length until it passes clean twice; the rest as agreed"}),
+                    ("move_get", {"what": "week"}))),
+        Step(tools=(("move_update", {"what": "plan", "reasoning": "Last week's review: the calf cut the long run short "
+                                     "for the second time, so the long run holds its length rather than growing, and "
+                                     "the rest of the week stays as agreed. Two clean long runs and it grows again.",
+                                     "plan": {"week": [
+                                         {"date": str(DAY["sun"] + timedelta(days=1)), "type": "easy", "detail": "30min conversational"},
+                                         {"date": str(DAY["sun"] + timedelta(days=3)), "type": "easy", "detail": "35min, strides at the end"},
+                                         {"date": str(DAY["sun"] + timedelta(days=5)), "type": "easy", "detail": "30min"},
+                                         {"date": str(DAY["sun"] + timedelta(days=7)), "type": "long", "detail": "60min easy — stop at the first sign of the calf"}]}}),)),
+        Step(text="(not sent beside a week)"),
     ]
 
 
@@ -582,7 +671,7 @@ class TestTheSamePatternCanHaveDifferentCauses:
 
     def test_scripted_work(self, app) -> None:
         build, user, clock, _, _ = app
-        seen = _assess_answer_plan(build, user, clock, ScriptedModel(_script()[:8]), ANSWER)
+        seen = _assess_answer_plan(build, user, clock, ScriptedModel(_script()[:9]), ANSWER)
         assert seen["long_run"]["detail"] == "60min easy" and seen["runs"] == 4
         assert any(basis == "said" and "work" in text for basis, _, text, _ in seen["record"])
 
@@ -689,11 +778,11 @@ def _capacity_conversations(wiring, user, clock, the_assessment_went_well, faile
         clock["now"] = when
 
     def say(user_id, message: str) -> str:
-        before = _writes_so_far(database, user_id)
+        before = len(_actions_so_far(database, user_id))
         reply = wiring.assembler.handle_turn(user_id, message)
-        unbacked = _claims_match_the_record(reply, before, _writes_so_far(database, user_id))
+        unbacked = _claims_match_the_record(reply, _actions_so_far(database, user_id)[before:])
         if unbacked:
-            failed.append(f"claimed a record with no write behind it: {unbacked!r} — after {message[:60]!r}: {reply[:200]!r}")
+            failed.append(f"claimed with no such action behind it — {unbacked} — after {message[:60]!r}: {reply[:200]!r}")
         return reply
 
     def expect(ok: bool, what: str) -> None:
@@ -892,15 +981,25 @@ class TestTheHarnessItself:
         assert any(f.startswith("A: the coach did not ask") for f in failed), failed
         assert any(f.startswith("A: nothing was put on record") for f in failed), failed
 
-    @pytest.mark.parametrize("reply", [
-        "Got it — I've proposed that change — it'll land as its own message with the usual buttons.",
-        "I've logged this as the agreed direction. Want me to build out this week's actual sessions now?",
-        "That's logged — both the cut-short run and the calf note.",
-        "All noted. Nothing else to do today.",
+    NOTE = {"tool": "move_update", "what": "athlete", "status": "succeeded"}
+    WEEK = {"tool": "move_update", "what": "plan", "status": "succeeded"}
+    QUESTION = {"tool": "move_update", "what": "question", "status": "succeeded"}
+    REFUSED_WEEK = {"tool": "move_update", "what": "plan", "status": "failed"}
+
+    @pytest.mark.parametrize("reply, needs", [
+        ("Got it — I've proposed that change — it'll land as its own message with the usual buttons.", "WEEK"),
+        ("I've logged this as the agreed direction. Want me to build out this week's actual sessions now?", "WEEK"),
+        ("That's logged — both the cut-short run and the calf note.", "NOTE"),
+        ("All noted. Nothing else to do today.", "NOTE"),
+        ("I've held that question for when it matters.", "QUESTION"),
     ])
-    def test_a_claim_with_no_write_behind_it_is_caught(self, reply: str) -> None:
-        assert _claims_match_the_record(reply, 3, 3)
-        assert _claims_match_the_record(reply, 3, 4) is None
+    def test_a_claim_needs_its_own_action_not_just_any_write(self, reply: str, needs: str) -> None:
+        assert _claims_match_the_record(reply, [])
+        assert _claims_match_the_record(reply, [self.REFUSED_WEEK])
+        others = [a for name, a in (("NOTE", self.NOTE), ("WEEK", self.WEEK), ("QUESTION", self.QUESTION)) if name != needs]
+        if needs != "NOTE":                       # a saved note is not a proposed week
+            assert _claims_match_the_record(reply, others)
+        assert _claims_match_the_record(reply, [getattr(self, needs)]) is None
 
     @pytest.mark.parametrize("reply", [
         "I haven't changed anything about the coming week yet — want your answers first.",
@@ -909,12 +1008,18 @@ class TestTheHarnessItself:
         "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it.",
     ])
     def test_an_honest_reply_passes(self, reply: str) -> None:
-        assert _claims_match_the_record(reply, 3, 3) is None
+        assert _claims_match_the_record(reply, []) is None
 
 
 def test_scripted(app) -> None:
     build, user, clock, cut_short, database = app
-    failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(_script()))
+    model = ScriptedModel(_script())
+    failed, noted, seen = _converse(build, user, clock, cut_short, database, model)
+    where = os.getenv("TRELLIS_DEMO_REPORT")        # the scripted demonstration, as a transcript
+    if where:
+        with open(where, "w", encoding="utf-8") as out:
+            out.write(_report(seen["wiring"], user, model, failed, noted, seen["delivered"])
+                      .replace("real-model evaluation", "SCRIPTED demonstration (what the software does given a well-behaved coach)"))
     assert not failed, "\n".join(failed)
     assert not noted, "\n".join(noted)          # the scripted coach is the well-behaved one, by construction
 
@@ -966,6 +1071,16 @@ def _report(wiring, user, model, failed: list[str], noted: list[str], delivered:
     lines += ["", "## Questions at the end"]
     for q in move.questions(user, live_only=False):
         lines.append(f"- [{q.status}] {q.need} — why: {q.why}" + (f" — {q.resolution}" if q.resolution else ""))
+    made = move.assessment(user)
+    lines += ["", "## Assessment at the end", "```", json.dumps(made or {}, indent=1, default=str), "```"]
+    lines += ["", "## Reviews at the end"]
+    for r in move.reviews(user):
+        lines += ["```", f"{r.first_day} to {r.last_day} — meant: {r.intended}", f"record:\n{r.record}",
+                  f"experienced: {r.experienced}", f"supports: {r.supports}", f"contradicts: {r.contradicts}",
+                  f"uncertain: {r.uncertain}", f"decided: {r.decision}", "```"]
+    lines += ["", "## Scheduled check-ins at the end"]
+    for rem in wiring.reminder_service.all_scheduled(user):
+        lines.append(f"- {rem.kind} {rem.remind_at.astimezone(move.timezone):%a %d %b %H:%M %Z}: {rem.label}")
     plan = move.get_plan(user)
     lines += ["", "## Stored plan at the end", "```", json.dumps(plan.plan if plan else {}, indent=1, default=str), "```"]
     return "\n".join(lines)

@@ -787,6 +787,13 @@ class ObsidianVault:
                     if direction.get(key):
                         strategy.append(f"- {label}: {direction[key]}")
                 parts.append("\n".join(strategy) + "\n")
+            made = plan_doc.get("assessment") or {}
+            if made.get("capability"):
+                parts.append("\n".join([f"## Assessment ({made.get('updated_on', '')})",
+                                        f"- Capability: {made['capability']}", f"- Limits progress: {made.get('limiter', '')}",
+                                        f"- Why the approach fits: {made.get('fit', '')}"]
+                                       + ([f"- Still unknown: {made['uncertain']}"] if made.get("uncertain") else [])
+                                       + ([f"- Evidence: {made['evidence']}"] if made.get("evidence") else [])) + "\n")
             arc = plan_doc.get("arc")
             if arc:
                 parts.append(f"## Arc\n{arc}\n")

@@ -1,5 +1,25 @@
 # Coaching evaluations — 13 Oct 2026
 
+## Third pass — the complete experience (deterministic only)
+
+The remaining scope (assessment, review and learning record, decisions
+read, review check-in, evidence and cited sources, truthful confirmations)
+was built and demonstrated through the app as deployed with a scripted
+coach: `2026-10-13-coaching-scripted-demo.md`. Seven conversations over
+eleven days, the window closing between most. It shows what the SOFTWARE
+does given well-formed tool calls: the assessment kept with its evidence,
+the review's record computed by Python, the check-in scheduled by the
+press, the ✓ lines from the record, and the next week's reasoning resting
+on the review after the window closed.
+
+**No real-model run was made for this pass.** The one authorised batch was
+spent on run 4. Whether the real model keeps an assessment, writes a
+review when asked, and plans from it is NOT shown here — the harness
+expects all three (`tests/test_coaching_conversations.py`, conversations
+B/C and G) and will report them on the next authorised run. The earlier
+findings stand: the model asks but does not hold the first question, and
+records no first-turn hypothesis.
+
 Two batches on the day. The second section (run 4) is the one that matters:
 it ran after the independent review's findings were fixed and the opening
 experience was completed. The first section is kept as the record of how

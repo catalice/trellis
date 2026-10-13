@@ -929,7 +929,7 @@ class TestMoveUpdateFold(unittest.TestCase):
         svc.save_plan(self.user, plan={"arc": "base", "week": [{"date": "2026-09-15", "type": "easy", "detail": "5k"}]})
         out = handle_move_update(self.user, {"what": "baseline", "baseline": "Z2 ~7:00/km"},
                                  now, move_service=svc)
-        self.assertIn("plan, athlete, question, or workout", out)
+        self.assertIn("plan, athlete, question, assessment, review, or workout", out)
         self.assertIsNone(self.repo.plan.baseline)
         self.assertEqual(len(self.repo.plan.plan["week"]), 1)
 
@@ -948,7 +948,7 @@ class TestMoveUpdateFold(unittest.TestCase):
         out = handle_move_update(self.user if hasattr(self, "user") else uuid.uuid4(),
                                  {"what": "race"}, datetime.now(timezone.utc),
                                  move_service=self._service())
-        self.assertIn("plan, athlete, question, or workout", out)
+        self.assertIn("plan, athlete, question, assessment, review, or workout", out)
 
 
 from datetime import datetime as _dt, timezone as _tz

@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 from trellis.core_actions import (
-    ActionLog, ActionRecord, InMemoryActionLog, Status, closing_lines, failed, in_place_of_the_reply, receipt,
+    ActionLog, ActionRecord, InMemoryActionLog, Status, closing_lines, confirmed_lines, failed, in_place_of_the_reply,
+    receipt,
     status_of, unknown,
 )
 from trellis.core_model import ModelConnector, ModelReply, SystemPrompt, ToolOutcome, Turn
@@ -178,7 +179,10 @@ class Oracle:
         # A decision that goes out BESIDE the reply: the reply is sent, and a
         # fixed line says where the record they will press under is.
         beside = "" if deciding else closing_lines(done or [])
-        text = "\n\n".join(part for part in (text, beside, correction) if part)
+        # What was kept, held or scheduled, said by the record — beside the
+        # reply, not in place of it. Beside a decision the record already speaks.
+        confirmed = "" if deciding else confirmed_lines(done or [])
+        text = "\n\n".join(part for part in (text, beside, confirmed, correction) if part)
         return OracleResult(text, tuple(calls), tuple(done or ()))
 
     def _rewritten(self, draft: str, correction: str) -> str:
@@ -230,6 +234,7 @@ class Oracle:
         record.correctable = bool(getattr(result, "correctable", False))
         record.only_version = getattr(result, "only_version", None) if status is Status.SUCCEEDED else None
         record.beside = getattr(result, "beside", None) if status is Status.SUCCEEDED else None
+        record.confirm = getattr(result, "confirm", None) if status is Status.SUCCEEDED else None
         record.changes_things = changes_things
         done.append(record)
         if handle is not None:
