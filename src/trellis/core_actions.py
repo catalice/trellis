@@ -44,16 +44,18 @@ class ActionResult(str):
     only_version: "OnlyVersion | None"      # see done()
     beside: "Beside | None"                 # see done()
     confirm: str | None                     # see done(): a line the PERSON gets, from the record
+    prerequisite: bool                      # see refused(): refused until another record exists
 
     def __new__(cls, text: str, status: Status = Status.SUCCEEDED, correctable: bool = False,
                 only_version: "OnlyVersion | None" = None, beside: "Beside | None" = None,
-                confirm: str | None = None) -> "ActionResult":
+                confirm: str | None = None, prerequisite: bool = False) -> "ActionResult":
         result = super().__new__(cls, text)
         result.status = status
         result.correctable = correctable
         result.only_version = only_version
         result.beside = beside
         result.confirm = confirm
+        result.prerequisite = prerequisite
         return result
 
 
@@ -237,10 +239,13 @@ def failed(text: str) -> ActionResult:
     return ActionResult(text, Status.FAILED)
 
 
-def refused(text: str) -> ActionResult:
+def refused(text: str, *, prerequisite: bool = False) -> ActionResult:
     """Nothing changed because the REQUEST wasn't acceptable as sent (too long,
-    a missing field). The same request, corrected, may follow and resolve it."""
-    return ActionResult(text, Status.FAILED, correctable=True)
+    a missing field). The same request, corrected, may follow and resolve it.
+    `prerequisite`: refused because another record must exist first (a review
+    before the next week, an assessment before a strategy) — resolved by the
+    same operation succeeding later this turn, whatever else changed in it."""
+    return ActionResult(text, Status.FAILED, correctable=True, prerequisite=prerequisite)
 
 
 def partial(text: str) -> ActionResult:
@@ -272,6 +277,7 @@ class ActionRecord:
     only_version: "OnlyVersion | None" = None   # this turn only; not stored
     beside: "Beside | None" = None              # this turn only; not stored
     confirm: str | None = None                  # this turn only; not stored
+    prerequisite: bool = False                  # a refusal awaiting another record (this turn only)
     changes_things: bool = True                 # False for a read-only tool (this turn only; not stored)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished_at: datetime | None = None
@@ -318,8 +324,12 @@ def _resolves(refusal: ActionRecord, later: ActionRecord) -> bool:
     person is told."""
     if later.tool != refusal.tool or later.status is not Status.SUCCEEDED:
         return False
+    if refusal.prerequisite:
+        return later.input.get("what") == refusal.input.get("what")   # the operation went through once its record existed
     keys = set(refusal.input) | set(later.input)
     differing = [k for k in keys if refusal.input.get(k) != later.input.get(k)]
+    if not differing:
+        return True                       # the same request, which went through once its prerequisite was met
     if len(differing) != 1:
         return False
     if refusal.input.get(differing[0]) in (None, "", [], {}):

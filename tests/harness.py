@@ -215,3 +215,13 @@ def run(scenario: Scenario, model=None, system_base: str | None = None, read_onl
         read_only=read_only | scenario.read_only,
     )
     return Outcome(reply=result.text, calls=tools.calls, result=result, model=connector)
+
+
+# --- a coach that has done its homework ---------------------------------------------
+
+def assessed(move, user, now, *, capability="runs three times a week, long run to an hour",
+             limiter="volume, not pace", fit="build the long run first, keep the rest easy"):
+    """An assessment on record, resting on one said entry — the prerequisite a
+    strategy proposal has (13 Oct). For tests about what comes after."""
+    said = move.note_athlete(user, basis="said", topic="background", text="runs most weeks, nothing hurting", now=now)
+    return move.assess(user, capability=capability, limiter=limiter, fit=fit, evidence=f"entry:{said.id}", now=now)

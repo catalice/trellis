@@ -19,13 +19,15 @@ Model checks: what a real model does with it. Opt-in, reported, not a gate.
 """
 from __future__ import annotations
 
+import re
+
 import os
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 
-from harness import ScriptedModel, Step
+from harness import ScriptedModel, Step, assessed
 from trellis.core_config import Settings
 from trellis.core_main import wire
 from trellis.core_profile import PostgresUserProfileRepository, UserProfile
@@ -77,6 +79,7 @@ def app(pg_database, pg_user, tmp_path, monkeypatch):
         wiring.move_service.save_plan(pg_user, plan={"arc": "Building toward the half.", "week": [
             {"date": "2026-03-09", "type": "long", "detail": "65min"},
             {"date": "2026-03-12", "type": "intervals", "detail": "5x4min hard"}]})
+        assessed(wiring.move_service, pg_user, DAY_1 - timedelta(days=1))   # a strategy needs one
         return wiring
 
     def the_watch_syncs(wiring, at):
@@ -322,3 +325,107 @@ def test_a_real_model_leaves_thinking_aloud_alone(app):
     move, user, reply, before = _one_message(app, UNSURE)
     assert move.open_proposals(user) == [], f"undecided, and it was handed a proposal: {[p.plan for p in move.open_proposals(user)]}"
     assert move.get_plan(user).plan["week"] == before
+
+
+class TestARecordIsPartOfTheOperation:
+    """The review, the assessment and the asked question are not chores beside
+    coaching: planning past a finished week needs its review, a strategy needs
+    its assessment, and asking IS saving-and-presenting. Through the loop as
+    deployed: refused, then recovered in the same turn — or not, and the
+    record says so."""
+
+    NEXT_WEEK = {"week": [{"date": "2026-03-16", "type": "easy", "detail": "30min"},
+                          {"date": "2026-03-19", "type": "long", "detail": "60min"}]}
+
+    def _turn(self, app, message, script, *, when):
+        build, user, clock, _, _ = app
+        clock["now"] = when
+        model = ScriptedModel(list(script))
+        wiring = build(model)
+        return wiring, user, wiring.assembler.handle_turn(user, message)
+
+    def test_a_week_past_the_finished_one_is_refused_until_it_is_reviewed_and_the_coach_recovers(self, app):
+        after = datetime(2026, 3, 14, 9, 0, tzinfo=timezone.utc)            # the stored week (9th–12th) has finished
+        wiring, user, reply = self._turn(app, "Plan next week please.", [
+            Step(tools=(("move_update", {"what": "plan", "plan": self.NEXT_WEEK, "reasoning": "Carrying on as agreed."}),)),
+            # refused: review first — the coach reviews honestly (the long run cut short; Thursday unknown) and re-proposes
+            Step(tools=(("move_update", {"what": "review", "since": "2026-03-09", "until": "2026-03-12",
+                                         "intended": "the long run at 65 and one hard session",
+                                         "experienced": "the long run cut short in the heat; nothing said about Thursday",
+                                         "uncertain": "whether Thursday's intervals happened — nothing is recorded",
+                                         "decision": "carry on at the same load; nothing grows until a long run passes whole"}),
+                        ("move_update", {"what": "plan", "plan": self.NEXT_WEEK, "reasoning": "Last week's long run was cut "
+                                         "short in the heat and Thursday is unknown, so the load holds rather than grows."}))),
+            Step(text="(not sent beside a week)")], when=after)
+        move = wiring.move_service
+        (review,) = move.reviews(user)
+        assert (review.first_day, review.last_day) == (date(2026, 3, 9), date(2026, 3, 12))
+        assert "Mon 9 Mar: planned long (65min); nothing recorded" in review.record       # the watch never synced: said so
+        assert "whether Thursday's intervals happened" in review.uncertain
+        (week,) = [p for p in move.open_proposals(user) if p.kind == "week"]
+        assert "holds rather than grows" in week.reasoning
+        assert reply.startswith("I've put a week together")
+        assert "⚠️" not in reply                                                      # the refusal was resolved in-turn
+
+    def test_a_coach_that_does_not_recover_leaves_an_honest_turn(self, app):
+        after = datetime(2026, 3, 14, 9, 0, tzinfo=timezone.utc)
+        wiring, user, reply = self._turn(app, "Plan next week please.", [
+            Step(tools=(("move_update", {"what": "plan", "plan": self.NEXT_WEEK, "reasoning": "Carrying on as agreed."}),)),
+            Step(text="Here's next week: Monday easy, Thursday long. I've put the week to you.")], when=after)
+        move = wiring.move_service
+        assert move.reviews(user) == [] and [p for p in move.open_proposals(user) if p.kind == "week"] == []
+        assert "⚠️ Not done: Not held — the stored week 2026-03-09 to 2026-03-12 has finished and has not been reviewed" in reply
+        assert "⚠️ Not done: no week or direction was proposed — nothing is waiting for your press this turn." in reply
+        assert reply.splitlines()[-1].startswith("⚠️")
+
+    def test_a_change_inside_the_running_week_needs_no_review(self, app):
+        midweek = datetime(2026, 3, 11, 9, 0, tzinfo=timezone.utc)            # Wednesday; Thursday's session still ahead
+        wiring, user, reply = self._turn(app, "Move Thursday's intervals to Friday.", [
+            Step(tools=(("move_update", {"what": "plan", "plan": {"week": [
+                {"date": "2026-03-12", "type": "rest", "detail": ""},
+                {"date": "2026-03-13", "type": "intervals", "detail": "5x4min hard"}]}, "reasoning": "Thursday is out; the session moves to Friday."}),)),
+            Step(text="(not sent beside a week)")], when=midweek)
+        assert [p for p in wiring.move_service.open_proposals(user) if p.kind == "week"]
+        assert "⚠️" not in reply
+
+    def test_a_strategy_without_an_assessment_is_refused_until_one_is_kept(self, app, pg_database):
+        build, user, clock, _, _ = app
+        # strip the fixture's assessment: this test is about a coach that has not read them yet
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE training_plan SET plan = plan - 'assessment' WHERE user_id = %s", (user,))
+        clock["now"] = DAY_1
+        model = ScriptedModel([
+            Step(tools=(("move_update", {"what": "plan", "plan": {"direction": DIRECTION}}),)),
+            # refused: assess first — the coach reads the record and keeps its reading, naming its evidence
+            Step(tools=(("move_get", {"what": "athlete"}),)),
+            Step(tools=(("move_update", lambda m: {"what": "assessment",
+                                                   "capability": "an hour-long run most weeks; heat limits the pace",
+                                                   "limiter": "heat and heavy legs this month", "fit": "easier running, no hard sessions, until it cools",
+                                                   "uncertain": "whether the heavy legs are heat or load",
+                                                   "evidence": "entry:" + re.search(r"\(id ([0-9a-f-]{36})\)", m.results_given[-1][0].content).group(1)}),
+                        ("move_update", {"what": "plan", "plan": {"direction": DIRECTION}}))),
+            Step(text="That sounds right to me.")])
+        wiring = build(model)
+        reply = wiring.assembler.handle_turn(user, SETTLED)
+        move = wiring.move_service
+        assert move.assessment(user)["uncertain"] == "whether the heavy legs are heat or load"
+        assert [p.kind for p in move.open_proposals(user)] == ["direction"]
+        assert reply.startswith("That sounds right to me.") and "⚠️" not in reply
+        assert "✓ Assessment updated" in reply
+
+    def test_asking_is_saving_and_presenting_in_one_act(self, app):
+        wiring, user, reply = self._turn(app, "My legs felt heavy all week.", [
+            Step(tools=(("move_update", {"what": "question", "asked": True,
+                                         "need": "whether the heavy legs are there on rest days too",
+                                         "why": "load means an easier week; heat means the same week, cooler hours"}),)),
+            Step(text="Heavy legs all week with the heat we've had could be either — that's the thing to settle.")], when=DAY_1)
+        (held,) = wiring.move_service.questions(user)
+        assert held.status == "asked" and held.asked_on == date(2026, 3, 9)
+        assert reply == ("Heavy legs all week with the heat we've had could be either — that's the thing to settle.\n\n"
+                         "❓ whether the heavy legs are there on rest days too\n"
+                         "(It decides: load means an easier week; heat means the same week, cooler hours)")
+        # and it is there after the window, unanswered
+        build, _, clock, _, _ = app
+        clock["now"] = DAY_1 + timedelta(days=4)
+        context = wiring.assembler._build_context(user, clock["now"], ["move"]) if hasattr(wiring.assembler, "_build_context") else ""
+        assert "asked 9 Mar, unanswered: whether the heavy legs are there on rest days too" in context

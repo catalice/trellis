@@ -389,6 +389,19 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   was reached (full text, abstract only, page text) and that rides the card; NOT READ, a listing, or a
   missing part is not a reached source, whatever the call's status.
 
+**A record is part of the operation (13 Oct, the record-first design)**
+- A week beyond a FINISHED stored week is not held until that week is reviewed (`ReviewFirst`): the
+  refusal names the exact since/until. A change inside the running week needs none. Missing data and
+  uncertainty are honest review entries — a review never requires inventing outcomes.
+- A direction is not held until an assessment is kept (`AssessFirst`).
+- Asking IS saving-and-presenting: `move_update what=question asked=true` saves the question and
+  Trellis appends it to the reply from the record ("❓ need / It decides: why"). The model writes the
+  reasoning, not the question; it survives if they never answer. No phrase detection anywhere.
+- A prerequisite refusal (`refused(..., prerequisite=True)`) is resolved by the same operation
+  succeeding later in the turn, whatever else changed in it (the reasoning should change after a
+  review); unresolved, it reaches them as "⚠️ Not done" — the coach that does not recover leaves an
+  honest turn. Tested through the loop as deployed (`tests/test_continuity_conversations.py`).
+
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.
 - Never fetched: ask. Incomplete: ask again after 30 minutes. Whole: never again.

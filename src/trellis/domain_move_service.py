@@ -92,6 +92,19 @@ class NoSuchQuestion(LookupError):
     """No question with that id for this person."""
 
 
+class ReviewFirst(ValueError):
+    """A week beyond a completed stored week is proposed before that week was reviewed."""
+    def __init__(self, first: date, last: date) -> None:
+        super().__init__(f"the stored week {first.isoformat()} to {last.isoformat()} has finished and has not been "
+                         f"reviewed — review it first (what=review since={first.isoformat()} until={last.isoformat()}; "
+                         "missing data and uncertainty are honest entries), then propose")
+        self.first, self.last = first, last
+
+
+class AssessFirst(ValueError):
+    """A strategy is proposed before any assessment is kept."""
+
+
 @dataclass(frozen=True)
 class TimeToGoal:
     """How long is actually left before a dated goal. Python's sum, not the model's."""
@@ -408,6 +421,16 @@ class MoveService:
         direction = _direction(plan.get("direction"))
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
+        today = now.astimezone(self._tz).date()
+        if seen:
+            # Progressing past a finished week means that week was reviewed: the
+            # review is part of planning the next, not a separate chore.
+            unreviewed = self._finished_week_unreviewed(user_id, today, proposed=sorted(seen))
+            if unreviewed is not None:
+                raise ReviewFirst(*unreviewed)
+        if direction is not None and self.assessment(user_id) is None:
+            raise AssessFirst("no assessment is kept — keep one first (what=assessment: capability, limiter, fit, "
+                              "what is unknown, with its evidence), then propose the direction")
         if direction is not None:
             # A source cited on a strategy was READ this turn, or it is not cited:
             # the action log is the witness.
@@ -745,6 +768,20 @@ class MoveService:
         totals = "; ".join(f"{t.sport}: {t.sessions} session(s)" + (f", {t.distance_km:g}km" if t.distance_km is not None else "")
                            + (f", {t.minutes:g}min" if t.minutes is not None else "") for t in book.totals)
         return "\n".join(lines + [f"Totals {first.isoformat()} to {last.isoformat()}: {totals or 'nothing recorded'}"])
+
+    def _finished_week_unreviewed(self, user_id: UUID, today: date, *, proposed: list[str]) -> tuple[date, date] | None:
+        """The stored week's span when it has wholly passed, the proposal lies
+        beyond it, and no review covers it. None otherwise."""
+        stored = sorted(str(x.get("date")) for x in self.week_sessions(user_id) if x.get("date"))
+        if not stored:
+            return None
+        first, last = date.fromisoformat(stored[0]), date.fromisoformat(stored[-1])
+        if last >= today or proposed[0] <= last.isoformat():
+            return None                                   # still running, or a change inside it
+        for review in self._repo.reviews(user_id, limit=_DECISIONS_SHOWN * 4):
+            if review.first_day <= first and review.last_day >= last:
+                return None
+        return first, last
 
     def _planned_between(self, user_id: UUID, first: date, last: date) -> dict[str, dict]:
         """What was PLANNED for each day of a stretch: the latest agreed version

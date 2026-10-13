@@ -240,6 +240,7 @@ class Oracle:
         record = handle if isinstance(handle, ActionRecord) else ActionRecord(tool=name, input=dict(input_dict))
         record.status, record.summary = status, summary
         record.correctable = bool(getattr(result, "correctable", False))
+        record.prerequisite = bool(getattr(result, "prerequisite", False))
         record.only_version = getattr(result, "only_version", None) if status is Status.SUCCEEDED else None
         record.beside = getattr(result, "beside", None) if status is Status.SUCCEEDED else None
         record.confirm = getattr(result, "confirm", None) if status is Status.SUCCEEDED else None

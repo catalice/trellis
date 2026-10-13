@@ -160,6 +160,8 @@ class TestProposalsMadeBeforeTheyHadKinds:
         self._plant(before_kinds, user, {"week": self.WEEK, "direction": self.OLD})
         move = self._upgrade(before_kinds)
         now = datetime(2026, 3, 9, tzinfo=timezone.utc)
+        from harness import assessed
+        assessed(move, user, now)
         (newer,) = move.propose_plan(user, plan={"direction": {"what": "back to the full plan"}},
                                      replace_week=False, now=now)
         move.approve_proposal(user, newer.id, goal_id=None, now=now)

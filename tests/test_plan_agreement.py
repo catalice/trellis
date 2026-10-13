@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import ScriptedModel, Step
+from harness import ScriptedModel, Step, assessed
 from trellis.core_actions import PostgresActionLog, Status, done
 from trellis.core_history import PostgresConversationHistory
 from trellis.core_model import SystemPrompt
@@ -53,6 +53,7 @@ class _Goals:
 @pytest.fixture
 def app(pg_database, pg_user):
     move = MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ)
+    assessed(move, pg_user, T1 - timedelta(days=1))          # a strategy needs one; these tests are about what follows
     history = PostgresConversationHistory(pg_database, TZ)
     decisions = PlanDecisions(move, action_log=lambda uid: PostgresActionLog(pg_database, uid), history=history)
     return move, decisions, pg_user, pg_database
@@ -318,7 +319,7 @@ class TestWhatWasAgreedOutlivesTheConversation:
             "Why: poor sleep and a cold; they want to enjoy it",
             "Look again: Mon 23 Mar — a review check-in is set that morning on your press",
             "(Your training week is not changed by this.)"]
-        assert move.get_plan(user) is None
+        assert not (move.get_plan(user).plan.get('direction') or move.get_plan(user).plan.get('week'))
 
     def test_suggested_is_not_agreed(self, app):
         move, _, user, _ = app
@@ -356,7 +357,7 @@ class TestWhatWasAgreedOutlivesTheConversation:
     def test_change_it_stores_nothing(self, app):
         move, decisions, user, _ = app
         _press(decisions, user, "change", _propose(move, user, plan=EASIER))
-        assert move.get_plan(user) is None and "AGREED" not in self._context(move, user, T3)
+        assert not (move.get_plan(user).plan.get('direction') or move.get_plan(user).plan.get('week')) and "AGREED" not in self._context(move, user, T3)
         assert move.open_proposals(user) == []
 
     @pytest.mark.parametrize("direction, why", [

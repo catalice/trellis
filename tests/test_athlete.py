@@ -33,7 +33,7 @@ import pytest
 
 from trellis.core_actions import Status
 from trellis.domain_move_repo import PostgresMoveRepository
-from trellis.domain_move_service import BadSource, MalformedProposal, MoveService, NoSuchEntry, TooLongText
+from trellis.domain_move_service import AssessFirst, BadSource, MalformedProposal, MoveService, NoSuchEntry, ReviewFirst, TooLongText
 from trellis.domain_move_tool import handle_move_get, handle_move_update, move_context_loader, render_proposal
 from trellis.infra_tracking import GarminActivityRecord, GarminDailyHealthRecord, PostgresHealthRepository
 
@@ -61,6 +61,14 @@ class _Goals:
 @pytest.fixture
 def move(pg_database):
     return MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ)
+
+
+@pytest.fixture
+def assessed_move(move, pg_user):
+    """The same service, with the assessment a strategy proposal needs."""
+    from harness import assessed
+    assessed(move, pg_user, T1 - timedelta(days=1))
+    return move
 
 
 @pytest.fixture
@@ -139,7 +147,8 @@ class TestAHypothesisStaysOne:
         assert (after.basis, after.status) == ("hypothesis", "live")
         assert [e.id for e in move.athlete(pg_user)] == [guess.id]
 
-    def test_agreeing_a_direction_changes_nothing_in_the_athlete_record(self, move, pg_user):
+    def test_agreeing_a_direction_changes_nothing_in_the_athlete_record(self, assessed_move, pg_user):
+        move = assessed_move
         guess = move.note_athlete(pg_user, basis="hypothesis", topic="capacity",
                                   text="three runs a week is the ceiling for now", now=T1)
         (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
@@ -278,7 +287,8 @@ class TestWhatTheCoachStillNeedsToKnow:
         result = handle_move_update(pg_user, {"what": "question", "need": "how the knee is on stairs",
                                               "why": "decides whether intervals go back in", "asked": True},
                                     T1, move_service=move)
-        assert result.status is Status.SUCCEEDED and "asked today" in result
+        assert result.status is Status.SUCCEEDED and "PUT TO THEM" in result
+        assert result.beside.closing == "❓ how the knee is on stairs\n(It decides: decides whether intervals go back in)"
         (held,) = move.questions(pg_user)
         assert (held.status, held.asked_on) == ("asked", date(2026, 3, 8))
         wrong = handle_move_update(pg_user, {"what": "question", "id": str(uuid4()), "status": "asked"},
@@ -309,7 +319,8 @@ class TestAWeekCarriesItsReasoning:
         assert f"Why the stored week: {WHY}" in page
         assert f"Why the stored week: {WHY}" in _context(move, pg_user, T2)
 
-    def test_a_direction_alone_needs_no_week_reasoning(self, move, pg_user):
+    def test_a_direction_alone_needs_no_week_reasoning(self, assessed_move, pg_user):
+        move = assessed_move
         (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         assert held.kind == "direction" and held.reasoning is None
 
@@ -330,7 +341,8 @@ class TestAWeekCarriesItsReasoning:
 
 
 class TestADirectionIsAStrategy:
-    def test_emphasis_and_what_would_change_it_ride_the_card_and_the_record(self, move, pg_user):
+    def test_emphasis_and_what_would_change_it_ride_the_card_and_the_record(self, assessed_move, pg_user):
+        move = assessed_move
         (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         card = render_proposal(held)
         assert "Direction: Build the long run, keep everything else easy" in card
@@ -343,7 +355,8 @@ class TestADirectionIsAStrategy:
         context = _context(move, pg_user, T2)
         assert "AGREED — their press, 8 Mar:" in context and "Reconsider if:" in context
 
-    def test_the_old_shape_still_holds(self, move, pg_user):
+    def test_the_old_shape_still_holds(self, assessed_move, pg_user):
+        move = assessed_move
         (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "two easy weeks", "why": "tired"}},
                                     replace_week=False, now=T1)
         assert held.plan["direction"]["emphasis"] is None
@@ -449,9 +462,10 @@ class TestReviewFindings13Oct:
         page = handle_move_get(pg_user, {"what": "athlete"}, T3, move_service=move)
         assert "replaced [said 8 Mar] longest run last year: about 14km — because they answered again" in page
 
-    def test_agreeing_a_direction_leaves_the_weeks_reasoning_alone(self, move, pg_user):
+    def test_agreeing_a_direction_leaves_the_weeks_reasoning_alone(self, assessed_move, pg_user):
         """The direction card does not show the week's reasoning, so its press
         must not store one — the model used to be able to smuggle it in."""
+        move = assessed_move
         (week,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
         move.approve_proposal(pg_user, week.id, goal_id=None, now=T2)
         (direction,) = move.propose_plan(
@@ -494,6 +508,13 @@ class _DatedGoals:
                 for title, on in self._goals]
 
 
+def _assessed_service(pg_database, user, goals):
+    from harness import assessed
+    move = MoveService(PostgresMoveRepository(pg_database, TZ), goals, TZ)
+    assessed(move, user, T1 - timedelta(days=1))
+    return move
+
+
 class TestTheNumbersAreCheckedAgainstTheTimeLeft:
     """The evaluated coach promised 16–18km from 4km at ~10% a week inside a
     timeline that does not hold it. The arithmetic is Python's now."""
@@ -506,7 +527,7 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
         assert weeks_to_grow(10, 5, km=1) == 0
 
     def test_time_left_is_in_context_as_pythons_count(self, pg_database, pg_user):
-        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
         context = move_context_loader(move, _DatedGoals(date(2026, 5, 31)))(pg_user, T1)
         assert "Time left (Python's count):\n  Finish the half marathon: 12 weeks and 0 days" in context
         later = move_context_loader(move, _DatedGoals(date(2026, 5, 31)))(pg_user, T1 + timedelta(days=100))
@@ -514,7 +535,7 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
 
     def test_more_weeks_than_are_left_is_not_put_to_them(self, pg_database, pg_user):
         """Even before any rebuild or taper, fifteen weeks into twelve is refused."""
-        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
         too_far = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 16, "per_week_pct": 10}}
         with pytest.raises(MalformedProposal, match="takes 15 weeks and Finish the half marathon is 12 weeks away"):
             move.propose_plan(pg_user, plan={"direction": too_far}, replace_week=False, now=T1)
@@ -524,7 +545,7 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
 
     def test_insufficient_growth_time_once_rebuild_and_taper_are_counted(self, pg_database, pg_user):
         """Ten weeks of growth fit twelve weeks — not twelve less two rebuilding and two taper."""
-        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
         squeezed = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 16, "per_week_km": 1.3,
                                                  "rebuild_weeks": 2, "taper_weeks": 2}}
         with pytest.raises(MalformedProposal, match=r"takes 10 weeks and the growth window is 8 weeks \(12 to Finish the half marathon, less 2 rebuilding and 2 taper\)"):
@@ -542,7 +563,7 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
     def test_an_unrelated_earlier_goal_is_not_the_one_measured_against(self, pg_database, pg_user):
         """A 5k in two weeks must not shrink the window of a half in twelve."""
         goals = _DatedGoals(date(2026, 5, 31), "Finish the half marathon", ("Local 5k with friends", date(2026, 3, 22)))
-        move = MoveService(PostgresMoveRepository(pg_database, TZ), goals, TZ)
+        move = _assessed_service(pg_database, pg_user, goals)
         for_the_half = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1, "goal": "half marathon",
                                                      "rebuild_weeks": 1, "taper_weeks": 2}}
         (held,) = move.propose_plan(pg_user, plan={"direction": for_the_half}, replace_week=False, now=T1)
@@ -562,7 +583,7 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
         assert "Growth window" not in card
 
     def test_rebuild_and_taper_not_stated_is_a_count_not_a_fit(self, pg_database, pg_user):
-        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
         unstated = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1}}
         (held,) = move.propose_plan(pg_user, plan={"direction": unstated}, replace_week=False, now=T1)
         claim = held.plan["direction"]["progression"]
@@ -574,7 +595,8 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
         assert move.get_plan(pg_user).plan["direction"]["progression"]["to_km"] == 14
 
-    def test_no_dated_goal_means_no_verdict_but_the_count_still_shows(self, move, pg_user):
+    def test_no_dated_goal_means_no_verdict_but_the_count_still_shows(self, assessed_move, pg_user):
+        move = assessed_move
         claim = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1}}
         (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
         card = render_proposal(held)
@@ -584,20 +606,21 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
         """Run 5: the model named the goal 'half marathon peak long run before taper' and the
         count went unchecked although only one dated goal existed. A description of the only
         goal is the only goal; with two or more ahead, a name that fits none still gives no verdict."""
-        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
         claim = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1,
                                               "goal": "half marathon peak long run before taper",
                                               "rebuild_weeks": 0, "taper_weeks": 0}}
         (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
         assert (held.plan["direction"]["progression"]["goal"], held.plan["direction"]["progression"]["fits"]) == ("Finish the half marathon", True)
         two = _DatedGoals(date(2026, 5, 31), "Finish the half marathon", ("Local 5k with friends", date(2026, 3, 22)))
-        move = MoveService(PostgresMoveRepository(pg_database, TZ), two, TZ)
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), two, TZ)      # the assessment is already on record
         claim["progression"]["goal"] = "ultra"
         (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
         assert held.plan["direction"]["progression"]["fits"] is None
         assert "no dated goal is called 'ultra'" in render_proposal(held)
 
-    def test_bad_numbers_are_refused(self, move, pg_user):
+    def test_bad_numbers_are_refused(self, assessed_move, pg_user):
+        move = assessed_move
         for bad in ({"from_km": 6}, {"from_km": 6, "to_km": 14}, {"from_km": 0, "to_km": 14, "per_week_km": 1},
                     {"from_km": "six", "to_km": 14, "per_week_pct": 10}, "10%",
                     {"from_km": 6, "to_km": 14, "per_week_km": 1, "rebuild_weeks": -1},
@@ -606,7 +629,8 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
                 move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "progression": bad}}, replace_week=False, now=T1)
         assert move.open_proposals(pg_user) == []
 
-    def test_a_direction_without_a_progression_is_still_fine(self, move, pg_user):
+    def test_a_direction_without_a_progression_is_still_fine(self, assessed_move, pg_user):
+        move = assessed_move
         (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         assert held.plan["direction"]["progression"] is None
         assert "Progression:" not in render_proposal(held)
@@ -725,7 +749,8 @@ class TestTheReviewAndTheDecisions:
                                                  "intended": "x", "decision": "y"}, T1, move_service=move)
         assert backwards.status is Status.FAILED
 
-    def test_decisions_tell_agreed_from_proposed(self, move, pg_user):
+    def test_decisions_tell_agreed_from_proposed(self, assessed_move, pg_user):
+        move = assessed_move
         (first,) = move.propose_plan(pg_user, plan={"direction": {"what": "easy month", "why": "tired"}}, replace_week=False, now=T1)
         move.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
         move.propose_plan(pg_user, plan={"direction": {"what": "a harder month", "why": "rested"}}, replace_week=False, now=T2)
@@ -734,12 +759,16 @@ class TestTheReviewAndTheDecisions:
 
 
 class TestAnAgreedRevisitIsAScheduledReview:
-    def _service(self, pg_database, reminders):
-        return MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, reminders=reminders)
+    def _service(self, pg_database, reminders, user=None):
+        from harness import assessed
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, reminders=reminders)
+        if user is not None:
+            assessed(move, user, T1 - timedelta(days=1))
+        return move
 
     def test_the_press_sets_a_check_in_that_morning_on_their_clock(self, pg_database, pg_user):
         reminders = _Reminders()
-        move = self._service(pg_database, reminders)
+        move = self._service(pg_database, reminders, pg_user)
         (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         assert "Look again: Sun 5 Apr — a review check-in is set that morning on your press" in render_proposal(held)
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
@@ -752,7 +781,7 @@ class TestAnAgreedRevisitIsAScheduledReview:
 
     def test_a_new_direction_replaces_the_check_in(self, pg_database, pg_user):
         reminders = _Reminders()
-        move = self._service(pg_database, reminders)
+        move = self._service(pg_database, reminders, pg_user)
         (first,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         move.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
         earlier = move.get_plan(pg_user).plan["direction"]["review_reminder_id"]
@@ -764,7 +793,7 @@ class TestAnAgreedRevisitIsAScheduledReview:
 
     def test_no_revisit_or_a_past_one_sets_nothing_and_the_record_says_so(self, pg_database, pg_user):
         reminders = _Reminders()
-        move = self._service(pg_database, reminders)
+        move = self._service(pg_database, reminders, pg_user)
         (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "two easy weeks", "why": "tired"}}, replace_week=False, now=T1)
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T1)
         (past,) = move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "revisit": "2026-03-01"}}, replace_week=False, now=T2)
@@ -773,7 +802,8 @@ class TestAnAgreedRevisitIsAScheduledReview:
         assert move.get_plan(pg_user).plan["direction"]["review_reminder_id"] is None
         assert "no check-in could be set; the date alone is not a scheduled review" in _context(move, pg_user, T3)
 
-    def test_without_the_machinery_the_date_is_kept_and_nothing_is_claimed(self, move, pg_user):
+    def test_without_the_machinery_the_date_is_kept_and_nothing_is_claimed(self, assessed_move, pg_user):
+        move = assessed_move
         (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
         assert move.get_plan(pg_user).plan["direction"]["review_reminder_id"] is None
@@ -790,13 +820,15 @@ class TestASourceCitedWasRead:
             cur.execute("UPDATE action_log SET started_at = %s WHERE id = %s", (at, handle.id))
         log.finish(handle, S.SUCCEEDED if status == "succeeded" else S.FAILED, summary.format(url=url))
 
-    def test_a_source_not_read_this_turn_is_not_cited(self, move, pg_user):
+    def test_a_source_not_read_this_turn_is_not_cited(self, assessed_move, pg_user):
+        move = assessed_move
         cited = {**STRATEGY, "sources": [{"url": "https://example.org/long-run-progression", "title": "Long run progression"}]}
         with pytest.raises(MalformedProposal, match="was not read this turn"):
             move.propose_plan(pg_user, plan={"direction": cited}, replace_week=False, now=T1)
         assert move.open_proposals(pg_user) == []
 
-    def test_a_source_read_this_turn_rides_the_card(self, move, pg_user, pg_database):
+    def test_a_source_read_this_turn_rides_the_card(self, assessed_move, pg_user, pg_database):
+        move = assessed_move
         url = "https://example.org/long-run-progression"
         self._read(pg_database, pg_user, url, T1 - timedelta(minutes=2))
         cited = {**STRATEGY, "sources": [{"url": url, "title": "Long run progression"}]}
@@ -805,7 +837,8 @@ class TestASourceCitedWasRead:
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
         assert move.get_plan(pg_user).plan["direction"]["sources"][0]["url"] == url
 
-    def test_a_read_long_ago_or_one_that_failed_does_not_count(self, move, pg_user, pg_database):
+    def test_a_read_long_ago_or_one_that_failed_does_not_count(self, assessed_move, pg_user, pg_database):
+        move = assessed_move
         url = "https://example.org/old"
         self._read(pg_database, pg_user, url, T1 - timedelta(hours=3))
         self._read(pg_database, pg_user, "https://example.org/failed", T1 - timedelta(minutes=1), status="failed")
@@ -838,7 +871,7 @@ class TestWhatWasDoneIsSaidByTheRecord:
             Step(text="Noted — I'll keep an eye on the calf. How is it today?")])
         assert text.startswith("Noted — I'll keep an eye on the calf. How is it today?")
         assert "✓ On your record (said): right calf — tightens on long runs" in text
-        assert "✓ Question held (asked): sore the day after?" in text
+        assert "❓ sore the day after?\n(It decides: decides the long run)" in text        # asked BY the record
 
     def test_a_claim_with_nothing_behind_it_is_denied_by_the_record(self, move, pg_user):
         """Independent review of 2ab22d8: the absence of a ✓ was not enough —
@@ -910,6 +943,8 @@ class TestReviewOf2ab22d8:
     def test_2_a_failed_direction_store_leaves_the_review_schedule_unchanged(self, pg_database, pg_user, monkeypatch):
         reminders = _Reminders()
         service = MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, reminders=reminders)
+        from harness import assessed
+        assessed(service, pg_user, T1 - timedelta(days=1))
         (first,) = service.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         service.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
         old_id = service.get_plan(pg_user).plan["direction"]["review_reminder_id"]
@@ -939,6 +974,8 @@ class TestReviewOf2ab22d8:
                 raise RuntimeError("reminders down")
         reminders = Broken()
         service = MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, reminders=reminders)
+        from harness import assessed
+        assessed(service, pg_user, T1 - timedelta(days=1))
         (held,) = service.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
         service.approve_proposal(pg_user, held.id, goal_id=None, now=T1)
         agreed = service.get_plan(pg_user).plan["direction"]
@@ -949,6 +986,10 @@ class TestReviewOf2ab22d8:
         (first,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
         move.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
         next_week = {"week": [{"date": "2026-03-16", "type": "easy", "detail": "25min"}]}
+        with pytest.raises(ReviewFirst):                                                  # the finished week first
+            move.propose_plan(pg_user, plan=next_week, replace_week=True, now=T1 + timedelta(days=5), reasoning="A new training week")
+        move.review(pg_user, first=date(2026, 3, 9), last=date(2026, 3, 12), intended="the first week", decision="carry on",
+                    now=T1 + timedelta(days=5))
         (second,) = move.propose_plan(pg_user, plan=next_week, replace_week=True,
                                      now=T1 + timedelta(days=5), reasoning="A new training week")
         move.approve_proposal(pg_user, second.id, goal_id=None, now=T1 + timedelta(days=5))
@@ -968,7 +1009,8 @@ class TestReviewOf2ab22d8:
         review = move.review(pg_user, first=date(2026, 3, 12), last=date(2026, 3, 12), intended="x", decision="y", now=T3)
         assert "Thu 12 Mar: planned long (50min, calf)" in review.record and "70min" not in review.record
 
-    def test_4_an_unreachable_source_cannot_be_cited_as_read(self, move, pg_user, pg_database):
+    def test_4_an_unreachable_source_cannot_be_cited_as_read(self, assessed_move, pg_user, pg_database):
+        move = assessed_move
         from harness import ScriptedModel, Step
         from trellis.core_actions import PostgresActionLog
         from trellis.core_model import SystemPrompt
@@ -992,7 +1034,8 @@ class TestReviewOf2ab22d8:
             move.propose_plan(pg_user, plan={"direction": {"what": "An approach", "sources": [{"url": url, "title": "Unread"}]}},
                               replace_week=False, now=now)
 
-    def test_4b_what_was_reached_is_the_logs_word_and_rides_the_card(self, move, pg_user, pg_database):
+    def test_4b_what_was_reached_is_the_logs_word_and_rides_the_card(self, assessed_move, pg_user, pg_database):
+        move = assessed_move
         from harness import ScriptedModel, Step
         from types import SimpleNamespace
         from trellis.core_actions import PostgresActionLog

@@ -701,6 +701,12 @@ def _script_knee() -> list[Step]:
                                                "text": "niggling on long runs for a month, sore the next morning; better, not gone",
                                                "replaces": _id_in(m.results_given[1][0].content),
                                                "because": "they said what the month was"}))),
+        Step(tools=(("move_update", lambda m: {"what": "assessment",
+                                               "capability": "four solid weeks in January; the engine is fine",
+                                               "limiter": "a right knee sore the morning after long runs, a month on",
+                                               "fit": "protect the knee: short, flat, easy; grow only when it is quiet",
+                                               "uncertain": "whether the knee is load or needs looking at",
+                                               "evidence": "entry:" + _id_in(m.results_given[-1][1].content)}),)),
         Step(text="That changes the read — the cut-back was the knee, so the long run is the thing to be careful with, "
                   "not the thing to bring back first."),
         Step(tools=(("move_get", {"what": "week"}),)),
@@ -954,7 +960,13 @@ def _script_capacity() -> list[Step]:
         Step(tools=(("move_update", {"what": "athlete", "basis": "said", "topic": "capacity",
                                      "text": "10k is comfortable any day; longer runs just not bothered with lately"}),
                     ("move_update", {"what": "athlete", "basis": "hypothesis", "topic": "capacity",
-                                     "text": "the 15k in January backs the 10k claim; recent 5ks are habit, not a ceiling"}),
+                                     "text": "the 15k in January backs the 10k claim; recent 5ks are habit, not a ceiling"}))),
+        Step(tools=(("move_update", lambda m: {"what": "assessment",
+                                               "capability": "10k comfortable by their word and January's 15k; recent runs short by choice",
+                                               "limiter": "no recent long run on record to confirm it",
+                                               "fit": "start from the 10k, confirm it once, then build toward race pace",
+                                               "uncertain": "whether 10k is as comfortable now as they say",
+                                               "evidence": "entry:" + _id_in(m.results_given[-1][0].content)}),
                     ("move_update", {"what": "plan", "reasoning": "You say 10k is comfortable and January's trail run says "
                                      "so too; the log since is short runs by choice. So the first week starts from the "
                                      "10km, not the short runs, with one run to show it, and nothing hard until it has.",

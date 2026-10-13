@@ -25,8 +25,8 @@ from trellis.core_actions import (
 )
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
 from trellis.domain_move_service import (
-    AmbiguousWorkout, BadSource, MalformedProposal, NoSuchEntry, NoSuchProposal, NoSuchQuestion, NoSuchWorkout,
-    ProposalNotOpen, TooLongText, whole_session_pace,
+    AmbiguousWorkout, AssessFirst, BadSource, MalformedProposal, NoSuchEntry, NoSuchProposal, NoSuchQuestion,
+    NoSuchWorkout, ProposalNotOpen, ReviewFirst, TooLongText, whole_session_pace,
 )
 
 _log = logging.getLogger(__name__)
@@ -100,12 +100,16 @@ MOVE_UPDATE_TOOL: dict = {
         "nothing is removed unless replace_week=true). "
         "what=athlete: one thing you now hold about them, with how you know it. A correction is a new entry "
         "that replaces the old one — nothing is edited in place. "
-        "what=question: something you still need to know that would change a decision — held so it is "
-        "not asked twice; an answer becomes an athlete entry in the same call. "
+        "what=question: HOW YOU ASK them something whose answer would change a decision. With asked=true it is "
+        "saved and put to them in one act — Trellis appends the question to your reply from the record, so write "
+        "the reasoning in your reply, not the question. It survives if they never answer; an answer becomes an "
+        "athlete entry in the same call. "
         "what=assessment: your current reading of them — capability, what limits progress, why the approach "
         "fits, what is unknown — with the evidence it rests on, named. Replaces the last; dated by Python. "
+        "A direction is not held without one. "
         "what=review: a stretch of training reviewed — what it was for, how they found it, what it supports "
         "or contradicts, what you decided (nothing is a decision). What happened is Python's record, attached. "
+        "A week beyond a finished stored week is not held until that week is reviewed; missing data is an honest entry. "
         "what=workout: their words on a recorded workout, any sport — how it felt, what the watch can't see; "
         "appends, never erases. The activity is never guessed: a day with several needs sport. Not synced yet: "
         "their words are kept, awaiting it. Result reports what's now stored — read it."
@@ -215,7 +219,7 @@ MOVE_UPDATE_TOOL: dict = {
             },
             "asked": {
                 "type": "boolean",
-                "description": "question, new: true when you put it to them this turn.",
+                "description": "question, new: true = ask it now. Trellis puts it to them after your reply; it is saved first.",
             },
             "id": {
                 "type": "string",
@@ -523,6 +527,10 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
             reasoning=str(input_dict.get("reasoning") or ""))
     except MalformedProposal as problem:
         return refused(f"Can't hold that as a proposal: {problem}. It has to be storable exactly as shown.")
+    except ReviewFirst as problem:
+        return refused(f"Not held — {problem}.", prerequisite=True)
+    except AssessFirst as problem:
+        return refused(f"Not held — {problem}.", prerequisite=True)
     except TooLongText as problem:
         return refused(f"Can't hold that: {problem}. Shorter — the sessions carry the detail.")
     except Exception:
@@ -753,9 +761,14 @@ def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_ser
         except Exception:
             _log.warning("move_update question failed", exc_info=True)
             return unknown("Holding that question hit an error part-way — read move_get athlete before saying which.")
-        state = "asked today" if held.status == "asked" else "not asked yet — ask when it matters"
-        return done(f"Held ({state}): {held.need} (id {held.id}). Why: {held.why}",
-                    confirm=f"Question held ({'asked' if held.status == 'asked' else 'to ask'}): {held.need}")
+        if held.status == "asked":
+            # Asking IS this: the question is saved and put to them by Trellis, in
+            # one act — after the reply, in the record's own words. Don't write it again.
+            return done(f"Held and PUT TO THEM (id {held.id}): {held.need}. Why: {held.why}\n"
+                        "Trellis appends the question to your reply, from the record — don't repeat it.",
+                        beside=Beside(closing=f"❓ {held.need}\n(It decides: {held.why})"))
+        return done(f"Held (not asked yet — ask when it matters): {held.need} (id {held.id}). Why: {held.why}",
+                    confirm=f"Question held (to ask): {held.need}")
     status = str(input_dict.get("status") or "").strip().lower()
     if not status:
         return refused("With id, status is required: asked, answered, deferred, dropped or open.")
