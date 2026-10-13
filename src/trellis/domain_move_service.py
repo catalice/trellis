@@ -92,6 +92,31 @@ class NoSuchQuestion(LookupError):
     """No question with that id for this person."""
 
 
+@dataclass(frozen=True)
+class TimeToGoal:
+    """How long is actually left before a dated goal. Python's sum, not the model's."""
+    title: str
+    on: date
+    days: int                  # negative once it has passed
+    weeks: int                 # whole weeks of those days
+    extra_days: int
+
+
+@dataclass(frozen=True)
+class Progression:
+    """A progression the model claimed, and what the arithmetic says of it.
+    from_km to to_km, growing by per_week_pct or per_week_km each week.
+    weeks_needed is how many weekly steps it takes; fits says whether that is
+    inside the weeks left to the goal (None when no dated goal)."""
+    from_km: float
+    to_km: float
+    per_week_pct: float | None
+    per_week_km: float | None
+    weeks_needed: int
+    weeks_left: int | None
+    fits: bool | None
+
+
 class NoSuchWorkout(LookupError):
     """The day has activities, but none of the sport named (not synced yet?)."""
     def __init__(self, sport: str, that_day: list) -> None:
@@ -118,10 +143,11 @@ _PHASES = {"warmup": "warmup", "work": "work", "recovery": "rest/recovery", "coo
 
 
 def _of_its_kind(proposal: PlanProposal) -> dict:
-    """What a press on this proposal may store: a week stores no direction, an
-    agreement stores no week — whatever else the record happens to hold."""
+    """What a press on this proposal may store: a direction stores the
+    direction alone; a week stores no direction — and nothing its card
+    did not show."""
     if proposal.kind == "direction":
-        return {k: v for k, v in proposal.plan.items() if k != "week"}
+        return {"direction": proposal.plan.get("direction")}
     return {k: v for k, v in proposal.plan.items() if k != "direction"}
 
 
@@ -139,6 +165,36 @@ def _capped(what: str, text: Any, limit: int) -> str | None:
     return cleaned
 
 
+def _progression_claim(raw: Any) -> dict | None:
+    """The numbers a direction rests on, as sent. None when none were.
+    MalformedProposal when they were sent and can't be read."""
+    if raw in (None, "", {}):
+        return None
+    if not isinstance(raw, dict):
+        raise MalformedProposal('progression is {"from_km": .., "to_km": .., "per_week_pct": .. or "per_week_km": ..}')
+    try:
+        start, end = float(raw.get("from_km")), float(raw.get("to_km"))
+        pct = float(raw["per_week_pct"]) if raw.get("per_week_pct") not in (None, "") else None
+        km = float(raw["per_week_km"]) if raw.get("per_week_km") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise MalformedProposal("progression needs numbers: from_km, to_km, and per_week_pct or per_week_km")
+    if start <= 0 or end <= 0 or (pct is None and km is None) or (pct is not None and pct <= 0) or (km is not None and km <= 0):
+        raise MalformedProposal("progression needs from_km and to_km above zero and one positive weekly step")
+    return {"from_km": start, "to_km": end, "per_week_pct": pct, "per_week_km": km}
+
+
+def weeks_to_grow(start: float, end: float, *, pct: float | None = None, km: float | None = None) -> int:
+    """Weekly steps from start to end, growing by pct percent or km each week.
+    0 when end is already reached. Capped so a tiny step can't spin."""
+    if end <= start:
+        return 0
+    weeks, now = 0, start
+    while now < end and weeks < 520:
+        now = now * (1 + pct / 100) if pct is not None else now + km
+        weeks += 1
+    return weeks
+
+
 def _direction(raw: Any) -> dict | None:
     """What was agreed about the approach — the strategy: what, why it fits
     this athlete and goal, the current emphasis, what evidence would make it
@@ -151,7 +207,8 @@ def _direction(raw: Any) -> dict | None:
                                 '"reconsider": ..., "revisit": "YYYY-MM-DD"}')
     held = {"what": str(raw["what"]).strip(), "why": str(raw.get("why") or "").strip() or None,
             "emphasis": str(raw.get("emphasis") or "").strip() or None,
-            "reconsider": str(raw.get("reconsider") or "").strip() or None, "revisit": None}
+            "reconsider": str(raw.get("reconsider") or "").strip() or None, "revisit": None,
+            "progression": _progression_claim(raw.get("progression"))}
     if raw.get("revisit"):
         try:
             held["revisit"] = date.fromisoformat(str(raw["revisit"])).isoformat()
@@ -224,6 +281,30 @@ class MoveService:
     # the week is HELD as a proposal, they are shown the record itself, and the
     # only thing that stores it is their press of the button under it.
 
+    def time_to_goals(self, user_id: UUID, *, now: datetime) -> list[TimeToGoal]:
+        """How long is left to each dated training goal, on their clock."""
+        today = now.astimezone(self._tz).date()
+        found = []
+        for goal in self._goals.list_training_goals(user_id):
+            if getattr(goal, "target_date", None):
+                days = (goal.target_date - today).days
+                found.append(TimeToGoal(title=goal.title, on=goal.target_date, days=days,
+                                        weeks=days // 7 if days >= 0 else -((-days) // 7), extra_days=abs(days) % 7))
+        return found
+
+    def check_progression(self, user_id: UUID, direction: dict, *, now: datetime) -> Progression | None:
+        """What the arithmetic says of the progression a direction claims.
+        None when it claims none. The weeks left are to the nearest dated goal."""
+        claim = direction.get("progression") if direction else None
+        if not claim:
+            return None
+        needed = weeks_to_grow(claim["from_km"], claim["to_km"], pct=claim["per_week_pct"], km=claim["per_week_km"])
+        ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
+        left = min(t.weeks for t in ahead) if ahead else None
+        return Progression(from_km=claim["from_km"], to_km=claim["to_km"], per_week_pct=claim["per_week_pct"],
+                           per_week_km=claim["per_week_km"], weeks_needed=needed, weeks_left=left,
+                           fits=(needed <= left) if left is not None else None)
+
     def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime,
                      reasoning: str | None = None) -> list[PlanProposal]:
         """Held exactly as it will be stored. Storing merges BY DATE, so two
@@ -250,10 +331,22 @@ class MoveService:
         direction = _direction(plan.get("direction"))
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
+        if direction is not None:
+            # A progression that does not fit the time left is not put to them.
+            # Python's arithmetic, the model's numbers: it re-proposes with ones that fit.
+            sums = self.check_progression(user_id, direction, now=now)
+            if sums is not None:
+                direction["progression"] = {**direction["progression"], "weeks_needed": sums.weeks_needed}
+            if sums is not None and sums.fits is False:
+                step = f"{sums.per_week_pct:g}% a week" if sums.per_week_pct is not None else f"{sums.per_week_km:g}km a week"
+                raise MalformedProposal(
+                    f"the progression doesn't fit the time: {sums.from_km:g}km to {sums.to_km:g}km at {step} takes "
+                    f"{sums.weeks_needed} weeks and the goal is {sums.weeks_left} weeks away. Change the numbers, "
+                    "or make the target provisional and say what it rests on")
         if not seen and replace_week:
             raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
                                     "session. Send it without replace_week, or send the week you mean")
-        rest = {k: v for k, v in plan.items() if k not in ("week", "direction")}
+        rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning")}
         made = []
         if seen:
             made.append(self._repo.save_proposal(PlanProposal(
@@ -261,8 +354,9 @@ class MoveService:
                 replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
             )))
         if direction is not None:
+            # A direction card shows the direction. That is all its press may store.
             made.append(self._repo.save_proposal(PlanProposal(
-                id=uuid4(), user_id=user_id, plan={**({} if seen else rest), "direction": direction},
+                id=uuid4(), user_id=user_id, plan={"direction": direction},
                 replace_week=False, status="open", created_at=now, kind="direction",
             )))
         return made
@@ -293,7 +387,10 @@ class MoveService:
         if week and all(date.fromisoformat(str(s["date"])) < today for s in week):
             self._repo.resolve_proposal(proposal.id, "withdrawn", now)
             raise ProposalNotOpen("out of date — every day in it has passed")
+        # What a press stores is what its card showed: a direction card shows the
+        # direction; a week card shows the sessions and the reasoning on it.
         agreed = _of_its_kind(proposal)
+        agreed.pop("reasoning", None)
         if proposal.kind == "week" and proposal.reasoning:
             agreed["reasoning"] = proposal.reasoning
         record = self._merged(user_id, plan=agreed, baseline=None, goal_id=goal_id,
@@ -440,8 +537,10 @@ class MoveService:
                       resolution: str | None = None, until: date | None = None,
                       topic: str | None = None) -> tuple[CoachQuestion, AthleteEntry | None]:
         """asked / answered / deferred / dropped / open. An answer is their
-        words read by the coach: it becomes a 'said' athlete entry, linked, in
-        the same call — one act, not two to forget."""
+        words read by the coach: it becomes a 'said' athlete entry, linked, and
+        the question is resolved — ONE transaction, so neither exists without
+        the other. The same answer again changes nothing (a retry). A different
+        answer supersedes the earlier one, with why: never two live."""
         found = self._repo.get_question(user_id, question_id)
         if found is None:
             raise NoSuchQuestion(str(question_id))
@@ -449,23 +548,35 @@ class MoveService:
             raise ValueError("status must be open, asked, answered, deferred or dropped")
         today = now.astimezone(self._tz).date()
         said = _capped("resolution", resolution, _ENTRY_WORDS)
-        entry = None
-        if status == "answered":
-            if said is None:
-                raise ValueError("answered needs resolution — their answer, as you read it")
-            # No topic given: the question's need, cut to a label. The whole need stays on the question.
-            label = topic or " ".join(found.need.split()[:_TOPIC_WORDS])
-            entry = self.note_athlete(user_id, basis="said", topic=label, text=said, now=now)
         if status == "deferred" and until is None:
             raise ValueError("deferred needs until — the day to raise it again")
+        if status != "answered":
+            moved = CoachQuestion(
+                id=found.id, user_id=user_id, need=found.need, why=found.why, status=status,
+                created_at=found.created_at, updated_at=now,
+                asked_on=today if status == "asked" else found.asked_on,
+                until=until if status == "deferred" else None,
+                resolution=said if status in ("deferred", "dropped") else None,
+                entry_id=found.entry_id)
+            return self._repo.save_question(moved), None
+        if said is None:
+            raise ValueError("answered needs resolution — their answer, as you read it")
+        previous = self._repo.get_entry(user_id, found.entry_id) if found.entry_id else None
+        if found.status == "answered" and previous is not None and previous.status == "live" and previous.text == said:
+            return found, previous                                  # the same answer again: nothing to do
+        # No topic given: the question's need, cut to a label. The whole need stays on the question.
+        label = _capped("topic", topic, _TOPIC_WORDS) or " ".join(found.need.split()[:_TOPIC_WORDS])
+        replaces = previous.id if previous is not None and previous.status == "live" else None
+        entry = AthleteEntry(
+            id=uuid4(), user_id=user_id, basis="said", topic=label, text=said, noted_on=today, created_at=now,
+            supersedes=replaces, because="they answered again" if replaces else None)
         moved = CoachQuestion(
-            id=found.id, user_id=user_id, need=found.need, why=found.why, status=status,
-            created_at=found.created_at, updated_at=now,
-            asked_on=today if status == "asked" else found.asked_on,
-            until=until if status == "deferred" else None,
-            resolution=said if status in ("answered", "deferred", "dropped") else None,
-            entry_id=entry.id if entry else None)
-        return self._repo.save_question(moved), entry
+            id=found.id, user_id=user_id, need=found.need, why=found.why, status="answered",
+            created_at=found.created_at, updated_at=now, asked_on=found.asked_on, until=None,
+            resolution=said, entry_id=entry.id)
+        self._repo.answer_question(moved, entry)
+        self._project_plan(user_id)
+        return moved, self._repo.get_entry(user_id, entry.id) or entry
 
     # -- completed runs (the coach plans the next from the last) ---------------
 

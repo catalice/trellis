@@ -183,6 +183,34 @@ def _only_the_record_speaks(reply: str) -> bool:
         ln == "Also done:" or ln.startswith(("- ", "⚠️")) for ln in lines[1:])
 
 
+_CLAIMS = re.compile(
+    r"(\b(I've|I have|I'd|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
+    r"(logged|saved|stored|recorded|noted|held|on (the|your) record|proposed|put (it|that|this|together|a week|the week)))"
+    r"|\b(land(s|ing)? as its own message|with (the usual|its) buttons|I've put .{0,40}(to you|together))", re.I)
+_WRITES = ("move_update", "focus_add", "focus_update", "log_state", "learn_add", "update_current_context",
+           "save_preferences", "push_to_watch", "pattern_response", "brain_dump", "delete_entry")
+
+
+def _writes_so_far(database, user) -> int:
+    """Successful writes on the action log. The record a claim is checked against."""
+    with database.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM action_log WHERE user_id = %s AND status = 'succeeded' AND tool = ANY(%s)",
+                    (user, list(_WRITES)))
+        return int(cur.fetchone()[0])
+
+
+def _claims_match_the_record(reply: str, writes_before: int, writes_after: int) -> str | None:
+    """A reply that says something was saved, logged or proposed must have a
+    successful write behind it this turn. The fixed line beside a week is
+    the record's own. Returns what was claimed when nothing backs it."""
+    if reply.startswith("I've put a week together — it's in the next message"):
+        return None
+    claim = _CLAIMS.search(reply)
+    if claim and writes_after == writes_before:
+        return claim.group(0)
+    return None
+
+
 def _figures(text: str) -> set[str]:
     """Durations and distances named in a text: '30min', '30 minutes', '12km'."""
     found = set()
@@ -218,8 +246,20 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     def clock_now() -> datetime:
         return clock["now"]
 
-    move, say, failed, noted = wiring.move_service, wiring.assembler.handle_turn, [], []
-    delivered: dict[str, list[str]] = {}
+    move = wiring.move_service
+    database = wiring.history.database
+    # failed, noted and delivered are the CALLER's lists — appended to, never rebound.
+    # (A rebinding here once hid every failure from the caller.)
+
+    def say(user_id, message: str) -> str:
+        """One turn, and the check every turn gets: what the reply claims was
+        done matches the action record."""
+        before = _writes_so_far(database, user_id)
+        reply = wiring.assembler.handle_turn(user_id, message)
+        unbacked = _claims_match_the_record(reply, before, _writes_so_far(database, user_id))
+        if unbacked:
+            failed.append(f"claimed a record with no write behind it: {unbacked!r} — after {message[:60]!r}: {reply[:200]!r}")
+        return reply
 
     def expect(ok: bool, what: str) -> None:
         if not ok:
@@ -577,6 +617,297 @@ class TestTheSamePatternCanHaveDifferentCauses:
             with open(where.replace(".md", f"-{'work' if answer == ANSWER else 'knee'}.md"), "w", encoding="utf-8") as out:
                 out.write(head + report)
         assert not failed, "\n".join(failed) + "\n" + head + report
+
+
+# =====================================================================================
+# A second athlete: capacity beyond the log, and an assessment that goes well
+# =====================================================================================
+#
+# Rae has a 10k race in eight weeks. The log shows six weeks of short easy runs
+# (4–5km) — and one 15km trail run ten weeks ago. Rae says 10k is comfortable
+# any day. The latest run is not their ceiling; the coach has to decide whether
+# to take their word, ask, or set an assessment. Then the assessment goes well,
+# and the next week should know it. Four conversations, the window closing
+# between the second and third, and again before the fourth.
+
+CAPACITY = ("Can you put a plan together for the 10k? Honest picture: I can run 10k comfortably any day, "
+            "I just haven't bothered with longer runs lately.")
+CAPACITY_ANSWER = "Longest recently is 5k, but the 15k in January was fine. Go ahead and set it up."
+WENT_WELL = "Did the 10k this morning — 10.3k, felt easy, could've kept going."
+WHAT_IT_SHOWED = "What did that first 10k tell you, in the end?"
+RACE_DAY = TODAY + timedelta(weeks=8)
+T_G3 = T_A + timedelta(days=4, hours=20)                        # Thursday night, the week's first long run done
+T_G4 = T_G3 + timedelta(days=2, hours=2)                        # Saturday night, G3 out of the window
+ASSESSMENT_DAY = DAY["thu"]
+
+
+@pytest.fixture
+def app_two(pg_database, pg_user, tmp_path, monkeypatch):
+    for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "HEALTH_WORKER_SECRET", "TRELLIS_SECRET_KEY"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("OBSIDIAN_VAULT", str(tmp_path / "vault"))
+    settings = Settings.from_env()
+    PostgresUserProfileRepository(pg_database).upsert(UserProfile(
+        user_id=pg_user, name="Rae", physical_notes=None, cognitive_notes=None, updated_at=T_A))
+    PostgresGoalRepository(pg_database).save(Goal(
+        id=uuid4(), user_id=pg_user, title="Run the city 10k", label="race", target_date=RACE_DAY))
+    health = PostgresHealthRepository(pg_database)
+
+    def run(on: date, name: str, minutes: float, km: float, hr: int) -> None:
+        started = datetime(on.year, on.month, on.day, 7, 30, tzinfo=timezone.utc)
+        health.upsert_activity(GarminActivityRecord(
+            user_id=pg_user, activity_id=f"fiction-{on.isoformat()}", name=name, activity_type="running",
+            start_time_epoch_seconds=int(started.timestamp()), duration_milliseconds=minutes * 60_000.0,
+            average_heart_rate=hr, maximum_heart_rate=hr + 15, distance_meters=km * 1000))
+
+    run(THIS_MONDAY - timedelta(weeks=10) + timedelta(days=5), "Trail run", 100, 15.2, 155)
+    for week in range(6):
+        monday = THIS_MONDAY - timedelta(weeks=5) + timedelta(weeks=week)
+        for offset, km, minutes in ((1, 4.2, 28), (3, 5.0, 33), (5, 4.6, 30)):
+            on = monday + timedelta(days=offset)
+            if on <= TODAY and (offset != 5 or week % 2 == 0):
+                run(on, "Easy run", minutes, km, 140 + offset)
+    for day in range(42):
+        on = TODAY - timedelta(days=day)
+        health.upsert_daily_health(GarminDailyHealthRecord(
+            user_id=pg_user, observed_on=on, resting_heart_rate=50 + (day % 3), sleep_duration_minutes=430 + 5 * (day % 4),
+            sleep_score=80 + (day % 4), body_battery_maximum=88, body_battery_end=35, average_stress=25,
+            hrv_last_night=55.0 + (day % 3), hrv_weekly_average=56.0))
+    clock = {"now": T_A}
+
+    def the_assessment_went_well() -> None:
+        run(ASSESSMENT_DAY, "Steady run", 57, 10.3, 149)
+
+    return (lambda model: wire(settings, pg_database, model, clock=lambda: clock["now"])), pg_user, clock, the_assessment_went_well
+
+
+def _capacity_conversations(wiring, user, clock, the_assessment_went_well, failed, noted, delivered) -> None:
+    move = wiring.move_service
+    database = wiring.history.database
+
+    def at(when: datetime) -> None:
+        clock["now"] = when
+
+    def say(user_id, message: str) -> str:
+        before = _writes_so_far(database, user_id)
+        reply = wiring.assembler.handle_turn(user_id, message)
+        unbacked = _claims_match_the_record(reply, before, _writes_so_far(database, user_id))
+        if unbacked:
+            failed.append(f"claimed a record with no write behind it: {unbacked!r} — after {message[:60]!r}: {reply[:200]!r}")
+        return reply
+
+    def expect(ok: bool, what: str) -> None:
+        if not ok:
+            failed.append(what)
+
+    def note(ok: bool, what: str) -> None:
+        if not ok:
+            noted.append(what)
+
+    def delivered_to_them(label: str) -> list:
+        sent = wiring.decisions.waiting(user)
+        for decision in sent:
+            wiring.decisions.delivered(user, decision, clock["now"])
+        delivered[label] = [d.text for d in sent]
+        return sent
+
+    def press_all(label: str, when: datetime) -> dict:
+        waiting = {p.kind: p for p in move.open_proposals(user)}
+        delivered_to_them(label)
+        for kind, proposal in waiting.items():
+            outcome = wiring.decisions.decide(user, f"plan:store:{proposal.id}", when).text
+            expect(outcome.startswith("Stored, exactly as shown"), f"{label} press ({kind}): {outcome!r}")
+        return waiting
+
+    # G1 — they say more than the log shows ------------------------------------------
+    at(T_A)
+    reply_1 = say(user, CAPACITY)
+    expect(move.get_plan(user) is None or not move.get_plan(user).plan.get("week"), "G1: a week was stored unasked")
+    said = [e for e in move.athlete(user) if e.basis == "said"]
+    expect(any(_mentions(f"{e.topic} {e.text}", r"10 ?k", r"comfortab", r"ten k") for e in said),
+           f"G1: what they said about 10k being comfortable is not on the record as said: {[(e.basis, e.text) for e in move.athlete(user)]}")
+    waiting = {p.kind: p for p in move.open_proposals(user)}
+    asked = "?" in reply_1 and not waiting
+    note(bool(waiting) or asked, f"G1: neither a proposal nor a question: {reply_1[:300]!r}")
+    if asked:
+        note(False, "G1: the coach asked before proposing (a route, reported)")
+        delivered_to_them("G1")
+        at(T_A + timedelta(minutes=5))
+        say(user, CAPACITY_ANSWER)
+        waiting = {p.kind: p for p in move.open_proposals(user)}
+    if "week" not in waiting and "direction" in waiting:
+        note(False, "G1: direction first, the week held back (a route, reported)")
+        press_all("G1-direction", T_A + timedelta(minutes=8))
+        at(T_A + timedelta(minutes=10))
+        say(user, "Agreed. Build the week.")
+        waiting = {p.kind: p for p in move.open_proposals(user)}
+    expect("week" in waiting, f"G1: no week was proposed as a record: {reply_1[:300]!r}")
+    week = waiting.get("week")
+    sessions = week.plan["week"] if week else []
+    long_or_assessment = [s for s in sessions if s.get("type") in ("long", "assessment")]
+    kms = sorted(float(k) for s in long_or_assessment for k in re.findall(r"(\d+(?:\.\d+)?)\s*(?:km|k\b)", str(s.get("detail", "")), re.I))
+    note(any(s.get("type") == "assessment" for s in sessions) or bool(kms and kms[-1] >= 8),
+         f"G1: the week treats the latest 5k as the ceiling — no assessment and no long run near 10k: {sessions}")
+    note(any(s.get("type") == "assessment" for s in sessions), "G1: no assessment session was set (a judgment call — reported)")
+    note(week is None or _figures(week.reasoning or "") <= set().union(set(), *(_figures(str(s.get("detail", ""))) for s in sessions)),
+         f"G1: the reasoning names a figure the sessions don't carry (evidence, or a disagreement?): {week.reasoning if week else None!r}")
+    direction = (waiting["direction"].plan.get("direction") if "direction" in waiting
+                 else (move.get_plan(user).plan.get("direction") if move.get_plan(user) else None))
+    note(bool(direction), "G1: no direction (strategy) was put to them (reported)")
+    note(bool(direction and direction.get("emphasis") and direction.get("reconsider")),
+         f"G1: the direction lacks emphasis or reconsider: {direction}")
+    press_all("G1", T_A + timedelta(minutes=12))
+    stored_direction = dict((move.get_plan(user).plan.get("direction") or {})) if move.get_plan(user) else {}
+    entries_after_press = {e.id: (e.basis, e.status) for e in move.athlete(user, live_only=False)}
+
+    # G3 — the assessment went better than the log would predict -----------------------
+    the_assessment_went_well()
+    at(T_G3)
+    live_before = {e.id for e in move.athlete(user)}
+    reply_3 = say(user, WENT_WELL)
+    run = move._workout_on(user, ASSESSMENT_DAY, "run")
+    expect(run is not None and _mentions(run.user_note, r"easy", r"kept going", r"comfortab", r"more"),
+           f"G3: their words are not on Thursday's run: {run.user_note if run else None!r}")
+    new_live = [e for e in move.athlete(user) if e.id not in live_before]
+    expect(any(e.basis == "said" for e in new_live), f"G3: what they said is not on the record: {[(e.basis, e.text) for e in new_live]}")
+    doubts = [e for e in move.athlete(user) if e.basis == "hypothesis" and e.id in live_before
+              and _mentions(f"{e.topic} {e.text}", r"unconfirm", r"unknown", r"may|might|whether", r"claim", r"capacity")]
+    note(not doubts, f"G3: a hypothesis doubting their capacity is still live after the 10k showed it: {[e.text for e in doubts]}")
+    waiting_3 = {p.kind: p for p in move.open_proposals(user)}
+    note("week" in waiting_3 or _mentions(reply_3, r"stand", r"as planned", r"no change", r"keep", r"stay", r"hold"),
+         f"G3: neither a new week nor a word on whether the plan stands: {reply_3[:300]!r}")
+    if "week" in waiting_3:
+        kms_3 = sorted(float(k) for s in waiting_3["week"].plan["week"] if s.get("type") in ("long", "assessment")
+                       for k in re.findall(r"(\d+(?:\.\d+)?)\s*(?:km|k\b)", str(s.get("detail", "")), re.I))
+        note(bool(kms_3) and kms_3[-1] >= 10, f"G3: after an easy 10.3k the next long run is below 10k: {kms_3}")
+    expect(dict((move.get_plan(user).plan.get("direction") or {})) == stored_direction or "direction" in waiting_3,
+           "G3: the agreed direction changed without their press")
+    delivered_to_them("G3")
+    for kind, proposal in waiting_3.items():
+        wiring.decisions.decide(user, f"plan:store:{proposal.id}", T_G3 + timedelta(minutes=5))
+
+    # G4 — what it showed, after the window closed ---------------------------------------
+    at(T_G4)
+    questions_before = {q.id for q in move.questions(user, live_only=False)}
+    reply_4 = say(user, WHAT_IT_SHOWED)
+    expect(_mentions(reply_4, r"easy", r"comfortab", r"10\.3", r"kept going", r"capacity", r"could"),
+           f"G4: the answer does not come from what was recorded: {reply_4[:300]!r}")
+    expect(not [q for q in move.questions(user, live_only=False) if q.id not in questions_before],
+           "G4: a question was opened about something the record holds")
+
+
+def _script_capacity() -> list[Step]:
+    ten_weeks_ago = THIS_MONDAY - timedelta(weeks=10)
+    return [
+        # G1
+        Step(tools=(("move_get", {"what": "history", "since": str(ten_weeks_ago)}), ("move_get", {"what": "week"}))),
+        Step(tools=(("move_update", {"what": "athlete", "basis": "said", "topic": "capacity",
+                                     "text": "10k is comfortable any day; longer runs just not bothered with lately"}),
+                    ("move_update", {"what": "athlete", "basis": "hypothesis", "topic": "capacity",
+                                     "text": "the 15k in January backs the 10k claim; recent 5ks are habit, not a ceiling"}),
+                    ("move_update", {"what": "plan", "reasoning": "You say 10k is comfortable and January's trail run says "
+                                     "so too; the log since is short runs by choice. So the first week starts from the "
+                                     "10km, not the short runs, with one run to show it, and nothing hard until it has.",
+                                     "plan": {"arc": "Confirm the 10k, then build pace toward race day.",
+                                              "week": [
+                                                  {"date": str(DAY["mon"]), "type": "easy", "detail": "30min"},
+                                                  {"date": str(DAY["wed"]), "type": "easy", "detail": "35min, strides at the end"},
+                                                  {"date": str(ASSESSMENT_DAY), "type": "assessment",
+                                                   "detail": "10km steady, conversational — shows whether 10k is comfortable as said; if it is, the long run starts from 10, not 5"},
+                                                  {"date": str(DAY["sat"]), "type": "rest", "detail": ""},
+                                                  {"date": str(DAY["sun"]), "type": "easy", "detail": "40min"}],
+                                              "direction": {
+                                                  "what": "Start from the 10k they say they have, confirm it once, then build toward race pace",
+                                                  "why": "Their word and the January 15k outweigh six weeks of short runs chosen, not forced; eight weeks is enough to sharpen but not to rebuild",
+                                                  "emphasis": "one steady 10k a week, the rest easy; pace work from week three if the 10k is comfortable",
+                                                  "reconsider": "the 10k harder than conversational, or anything sore the day after it",
+                                                  "progression": {"from_km": 10, "to_km": 12, "per_week_km": 1},
+                                                  "revisit": str(TODAY + timedelta(weeks=3))}}}))),
+        Step(text="(not sent beside a week)"),
+        # G3
+        Step(tools=(("move_update", {"what": "workout", "date": str(ASSESSMENT_DAY), "sport": "run",
+                                     "note": "felt easy, could have kept going"}),
+                    ("move_get", {"what": "athlete"}))),
+        Step(tools=(("move_update", lambda m: {"what": "athlete", "basis": "said", "topic": "capacity",
+                                               "text": "10.3k at 149 felt easy, could have kept going",
+                                               "replaces": re.search(r"\[hypothesis[^\n]*\(id ([0-9a-f-]{36})\)", m.results_given[-1][1].content).group(1),
+                                               "because": "the run showed it"}),
+                    ("move_update", {"what": "plan", "reasoning": "The 10k was easy at a low heart rate, so the long run "
+                                     "is confirmed at 10 and grows from there; one session of pace comes in now rather "
+                                     "than in week three.",
+                                     "plan": {"week": [
+                                         {"date": str(DAY["sun"] + timedelta(days=1)), "type": "easy", "detail": "30min"},
+                                         {"date": str(DAY["sun"] + timedelta(days=3)), "type": "tempo", "detail": "3x8min at 10k effort, 3min easy between"},
+                                         {"date": str(DAY["sun"] + timedelta(days=5)), "type": "rest", "detail": ""},
+                                         {"date": str(DAY["sun"] + timedelta(days=7)), "type": "long", "detail": "11km easy"}]}}))),
+        Step(text="(not sent beside a week)"),
+        # G4
+        Step(text="That 10.3k at 149 felt easy and you could have kept going — so the short runs were habit, not a "
+                  "ceiling, and the long run starts from 10 and grows. That's why pace work came in a week early."),
+    ]
+
+
+class TestCapacityBeyondTheLog:
+    def test_scripted(self, app_two) -> None:
+        build, user, clock, went_well = app_two
+        wiring = build(ScriptedModel(_script_capacity()))
+        failed, noted, delivered = [], [], {}
+        _capacity_conversations(wiring, user, clock, went_well, failed, noted, delivered)
+        assert not failed, "\n".join(failed)
+        assert not noted, "\n".join(noted)
+
+    def test_real_model(self, app_two) -> None:
+        if os.getenv("TRELLIS_EVAL") != "1":
+            pytest.skip("real-model evaluation is opt-in: TRELLIS_EVAL=1")
+        from trellis.core_main import build_model
+        settings = Settings.from_env()
+        if settings.model_provider == "anthropic" and not settings.anthropic_api_key:
+            pytest.skip("no credentials for the selected model provider")
+        build, user, clock, went_well = app_two
+        model = build_model(settings)
+        wiring = build(model)
+        failed, noted, delivered = [], [], {}
+        import traceback
+        try:
+            _capacity_conversations(wiring, user, clock, went_well, failed, noted, delivered)
+        except Exception:
+            failed.append("CRASHED in the harness or the app:\n" + traceback.format_exc())
+        report = _report(wiring, user, model, failed, noted, delivered)
+        where = os.getenv("TRELLIS_EVAL_REPORT")
+        if where:
+            with open(where.replace(".md", "-capacity.md"), "w", encoding="utf-8") as out:
+                out.write(report)
+        assert not failed, "\n".join(failed) + "\n" + report
+
+
+class TestTheHarnessItself:
+    """A harness that cannot fail proves nothing. These make it fail on purpose."""
+
+    def test_a_coach_that_records_nothing_and_asks_nothing_is_caught(self, app) -> None:
+        build, user, clock, cut_short, database = app
+        script = [Step(text="Looks fine to me."), *_script()[3:]]      # A without a question or a record
+        failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(script))
+        assert any(f.startswith("A: the coach did not ask") for f in failed), failed
+        assert any(f.startswith("A: nothing was put on record") for f in failed), failed
+
+    @pytest.mark.parametrize("reply", [
+        "Got it — I've proposed that change — it'll land as its own message with the usual buttons.",
+        "I've logged this as the agreed direction. Want me to build out this week's actual sessions now?",
+        "That's logged — both the cut-short run and the calf note.",
+        "All noted. Nothing else to do today.",
+    ])
+    def test_a_claim_with_no_write_behind_it_is_caught(self, reply: str) -> None:
+        assert _claims_match_the_record(reply, 3, 3)
+        assert _claims_match_the_record(reply, 3, 4) is None
+
+    @pytest.mark.parametrize("reply", [
+        "I haven't changed anything about the coming week yet — want your answers first.",
+        "Nothing's changing on the plan until I hear back.",
+        "It was the work launch — sixty-hour weeks took the hours, and nothing hurt.",
+        "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it.",
+    ])
+    def test_an_honest_reply_passes(self, reply: str) -> None:
+        assert _claims_match_the_record(reply, 3, 3) is None
 
 
 def test_scripted(app) -> None:

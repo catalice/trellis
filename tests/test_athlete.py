@@ -383,3 +383,153 @@ class TestTheBaselineIsKeptAsUnknown:
         assert kept.noted_on == date(2026, 2, 1)
         assert repo.entries(other, live_only=True) == []
         assert repo.get(uid).baseline == "Z2 around 7:00/km; longest recent run 12km"   # the column is not wiped
+
+
+class TestReviewFindings13Oct:
+    """Each of these is a defect an independent review found in the first cut."""
+
+    def test_answering_saves_the_answer_and_resolves_the_question_as_one(self, move, pg_user, pg_database, monkeypatch):
+        """A failure between the two writes used to leave an answer with no
+        resolved question, or a resolved question with no answer."""
+        held = move.hold_question(pg_user, need="longest run last year", why="sets the long run's start", now=T1, asked=True)
+        repo = move._repo
+        real = repo.answer_question
+
+        def breaks(question, entry):
+            raise RuntimeError("the lights went out")
+        monkeypatch.setattr(repo, "answer_question", breaks)
+        with pytest.raises(RuntimeError):
+            move.move_question(pg_user, held.id, status="answered", now=T2, resolution="about 14km")
+        assert move.athlete(pg_user) == [] and move.question(pg_user, held.id).status == "asked"
+        monkeypatch.setattr(repo, "answer_question", real)
+        # And the real write is one transaction: a question the row can't resolve leaves no entry
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM coach_questions WHERE id = %s", (held.id,))
+        from trellis.domain_move_models import AthleteEntry, CoachQuestion
+        gone = CoachQuestion(id=held.id, user_id=pg_user, need="x", why="y", status="answered", created_at=T1,
+                             updated_at=T2, resolution="about 14km")
+        orphan = AthleteEntry(id=uuid4(), user_id=pg_user, basis="said", topic="t", text="about 14km",
+                              noted_on=T2.date(), created_at=T2)
+        with pytest.raises(LookupError):
+            repo.answer_question(gone, orphan)
+        assert move.entry(pg_user, orphan.id) is None
+
+    def test_the_same_answer_again_changes_nothing(self, move, pg_user):
+        held = move.hold_question(pg_user, need="longest run last year", why="sets the long run's start", now=T1, asked=True)
+        first, entry = move.move_question(pg_user, held.id, status="answered", now=T2, resolution="about 14km")
+        again, same = move.move_question(pg_user, held.id, status="answered", now=T3, resolution="about 14km")
+        assert same.id == entry.id and again.entry_id == entry.id
+        assert [e.id for e in move.athlete(pg_user, live_only=False)] == [entry.id]
+        result = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "answered",
+                                              "resolution": "about 14km"}, T3, move_service=move)
+        assert result.status is Status.SUCCEEDED
+        assert len(move.athlete(pg_user, live_only=False)) == 1
+
+    def test_a_different_answer_supersedes_the_earlier_one(self, move, pg_user):
+        held = move.hold_question(pg_user, need="longest run last year", why="sets the long run's start", now=T1, asked=True)
+        _, first = move.move_question(pg_user, held.id, status="answered", now=T2, resolution="about 14km")
+        moved, second = move.move_question(pg_user, held.id, status="answered", now=T3,
+                                           resolution="actually 18km, a trail race in May")
+        assert [e.id for e in move.athlete(pg_user)] == [second.id]
+        old = move.entry(pg_user, first.id)
+        assert (old.status, old.because) == ("superseded", "they answered again")
+        assert (second.supersedes, moved.entry_id, moved.resolution) == (first.id, second.id, "actually 18km, a trail race in May")
+        page = handle_move_get(pg_user, {"what": "athlete"}, T3, move_service=move)
+        assert "replaced [said 8 Mar] longest run last year: about 14km — because they answered again" in page
+
+    def test_agreeing_a_direction_leaves_the_weeks_reasoning_alone(self, move, pg_user):
+        """The direction card does not show the week's reasoning, so its press
+        must not store one — the model used to be able to smuggle it in."""
+        (week,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, week.id, goal_id=None, now=T2)
+        (direction,) = move.propose_plan(
+            pg_user, plan={"direction": STRATEGY, "reasoning": "a reasoning the card never showed", "arc": "a new arc"},
+            replace_week=False, now=T2)
+        assert "reasoning" not in direction.plan and "arc" not in direction.plan
+        move.approve_proposal(pg_user, direction.id, goal_id=None, now=T3)
+        stored = move.get_plan(pg_user).plan
+        assert stored["reasoning"] == WHY
+        assert stored["arc"] == "holding volume"
+        assert stored["direction"]["what"] == STRATEGY["what"]
+
+    def test_a_reasoning_inside_the_plan_is_not_the_reasoning(self, move, pg_user):
+        (week,) = move.propose_plan(pg_user, plan={**WEEK, "reasoning": "smuggled"}, replace_week=False, now=T1,
+                                    reasoning=WHY)
+        assert week.reasoning == WHY and "reasoning" not in week.plan
+        move.approve_proposal(pg_user, week.id, goal_id=None, now=T2)
+        assert move.get_plan(pg_user).plan["reasoning"] == WHY
+
+    def test_the_whole_record_shows_what_a_retired_entry_had_replaced(self, move, pg_user):
+        first = move.note_athlete(pg_user, basis="hypothesis", topic="fatigue", text="training load", now=T1)
+        second = move.note_athlete(pg_user, basis="said", topic="fatigue", text="a party, not load", now=T2,
+                                   replaces=first.id, because="they said")
+        move.retire_entry(pg_user, second.id, because="no longer relevant", now=T3)
+        page = handle_move_get(pg_user, {"what": "athlete"}, T3, move_service=move)
+        assert "Retired:" in page
+        assert "[said 8 Mar] fatigue: a party, not load — because no longer relevant" in page
+        assert "replaced [hypothesis 8 Mar] fatigue: training load — because they said" in page
+        assert page.count("training load") == 1
+
+
+class _DatedGoals:
+    def __init__(self, on: date, title: str = "Finish the half marathon") -> None:
+        self._on, self._title = on, title
+
+    def list_training_goals(self, user_id):
+        from types import SimpleNamespace
+        return [SimpleNamespace(id=uuid4(), title=self._title, target_date=self._on, label="race",
+                                summary=lambda: f"race: {self._title} — target {self._on.isoformat()}")]
+
+
+class TestTheNumbersAreCheckedAgainstTheTimeLeft:
+    """The evaluated coach promised 16–18km from 4km at ~10% a week inside a
+    timeline that does not hold it. The arithmetic is Python's now."""
+
+    def test_weeks_to_grow(self):
+        from trellis.domain_move_service import weeks_to_grow
+        assert weeks_to_grow(4.1, 16, pct=10) == 15
+        assert weeks_to_grow(6, 16, km=1) == 10
+        assert weeks_to_grow(16, 16, pct=10) == 0
+        assert weeks_to_grow(10, 5, km=1) == 0
+
+    def test_time_left_is_in_context_as_pythons_count(self, pg_database, pg_user):
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        context = move_context_loader(move, _DatedGoals(date(2026, 5, 31)))(pg_user, T1)
+        assert "Time left (Python's count):\n  Finish the half marathon: 12 weeks and 0 days" in context
+        later = move_context_loader(move, _DatedGoals(date(2026, 5, 31)))(pg_user, T1 + timedelta(days=100))
+        assert "passed 16 days ago" in later
+
+    def test_a_progression_that_does_not_fit_is_not_put_to_them(self, pg_database, pg_user):
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        too_far = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 16, "per_week_pct": 10}}
+        with pytest.raises(MalformedProposal, match="takes 15 weeks and the goal is 12 weeks away"):
+            move.propose_plan(pg_user, plan={"direction": too_far}, replace_week=False, now=T1)
+        assert move.open_proposals(pg_user) == []
+        result = handle_move_update(pg_user, {"what": "plan", "plan": {"direction": too_far}}, T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable and "provisional" in result
+
+    def test_a_progression_that_fits_rides_the_card_with_its_weeks(self, pg_database, pg_user):
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        fits = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": fits}, replace_week=False, now=T1)
+        assert held.plan["direction"]["progression"]["weeks_needed"] == 8
+        assert "Progression: 6km to 14km at 1km a week = 8 weeks (Python's count)" in render_proposal(held)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        assert move.get_plan(pg_user).plan["direction"]["progression"]["to_km"] == 14
+
+    def test_no_dated_goal_means_no_verdict_but_the_count_still_shows(self, move, pg_user):
+        claim = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
+        assert "= 8 weeks" in render_proposal(held)
+
+    def test_bad_numbers_are_refused(self, move, pg_user):
+        for bad in ({"from_km": 6}, {"from_km": 6, "to_km": 14}, {"from_km": 0, "to_km": 14, "per_week_km": 1},
+                    {"from_km": "six", "to_km": 14, "per_week_pct": 10}, "10%"):
+            with pytest.raises(MalformedProposal):
+                move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "progression": bad}}, replace_week=False, now=T1)
+        assert move.open_proposals(pg_user) == []
+
+    def test_a_direction_without_a_progression_is_still_fine(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        assert held.plan["direction"]["progression"] is None
+        assert "Progression:" not in render_proposal(held)

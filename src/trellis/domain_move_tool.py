@@ -116,12 +116,15 @@ MOVE_UPDATE_TOOL: dict = {
                 "description": (
                     'plan: {"arc": "<where they are, where this is going>", '
                     '"week": [{"date": "YYYY-MM-DD", '
-                    '"type": "easy|long|intervals|tempo|recovery|strength|rest", '
+                    '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
                     '"detail": "the session"}, ...], '
                     '"direction": {"what": "<the approach you both settled on>", "why": "<why it fits them and the goal>", '
                     '"emphasis": "<what the coming weeks stress>", "reconsider": "<the evidence that would change it>", '
+                    '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10} or {"per_week_km": 1}, '
                     '"revisit": "YYYY-MM-DD"}}. week, direction or both. Real dates from move_get week. '
-                    'Strength days are "strength", never "rest". '
+                    'Strength days are "strength", never "rest". An assessment session says in detail what it would show. '
+                    'progression: only when the strategy rests on one; Python counts its weeks against the goal date and '
+                    'refuses one that does not fit. '
                     'direction: the strategy they have settled on, in their terms — send it the turn they settle, '
                     'unasked; it becomes AGREED on their press. Thinking aloud is not settling. '
                     'It goes to them apart from any week, with its own buttons: send a week only when they ask '
@@ -425,6 +428,12 @@ def _direction_lines(direction: dict | None) -> list[str]:
         lines.append(f"Emphasis now: {direction['emphasis']}")
     if direction.get("reconsider"):
         lines.append(f"Reconsider if: {direction['reconsider']}")
+    claim = direction.get("progression")
+    if claim and claim.get("from_km") and claim.get("to_km"):
+        step = (f"{claim['per_week_pct']:g}% a week" if claim.get("per_week_pct") is not None
+                else f"{claim['per_week_km']:g}km a week")
+        weeks = f" = {claim['weeks_needed']} weeks" if claim.get("weeks_needed") is not None else ""
+        lines.append(f"Progression: {claim['from_km']:g}km to {claim['to_km']:g}km at {step}{weeks} (Python's count)")
     if direction.get("revisit"):
         lines.append(f"Look again: {date.fromisoformat(direction['revisit']).strftime('%a %-d %b')}")
     return lines
@@ -1047,24 +1056,39 @@ def _fmt_question(question, today: date, *, with_id: bool) -> str:
 
 def _fmt_athlete(entries: list, questions: list, today: date) -> str:
     """The whole record: live entries, each with what it replaced beneath it;
-    retired entries after; every question, answered ones too."""
-    live = [e for e in entries if e.status == "live"]
+    retired entries after, with their chains too; anything superseded that
+    neither chain reaches, last. Every entry appears once."""
     by_id = {e.id: e for e in entries}
-    lines = [f"Athlete record ({_BASIS_KEY}):"]
-    if not live:
-        lines.append("  Nothing held yet.")
-    for entry in live:
-        lines.append("  " + _fmt_entry(entry, with_id=True))
-        older = by_id.get(entry.supersedes)
-        while older is not None:
+    shown: set = set()
+
+    def chain(entry) -> list[str]:
+        lines, older = [], by_id.get(entry.supersedes)
+        while older is not None and older.id not in shown:
+            shown.add(older.id)
             lines.append(f"    replaced {_fmt_entry(older, with_id=False)}"
                          + (f" — because {older.because}" if older.because else ""))
             older = by_id.get(older.supersedes)
+        return lines
+
+    lines = [f"Athlete record ({_BASIS_KEY}):"]
+    live = [e for e in entries if e.status == "live"]
+    if not live:
+        lines.append("  Nothing held yet.")
+    for entry in live:
+        shown.add(entry.id)
+        lines.append("  " + _fmt_entry(entry, with_id=True))
+        lines.extend(chain(entry))
     retired = [e for e in entries if e.status == "retired"]
     if retired:
         lines.append("Retired:")
-        lines.extend("  " + _fmt_entry(e, with_id=False) + (f" — because {e.because}" if e.because else "")
-                     for e in retired)
+        for entry in retired:
+            shown.add(entry.id)
+            lines.append("  " + _fmt_entry(entry, with_id=False) + (f" — because {entry.because}" if entry.because else ""))
+            lines.extend(chain(entry))
+    left = [e for e in entries if e.id not in shown]
+    if left:
+        lines.append("Superseded, replacement gone:")
+        lines.extend("  " + _fmt_entry(e, with_id=False) + (f" — because {e.because}" if e.because else "") for e in left)
     lines.append("Questions:")
     if not questions:
         lines.append("  None held.")
@@ -1219,6 +1243,11 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
                 parts.append("Training goal(s):\n" + "\n".join(f"  {g.summary()}" for g in goals))
             else:
                 parts.append("No training goal set yet — help them define a realistic one.")
+            left = move_service.time_to_goals(user_id, now=now)
+            if left:
+                parts.append("Time left (Python's count):\n" + "\n".join(
+                    f"  {t.title}: " + (f"{t.weeks} weeks and {t.extra_days} days" if t.days >= 0
+                                        else f"passed {abs(t.days)} days ago") for t in left))
         except Exception:
             _log.warning("training_context: goals load failed", exc_info=True)
 

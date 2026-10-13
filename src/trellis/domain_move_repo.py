@@ -52,8 +52,35 @@ class TrainingRepository(Protocol):
     def record_exists(self, user_id: UUID, source: str) -> bool: ...
     # what the coach still needs to know
     def save_question(self, question: CoachQuestion) -> CoachQuestion: ...
+    def answer_question(self, question: CoachQuestion, entry: AthleteEntry) -> None:
+        """The answer as an entry, the earlier answer's retirement when there
+        was one, and the question's resolution — ONE transaction. An error
+        leaves the question as it was and no entry behind."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                if entry.supersedes is not None:
+                    cur.execute(
+                        "UPDATE athlete_entries SET status = 'superseded', because = %s, resolved_at = %s"
+                        " WHERE id = %s AND user_id = %s AND status = 'live'",
+                        (entry.because, entry.created_at, entry.supersedes, entry.user_id))
+                    if cur.rowcount != 1:
+                        raise LookupError(f"entry {entry.supersedes} is not live")
+                cur.execute(
+                    "INSERT INTO athlete_entries (id, user_id, basis, topic, text, source, noted_on, status,"
+                    " supersedes, because, created_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, 'live', %s, NULL, %s)",
+                    (entry.id, entry.user_id, entry.basis, entry.topic, entry.text, entry.source,
+                     entry.noted_on, entry.supersedes, entry.created_at))
+                cur.execute(
+                    "UPDATE coach_questions SET status = 'answered', resolution = %s, entry_id = %s, until = NULL,"
+                    " updated_at = %s WHERE id = %s AND user_id = %s",
+                    (question.resolution, entry.id, question.updated_at, question.id, question.user_id))
+                if cur.rowcount != 1:
+                    raise LookupError(f"question {question.id} not found")
+
     def get_question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None: ...
     def questions(self, user_id: UUID, *, live_only: bool) -> list[CoachQuestion]: ...
+    def answer_question(self, question: CoachQuestion, entry: AthleteEntry) -> None: ...
 
 
 _ACTIVITY_COLS = (
@@ -355,6 +382,32 @@ class PostgresMoveRepository:
                      question.asked_on, question.until, question.resolution, question.entry_id,
                      question.created_at, question.updated_at))
         return question
+
+    def answer_question(self, question: CoachQuestion, entry: AthleteEntry) -> None:
+        """The answer as an entry, the earlier answer's retirement when there
+        was one, and the question's resolution — ONE transaction. An error
+        leaves the question as it was and no entry behind."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                if entry.supersedes is not None:
+                    cur.execute(
+                        "UPDATE athlete_entries SET status = 'superseded', because = %s, resolved_at = %s"
+                        " WHERE id = %s AND user_id = %s AND status = 'live'",
+                        (entry.because, entry.created_at, entry.supersedes, entry.user_id))
+                    if cur.rowcount != 1:
+                        raise LookupError(f"entry {entry.supersedes} is not live")
+                cur.execute(
+                    "INSERT INTO athlete_entries (id, user_id, basis, topic, text, source, noted_on, status,"
+                    " supersedes, because, created_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, 'live', %s, NULL, %s)",
+                    (entry.id, entry.user_id, entry.basis, entry.topic, entry.text, entry.source,
+                     entry.noted_on, entry.supersedes, entry.created_at))
+                cur.execute(
+                    "UPDATE coach_questions SET status = 'answered', resolution = %s, entry_id = %s, until = NULL,"
+                    " updated_at = %s WHERE id = %s AND user_id = %s",
+                    (question.resolution, entry.id, question.updated_at, question.id, question.user_id))
+                if cur.rowcount != 1:
+                    raise LookupError(f"question {question.id} not found")
 
     def get_question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None:
         with self._db.connect() as conn:
