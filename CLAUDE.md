@@ -373,8 +373,21 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - A source cited on a direction was read this turn (`web_search read=`), or it is refused — the action
   log is the witness. Only what was read is cited.
 - What was kept, held or scheduled is said by the record: a `done(..., confirm=)` line is sent beside
-  the reply as `✓ …` (`core_actions.confirmed_lines`). Beside a decision the record already speaks. A
-  claim with no ✓ beside it is visible as one. Not every write confirms: the ones a reply tends to claim do.
+  the reply as `✓ …` (`core_actions.confirmed_lines`). Beside a decision the record already speaks.
+- A claim the record does not hold is DENIED (review of 2ab22d8): `core_actions.unbacked_claims` matches
+  the model's own claims of its own actions — a week/direction proposed, a question held, a check-in set,
+  something saved — against this turn's succeeded actions, kind for kind (a saved note does not back
+  "I proposed the week"). An unbacked claim is treated like a failed action: the draft goes back once to
+  be rewritten and "⚠️ Not done: no week or direction was proposed … this turn." is stated last. This is a
+  check on the model's words about ITSELF, not a reading of theirs — the law about their words stands.
+- A direction's press stores first; the review check-in is cancelled and re-set only after the store
+  commits, and the stored direction is then told its id. A failed store leaves the old strategy and its
+  review as they were; a failed reschedule leaves the direction knowing no check-in, and the record says so.
+- A review's planned sessions come from the approved history: the latest agreed version of each day across
+  every approved week (revisions included); a week replaced since is still the week agreed for those days.
+- A cited source counts only if `web_search read=` returned its text: the log's own summary says how much
+  was reached (full text, abstract only, page text) and that rides the card; NOT READ, a listing, or a
+  missing part is not a reached source, whatever the call's status.
 
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.

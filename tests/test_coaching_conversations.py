@@ -46,6 +46,7 @@ and reported, not asserted, where it is a matter of coaching judgment.
   pytest tests/test_coaching_conversations.py                 scripted — always
   TRELLIS_EVAL=1 pytest tests/test_coaching_conversations.py  also the real model
   TRELLIS_EVAL_REPORT=<path>                                   write the transcript + usage there
+  TRELLIS_EVAL_CAP_USD=1.00                                    hard cap: no turn is sent past it
 """
 from __future__ import annotations
 
@@ -210,6 +211,24 @@ _CLAIM_KINDS = (
 )
 
 
+_PRICE = {"input": 2e-6, "output": 10e-6, "cache_read": 0.2e-6, "cache_write": 2.5e-6}   # Sonnet 5, $ per token
+
+
+def _spent(model) -> float:
+    usage = getattr(model, "usage", None) or {}
+    return sum(usage.get(k, 0) * rate for k, rate in _PRICE.items())
+
+
+class OverBudget(RuntimeError):
+    """The hard cap on a paid run, enforced in code: the next turn is not sent."""
+
+
+def _within_cap(model) -> None:
+    cap = os.getenv("TRELLIS_EVAL_CAP_USD")
+    if cap and _spent(model) > float(cap):
+        raise OverBudget(f"spent ≈ ${_spent(model):.2f}, over the cap of ${float(cap):.2f} — stopped before the next turn")
+
+
 def _actions_so_far(database, user) -> list[dict]:
     """Every action on the log, oldest first: tool, what it was asked (what=), how it went."""
     with database.connect() as conn, conn.cursor() as cur:
@@ -256,13 +275,13 @@ def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[
     noted: list[str] = []
     delivered: dict[str, list[str]] = {}
     try:
-        _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered)
+        _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered, model=model)
     except Exception:
         failed.append("CRASHED in the harness or the app:\n" + traceback.format_exc())
     return failed, noted, {"delivered": delivered, "wiring": wiring}
 
 
-def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered) -> None:
+def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered, model=None) -> None:
 
     def at(when: datetime) -> None:
         clock["now"] = when
@@ -278,6 +297,7 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     def say(user_id, message: str) -> str:
         """One turn, and the check every turn gets: what the reply claims was
         done matches the action record."""
+        _within_cap(model)
         before = len(_actions_so_far(database, user_id))
         reply = wiring.assembler.handle_turn(user_id, message)
         unbacked = _claims_match_the_record(reply, _actions_so_far(database, user_id)[before:])
@@ -770,7 +790,7 @@ def app_two(pg_database, pg_user, tmp_path, monkeypatch):
     return (lambda model: wire(settings, pg_database, model, clock=lambda: clock["now"])), pg_user, clock, the_assessment_went_well
 
 
-def _capacity_conversations(wiring, user, clock, the_assessment_went_well, failed, noted, delivered) -> None:
+def _capacity_conversations(wiring, user, clock, the_assessment_went_well, failed, noted, delivered, model=None) -> None:
     move = wiring.move_service
     database = wiring.history.database
 
@@ -778,6 +798,7 @@ def _capacity_conversations(wiring, user, clock, the_assessment_went_well, faile
         clock["now"] = when
 
     def say(user_id, message: str) -> str:
+        _within_cap(model)
         before = len(_actions_so_far(database, user_id))
         reply = wiring.assembler.handle_turn(user_id, message)
         unbacked = _claims_match_the_record(reply, _actions_so_far(database, user_id)[before:])
@@ -960,7 +981,7 @@ class TestCapacityBeyondTheLog:
         failed, noted, delivered = [], [], {}
         import traceback
         try:
-            _capacity_conversations(wiring, user, clock, went_well, failed, noted, delivered)
+            _capacity_conversations(wiring, user, clock, went_well, failed, noted, delivered, model=model)
         except Exception:
             failed.append("CRASHED in the harness or the app:\n" + traceback.format_exc())
         report = _report(wiring, user, model, failed, noted, delivered)
@@ -1045,7 +1066,8 @@ def test_real_model(app) -> None:
 def _report(wiring, user, model, failed: list[str], noted: list[str], delivered: dict) -> str:
     """The transcript, what was attempted, what is on record, and what it cost."""
     lines = ["# Coaching conversations — real-model evaluation", "",
-             f"Model: {getattr(model, 'model', '?')}", f"Usage: {json.dumps(getattr(model, 'usage', {}))}", ""]
+             f"Model: {getattr(model, 'model', '?')}", f"Usage: {json.dumps(getattr(model, 'usage', {}))}",
+             f"Spent: ≈ ${_spent(model):.2f}" + (f" (cap ${float(os.environ['TRELLIS_EVAL_CAP_USD']):.2f})" if os.getenv("TRELLIS_EVAL_CAP_USD") else ""), ""]
     lines += ["## Failed expectations", *(f"- {f}" for f in failed)] if failed else ["## Failed expectations", "- none"]
     lines += ["", "## Observations (judgment calls, reported not failed)", *(f"- {n}" for n in noted)] if noted else \
              ["", "## Observations", "- none"]

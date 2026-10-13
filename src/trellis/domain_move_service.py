@@ -138,6 +138,7 @@ _QUESTION_WORDS = 30     # the need, and the why, each
 _ASSESSMENT_WORDS = 60   # each part of the assessment
 _REVIEW_WORDS = 60       # each part of a review
 _DECISIONS_SHOWN = 6     # agreed weeks, agreed directions, reviews — each
+_AGREED_WEEKS_READ = 200 # approved weeks searched for what a stretch had planned — years of them
 _SOURCE_READ_WITHIN = timedelta(minutes=30)   # a source cited on a direction was read this recently
 _REVIEW_HOUR = 9         # a review check-in wakes at this hour, their clock
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
@@ -409,10 +410,12 @@ class MoveService:
             # A source cited on a strategy was READ this turn, or it is not cited:
             # the action log is the witness.
             for cited in direction.get("sources") or []:
-                if not self._repo.source_read_recently(user_id, cited["url"], since=now - _SOURCE_READ_WITHIN):
+                reached = self._repo.source_reached(user_id, cited["url"], since=now - _SOURCE_READ_WITHIN)
+                if reached is None:
                     raise MalformedProposal(
-                        f"source {cited['url']} was not read this turn (web_search read=) — only what was read "
-                        "is cited; drop it or read it")
+                        f"source {cited['url']} was not read this turn (web_search read= returned its text) — only "
+                        "what was read is cited; drop it or read it")
+                cited["reached"] = reached                       # the log's word on how much, not the model's
             # A progression that does not fit the time left is not put to them.
             # Python's arithmetic, the model's numbers: it re-proposes with ones that fit.
             sums = self.check_progression(user_id, direction, now=now)
@@ -482,35 +485,53 @@ class MoveService:
             agreed["reasoning"] = proposal.reasoning
         record = self._merged(user_id, plan=agreed, baseline=None, goal_id=goal_id,
                               replace_week=proposal.replace_week, agreed_on=today)
+        previous = existing_direction(self._repo.get(user_id))
         if proposal.kind == "direction":
-            record = self._with_review_checkin(user_id, record, previous=existing_direction(self._repo.get(user_id)), now=now)
+            # The old check-in is carried until the store has committed: a failed
+            # write leaves the old strategy AND its review as they were.
+            record = TrainingPlan(user_id=record.user_id, goal_id=record.goal_id, baseline=record.baseline,
+                                  plan={**record.plan, "direction": {**record.plan["direction"],
+                                                                     "review_reminder_id": (previous or {}).get("review_reminder_id")}},
+                                  updated_at=record.updated_at)
         if not self._repo.store_agreed(proposal.id, record, now):      # one transaction; one press wins
             raise ProposalNotOpen("no longer open")
+        if proposal.kind == "direction":
+            record = self._reschedule_review(user_id, record, previous=previous, now=now)
         self._project_plan(user_id)
         return proposal, record
 
-    def _with_review_checkin(self, user_id: UUID, record: TrainingPlan, *, previous: dict | None,
-                             now: datetime) -> TrainingPlan:
+    def _reschedule_review(self, user_id: UUID, record: TrainingPlan, *, previous: dict | None,
+                           now: datetime) -> TrainingPlan:
         """An agreed revisit date is a scheduled review, not a line on a card:
         a check-in on that morning, through the reminder machinery they already
-        use. The one set for the direction this replaces is cancelled. No
-        reminder machinery wired (tests, a bare service): the date is kept and
-        nothing is scheduled — and the record says so."""
+        use. Runs AFTER the direction is stored. The old check-in is cancelled
+        and the new one set, and the stored direction is told its id; if any of
+        that fails, the direction is left knowing no check-in — the record then
+        says none could be set, never that one was. No reminder machinery wired
+        (tests, a bare service): nothing is scheduled, and the record says so."""
         direction = dict(record.plan.get("direction") or {})
-        if previous and previous.get("review_reminder_id") and self._reminders is not None:
-            try:
-                self._reminders.cancel(UUID(str(previous["review_reminder_id"])))
-            except Exception:
-                _log.warning("could not cancel the previous review check-in", exc_info=True)
-        direction["review_reminder_id"] = None
-        if direction.get("revisit") and self._reminders is not None:
-            when = datetime.combine(date.fromisoformat(direction["revisit"]), time(hour=_REVIEW_HOUR), tzinfo=self._tz)
-            if when > now:
-                reminder = self._reminders.set(
-                    user_id, f"Review the training direction: {direction['what']}", when, kind="check_in", now=now)
-                direction["review_reminder_id"] = str(reminder.id)
-        return TrainingPlan(user_id=record.user_id, goal_id=record.goal_id, baseline=record.baseline,
-                            plan={**record.plan, "direction": direction}, updated_at=record.updated_at)
+        old_id = (previous or {}).get("review_reminder_id")
+        new_id = None
+        try:
+            if old_id and self._reminders is not None:
+                self._reminders.cancel(UUID(str(old_id)))
+            if direction.get("revisit") and self._reminders is not None:
+                when = datetime.combine(date.fromisoformat(direction["revisit"]), time(hour=_REVIEW_HOUR), tzinfo=self._tz)
+                if when > now:
+                    new_id = str(self._reminders.set(
+                        user_id, f"Review the training direction: {direction['what']}", when, kind="check_in", now=now).id)
+        except Exception:
+            _log.warning("the review check-in could not be rescheduled", exc_info=True)
+            new_id = None
+        direction["review_reminder_id"] = new_id
+        updated = TrainingPlan(user_id=record.user_id, goal_id=record.goal_id, baseline=record.baseline,
+                               plan={**record.plan, "direction": direction}, updated_at=record.updated_at)
+        try:
+            self._repo.upsert(updated)
+        except Exception:
+            _log.warning("the stored direction could not be told its check-in", exc_info=True)
+            return record
+        return updated
 
     def proposal_status(self, user_id: UUID, proposal_id: UUID) -> str | None:
         proposal = self._repo.get_proposal(user_id, proposal_id)
@@ -699,7 +720,7 @@ class MoveService:
 
     def _record_of(self, user_id: UUID, first: date, last: date, *, now: datetime) -> str:
         """Planned beside recorded, day by day, for a stretch — computed, never written by the model."""
-        planned = {str(s.get("date")): s for s in self.week_sessions(user_id) if s.get("date")}
+        planned = self._planned_between(user_id, first, last)
         book = self.logbook(user_id, now=now, first=first, last=last)
         done_by_day: dict[str, list[RunLog]] = {}
         for w in book.workouts:
@@ -722,6 +743,25 @@ class MoveService:
         totals = "; ".join(f"{t.sport}: {t.sessions} session(s)" + (f", {t.distance_km:g}km" if t.distance_km is not None else "")
                            + (f", {t.minutes:g}min" if t.minutes is not None else "") for t in book.totals)
         return "\n".join(lines + [f"Totals {first.isoformat()} to {last.isoformat()}: {totals or 'nothing recorded'}"])
+
+    def _planned_between(self, user_id: UUID, first: date, last: date) -> dict[str, dict]:
+        """What was PLANNED for each day of a stretch: the latest agreed version
+        of that day across every approved week (revisions included), so a week
+        replaced since is still the week that was agreed for those days. Days no
+        approval covers fall back to the stored week (a seeded plan)."""
+        planned: dict[str, dict] = {}
+        for agreed in self._repo.agreed_proposals(user_id, limit=_AGREED_WEEKS_READ):
+            if agreed.kind != "week":
+                continue
+            for session in agreed.plan.get("week") or []:
+                day = str(session.get("date") if isinstance(session, dict) else "")
+                if day and first.isoformat() <= day <= last.isoformat() and day not in planned:
+                    planned[day] = session
+        for session in self.week_sessions(user_id):
+            day = str(session.get("date") or "")
+            if day and first.isoformat() <= day <= last.isoformat() and day not in planned:
+                planned[day] = session
+        return planned
 
     def reviews(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> list[CoachingReview]:
         return self._repo.reviews(user_id, limit=limit)

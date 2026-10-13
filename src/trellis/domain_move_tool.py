@@ -483,7 +483,8 @@ def _direction_lines(direction: dict | None) -> list[str]:
         elif claim.get("unsure"):
             lines.append(f"  Not checked against a date: {claim['unsure']}")
     for cited in direction.get("sources") or []:
-        lines.append(f"Source read: {cited.get('title') or cited['url']}" + (f" — {cited['url']}" if cited.get("title") else ""))
+        lines.append(f"Source read ({cited.get('reached') or 'reached'}): {cited.get('title') or cited['url']}"
+                     + (f" — {cited['url']}" if cited.get("title") else ""))
     if direction.get("revisit"):
         when = date.fromisoformat(direction["revisit"]).strftime("%a %-d %b")
         if "review_reminder_id" not in direction:

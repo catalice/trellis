@@ -1,5 +1,26 @@
 # Coaching evaluations — 13 Oct 2026
 
+## Review of 2ab22d8 — four reproductions, fixed (deterministic)
+
+The independent review's file ran against the branch: all four failed. Ported
+into `tests/test_athlete.py::TestReviewOf2ab22d8` with their fixes; the
+reviewer's file passes unchanged against the fixed branch (4 passed).
+
+1. A false "logged / proposed" claim with no action behind it no longer
+   ships as written: the oracle denies it from the record, last.
+2. A direction's press stores before the review check-in changes; a failed
+   store leaves strategy and review as they were; the retry replaces both.
+3. A review's planned sessions come from the approved history, revisions
+   included, not the current stored week.
+4. A cited source counts only if its text was returned; what was reached
+   is the log's word and rides the card.
+
+The acceptance run that remains: `tests/test_coaching_conversations.py::test_real_model`
+(the seven-conversation athlete). Estimate from run 4's main scenario
+($0.35, 15 calls) plus the assessment turn and conversation G: about $0.45.
+Hard cap, enforced in code: `TRELLIS_EVAL_CAP_USD=1.00` — no turn is sent
+once the running spend passes it. Not run: the previous budget is spent.
+
 ## Third pass — the complete experience (deterministic only)
 
 The remaining scope (assessment, review and learning record, decisions

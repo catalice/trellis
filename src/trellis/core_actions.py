@@ -16,6 +16,8 @@ response that is interrupted, wrong or silent cannot erase it.
 """
 from __future__ import annotations
 
+import re
+
 import json
 import logging
 from dataclasses import dataclass, field
@@ -164,6 +166,46 @@ def confirmed_lines(actions: list["ActionRecord"]) -> str:
         if a.status is Status.SUCCEEDED and a.confirm and a.confirm not in lines:
             lines.append(a.confirm)
     return "\n".join(f"✓ {line}" for line in lines)
+
+
+# A reply that says something was done, and the action that must stand behind
+# it this turn. Not a filter on agreement from THEIR words (tried, beaten) — a
+# check on the model's own claims of its own actions, against the record. A
+# claim with nothing behind it is not shipped as written: the draft goes back
+# once to be rewritten, and the record's denial is stated, last.
+_CLAIMS = (
+    ("no week or direction was proposed — nothing is waiting for your press",
+     re.compile(r"\b(proposed|put) (the|a|this|that|your|it)? ?(week|change|direction|plan)\b|week together|"
+                r"land(s|ing)? as its own message|with (the usual|its) buttons|as (the|an?) (agreed )?direction", re.I),
+     lambda a: a.tool == "move_update" and a.input.get("what") == "plan"),
+    ("no question was held",
+     re.compile(r"\b(held|holding|I'll hold|I've held) (that|the|this|a|your)? ?question\b|\bquestion (is )?held\b", re.I),
+     lambda a: a.tool == "move_update" and a.input.get("what") == "question"),
+    ("no check-in or reminder was set",
+     re.compile(r"\b(set|scheduled|booked) (a |the |your )?(check-in|review|reminder)\b|\bcheck-in (is )?set\b", re.I),
+     lambda a: a.tool == "focus_add" and a.input.get("what") == "reminder"),
+    ("nothing was saved, logged or recorded",
+     re.compile(r"\b(I've|I have|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
+                r"(logged|saved|stored|recorded|noted|kept|on (the|your) record)\b|\b(logged|noted|saved) (that|it|this)\b", re.I),
+     lambda a: a.changes_things),
+)
+
+
+def unbacked_claims(text: str, actions: list["ActionRecord"]) -> list[str]:
+    """Every kind of claim in the text that has no succeeded action of its
+    kind behind it this turn, as the record's denial. Specific kinds first;
+    a backed claim is spent before the general one is looked for."""
+    succeeded = [a for a in actions if a.status is Status.SUCCEEDED]
+    rest, denials = text or "", []
+    for denial, pattern, backs in _CLAIMS:
+        claim = pattern.search(rest)
+        if not claim:
+            continue
+        if any(backs(a) for a in succeeded):
+            rest = rest[:claim.start()] + rest[claim.end():]
+        else:
+            denials.append(denial)
+    return denials
 
 
 def closing_lines(actions: list["ActionRecord"]) -> str:

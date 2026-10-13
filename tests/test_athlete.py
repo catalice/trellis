@@ -772,13 +772,14 @@ class TestAnAgreedRevisitIsAScheduledReview:
 
 
 class TestASourceCitedWasRead:
-    def _read(self, pg_database, pg_user, url: str, at: datetime, status: str = "succeeded") -> None:
+    def _read(self, pg_database, pg_user, url: str, at: datetime, status: str = "succeeded",
+              summary: str = "SOURCE TEXT — FULL TEXT — Long run progression — {url}") -> None:
         from trellis.core_actions import PostgresActionLog, Status as S
         log = PostgresActionLog(pg_database, pg_user)
         handle = log.begin("web_search", {"read": url})
         with pg_database.connect() as conn, conn.cursor() as cur:
             cur.execute("UPDATE action_log SET started_at = %s WHERE id = %s", (at, handle.id))
-        log.finish(handle, S.SUCCEEDED if status == "succeeded" else S.FAILED, "read")
+        log.finish(handle, S.SUCCEEDED if status == "succeeded" else S.FAILED, summary.format(url=url))
 
     def test_a_source_not_read_this_turn_is_not_cited(self, move, pg_user):
         cited = {**STRATEGY, "sources": [{"url": "https://example.org/long-run-progression", "title": "Long run progression"}]}
@@ -791,7 +792,7 @@ class TestASourceCitedWasRead:
         self._read(pg_database, pg_user, url, T1 - timedelta(minutes=2))
         cited = {**STRATEGY, "sources": [{"url": url, "title": "Long run progression"}]}
         (held,) = move.propose_plan(pg_user, plan={"direction": cited}, replace_week=False, now=T1)
-        assert f"Source read: Long run progression — {url}" in render_proposal(held)
+        assert f"Source read (full text): Long run progression — {url}" in render_proposal(held)
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
         assert move.get_plan(pg_user).plan["direction"]["sources"][0]["url"] == url
 
@@ -799,7 +800,9 @@ class TestASourceCitedWasRead:
         url = "https://example.org/old"
         self._read(pg_database, pg_user, url, T1 - timedelta(hours=3))
         self._read(pg_database, pg_user, "https://example.org/failed", T1 - timedelta(minutes=1), status="failed")
-        for bad in (url, "https://example.org/failed"):
+        self._read(pg_database, pg_user, "https://example.org/not-read", T1 - timedelta(minutes=1),
+                   summary="NOT READ — that source's text could not be reached")
+        for bad in (url, "https://example.org/failed", "https://example.org/not-read"):
             with pytest.raises(MalformedProposal):
                 move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "sources": [bad]}}, replace_week=False, now=T1)
 
@@ -828,10 +831,34 @@ class TestWhatWasDoneIsSaidByTheRecord:
         assert "✓ On your record (said): right calf — tightens on long runs" in text
         assert "✓ Question held (asked): sore the day after?" in text
 
-    def test_a_claim_with_nothing_behind_it_has_no_line(self, move, pg_user):
+    def test_a_claim_with_nothing_behind_it_is_denied_by_the_record(self, move, pg_user):
+        """Independent review of 2ab22d8: the absence of a ✓ was not enough —
+        the claim itself reached them unchanged. Now the draft is not shipped
+        as written, and the record's denial is stated, last."""
         from harness import Step
-        text = self._turn(move, pg_user, [Step(text="Logged that, and I've put the week to you.")])
-        assert text == "Logged that, and I've put the week to you."           # the absence is the truth
+        claim = "Logged that, and I've put the week to you."
+        text = self._turn(move, pg_user, [Step(text=claim)])
+        assert text != claim
+        assert "⚠️ Not done: no week or direction was proposed — nothing is waiting for your press this turn." in text
+        assert "⚠️ Not done: nothing was saved, logged or recorded this turn." in text
+        assert text.splitlines()[-1].startswith("⚠️ Not done")                 # the record speaks last
+
+    def test_a_saved_note_does_not_back_a_claimed_week(self, move, pg_user):
+        from harness import Step
+        text = self._turn(move, pg_user, [
+            Step(tools=(("move_update", {"what": "athlete", "basis": "said", "topic": "calf", "text": "tight on Sunday"}),)),
+            Step(text="Noted the calf, and I've proposed the week — it'll land with the usual buttons.")])
+        assert "✓ On your record (said): calf — tight on Sunday" in text
+        assert "⚠️ Not done: no week or direction was proposed" in text
+        assert "nothing was saved" not in text
+
+    def test_a_backed_claim_is_left_alone(self, move, pg_user):
+        from harness import Step
+        text = self._turn(move, pg_user, [
+            Step(tools=(("move_update", {"what": "question", "need": "sore after?", "why": "decides the long run", "asked": True}),)),
+            Step(text="I've held that question — tell me tomorrow.")])
+        assert text.startswith("I've held that question — tell me tomorrow.")
+        assert "⚠️" not in text
 
     def test_a_refused_write_is_not_confirmed(self, move, pg_user):
         from harness import Step
@@ -839,3 +866,131 @@ class TestWhatWasDoneIsSaidByTheRecord:
             Step(tools=(("move_update", {"what": "athlete", "basis": "read", "topic": "x", "text": "y"}),)),
             Step(text="Saved.")])
         assert "✓" not in text and "⚠️ Not done" in text
+
+
+
+# =====================================================================================
+# Independent review of 2ab22d8 — four reproductions, ported, with their fixes
+# =====================================================================================
+
+class TestReviewOf2ab22d8:
+    def test_1_a_false_save_or_proposal_claim_is_not_delivered_unchanged(self):
+        from harness import ScriptedModel, Step
+        from trellis.core_model import SystemPrompt
+        from trellis.core_oracle import Oracle
+        claim = "Logged that, and I've put the week to you."
+        result = Oracle(ScriptedModel([Step(text=claim)])).run(
+            SystemPrompt(stable="", volatile=""),
+            [{"role": "user", "content": "Keep this and propose a week."}], [], {})
+        assert not result.actions
+        assert result.text != claim
+        assert "⚠️ Not done: no week or direction was proposed" in result.text
+
+    def test_2_a_failed_direction_store_leaves_the_review_schedule_unchanged(self, pg_database, pg_user, monkeypatch):
+        reminders = _Reminders()
+        service = MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, reminders=reminders)
+        (first,) = service.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        service.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
+        old_id = service.get_plan(pg_user).plan["direction"]["review_reminder_id"]
+        (second,) = service.propose_plan(
+            pg_user, plan={"direction": {**STRATEGY, "what": "A revised approach", "revisit": "2026-04-12"}},
+            replace_week=False, now=T2)
+
+        def fail_store(*args, **kwargs):
+            raise RuntimeError("database write failed")
+        monkeypatch.setattr(service._repo, "store_agreed", fail_store)
+        with pytest.raises(RuntimeError):
+            service.approve_proposal(pg_user, second.id, goal_id=None, now=T2)
+        assert service.get_plan(pg_user).plan["direction"]["review_reminder_id"] == old_id
+        assert service.get_plan(pg_user).plan["direction"]["what"] == STRATEGY["what"]
+        assert service.proposal_status(pg_user, second.id) == "open"
+        assert reminders.cancelled == [] and len(reminders.set_calls) == 1
+        # The retry, once the store works, replaces the review in one go.
+        monkeypatch.undo()
+        service.approve_proposal(pg_user, second.id, goal_id=None, now=T2)
+        agreed = service.get_plan(pg_user).plan["direction"]
+        assert agreed["what"] == "A revised approach" and agreed["review_reminder_id"] not in (None, old_id)
+        assert [str(c) for c in reminders.cancelled] == [old_id] and len(reminders.set_calls) == 2
+
+    def test_2b_a_reminder_failure_after_the_store_leaves_an_honest_record(self, pg_database, pg_user):
+        class Broken(_Reminders):
+            def set(self, *args, **kwargs):
+                raise RuntimeError("reminders down")
+        reminders = Broken()
+        service = MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, reminders=reminders)
+        (held,) = service.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        service.approve_proposal(pg_user, held.id, goal_id=None, now=T1)
+        agreed = service.get_plan(pg_user).plan["direction"]
+        assert agreed["what"] == STRATEGY["what"] and agreed["review_reminder_id"] is None
+        assert "no check-in could be set" in _context(service, pg_user, T2)
+
+    def test_3_a_review_keeps_the_week_that_was_agreed_for_those_days(self, move, pg_user):
+        (first,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
+        next_week = {"week": [{"date": "2026-03-16", "type": "easy", "detail": "25min"}]}
+        (second,) = move.propose_plan(pg_user, plan=next_week, replace_week=True,
+                                     now=T1 + timedelta(days=5), reasoning="A new training week")
+        move.approve_proposal(pg_user, second.id, goal_id=None, now=T1 + timedelta(days=5))
+        assert [s["date"] for s in move.week_sessions(pg_user)] == ["2026-03-16"]      # the stored week moved on
+        review = move.review(pg_user, first=date(2026, 3, 9), last=date(2026, 3, 12),
+                             intended="Review the previous agreed week", decision="Keep intensity steady",
+                             now=T1 + timedelta(days=8))
+        assert "Mon 9 Mar: planned easy (30min)" in review.record
+        assert "Thu 12 Mar: planned long (70min)" in review.record
+
+    def test_3b_a_revision_of_a_day_is_the_version_reviewed(self, move, pg_user):
+        (first,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, first.id, goal_id=None, now=T1)
+        (revised,) = move.propose_plan(pg_user, plan={"week": [{"date": "2026-03-12", "type": "long", "detail": "50min, calf"}]},
+                                       replace_week=False, now=T2, reasoning="shorter for the calf")
+        move.approve_proposal(pg_user, revised.id, goal_id=None, now=T2)
+        review = move.review(pg_user, first=date(2026, 3, 12), last=date(2026, 3, 12), intended="x", decision="y", now=T3)
+        assert "Thu 12 Mar: planned long (50min, calf)" in review.record and "70min" not in review.record
+
+    def test_4_an_unreachable_source_cannot_be_cited_as_read(self, move, pg_user, pg_database):
+        from harness import ScriptedModel, Step
+        from trellis.core_actions import PostgresActionLog
+        from trellis.core_model import SystemPrompt
+        from trellis.core_oracle import Oracle
+        from trellis.domain_focus_tool import WEB_SEARCH_TOOL, handle_web_search
+
+        class Unreachable:
+            def read(self, url):
+                return None
+        now = datetime.now(timezone.utc)
+        url = "https://example.org/unreachable-training-source"
+        handler = lambda inp: handle_web_search(pg_user, inp, now, web_search=Unreachable())
+        result = Oracle(ScriptedModel([
+            Step(tools=(("web_search", {"read": url}),)), Step(text="The source was unavailable.")
+        ])).run(SystemPrompt(stable="", volatile=""),
+               [{"role": "user", "content": "Read this source."}], [WEB_SEARCH_TOOL],
+               {"web_search": handler}, actions=PostgresActionLog(pg_database, pg_user),
+               read_only=frozenset({"web_search"}))
+        assert result.actions[0].summary.startswith("NOT READ")
+        with pytest.raises(MalformedProposal, match="was not read"):
+            move.propose_plan(pg_user, plan={"direction": {"what": "An approach", "sources": [{"url": url, "title": "Unread"}]}},
+                              replace_week=False, now=now)
+
+    def test_4b_what_was_reached_is_the_logs_word_and_rides_the_card(self, move, pg_user, pg_database):
+        from harness import ScriptedModel, Step
+        from types import SimpleNamespace
+        from trellis.core_actions import PostgresActionLog
+        from trellis.core_model import SystemPrompt
+        from trellis.core_oracle import Oracle
+        from trellis.domain_focus_tool import WEB_SEARCH_TOOL, handle_web_search
+
+        class AbstractOnly:
+            def read(self, url):
+                return SimpleNamespace(url=url, title="Long run progression", basis="abstract only",
+                                       text="Abstract: gradual weekly increases in long-run duration were tolerated.")
+        now = datetime.now(timezone.utc)
+        url = "https://example.org/progression-paper"
+        Oracle(ScriptedModel([Step(tools=(("web_search", {"read": url}),)), Step(text="Read.")])).run(
+            SystemPrompt(stable="", volatile=""), [{"role": "user", "content": "Read it."}], [WEB_SEARCH_TOOL],
+            {"web_search": lambda inp: handle_web_search(pg_user, inp, now, web_search=AbstractOnly())},
+            actions=PostgresActionLog(pg_database, pg_user), read_only=frozenset({"web_search"}))
+        (held,) = move.propose_plan(
+            pg_user, plan={"direction": {"what": "An approach", "sources": [{"url": url, "title": "Long run progression"}]}},
+            replace_week=False, now=now)
+        assert held.plan["direction"]["sources"][0]["reached"] == "abstract only"
+        assert f"Source read (abstract only): Long run progression — {url}" in render_proposal(held)

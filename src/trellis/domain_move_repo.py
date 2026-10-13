@@ -57,7 +57,7 @@ class TrainingRepository(Protocol):
     def get_question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None: ...
     def questions(self, user_id: UUID, *, live_only: bool) -> list[CoachQuestion]: ...
     def record_summary(self, user_id: UUID, source: str) -> str | None: ...
-    def source_read_recently(self, user_id: UUID, url: str, *, since: datetime) -> bool: ...
+    def source_reached(self, user_id: UUID, url: str, *, since: datetime) -> str | None: ...
     # the learning record
     def save_review(self, review: CoachingReview) -> CoachingReview: ...
     def reviews(self, user_id: UUID, *, limit: int) -> list[CoachingReview]: ...
@@ -447,14 +447,22 @@ class PostgresMoveRepository:
                     return f"[{row['basis']} {row['noted_on'].isoformat()}{state}] {row['topic']}: {row['text']}"
         return None
 
-    def source_read_recently(self, user_id: UUID, url: str, *, since: datetime) -> bool:
-        """Whether web_search read= this url for them, successfully, since the
-        time given — the action log is the witness, not the model's word."""
+    def source_reached(self, user_id: UUID, url: str, *, since: datetime) -> str | None:
+        """How much of a source web_search read= actually returned for them
+        since the time given — 'full text', 'abstract only', 'page text', … —
+        taken from the action log's own summary of that read. None when it was
+        never read, or the read came back NOT READ: a call that ran is not a
+        source that was reached."""
         with self._db.connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM action_log WHERE user_id = %s AND tool = 'web_search' AND status = 'succeeded'"
-                            " AND input->>'read' = %s AND started_at >= %s LIMIT 1", (user_id, url, since))
-                return cur.fetchone() is not None
+                cur.execute("SELECT summary FROM action_log WHERE user_id = %s AND tool = 'web_search'"
+                            " AND status = 'succeeded' AND input->>'read' = %s AND started_at >= %s"
+                            " ORDER BY started_at DESC", (user_id, url, since))
+                for (summary,) in cur.fetchall():
+                    reached = _basis_of(summary or "")
+                    if reached:
+                        return reached
+        return None
 
     def save_review(self, review: CoachingReview) -> CoachingReview:
         with self._db.connect() as conn:
@@ -530,6 +538,16 @@ def _proposal(row: dict) -> PlanProposal:
         status=row["status"], created_at=row["created_at"], delivered_at=row.get("delivered_at"),
         resolved_at=row.get("resolved_at"), kind=row.get("kind") or "week", reasoning=row.get("reasoning"),
     )
+
+
+def _basis_of(summary: str) -> str | None:
+    """'SOURCE TEXT — FULL TEXT — title — url' -> 'full text'. Anything else
+    (NOT READ, a listing, a missing part) is not a reached source."""
+    head = summary.strip()
+    if not head.startswith("SOURCE TEXT — "):
+        return None
+    parts = head.split(" — ")
+    return parts[1].strip().lower() if len(parts) > 1 and parts[1].strip() else None
 
 
 def _entry(row: dict) -> AthleteEntry:

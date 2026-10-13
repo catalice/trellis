@@ -6,7 +6,7 @@ from typing import Callable
 
 from trellis.core_actions import (
     ActionLog, ActionRecord, InMemoryActionLog, Status, closing_lines, confirmed_lines, failed, in_place_of_the_reply,
-    receipt,
+    receipt, unbacked_claims,
     status_of, unknown,
 )
 from trellis.core_model import ModelConnector, ModelReply, SystemPrompt, ToolOutcome, Turn
@@ -174,8 +174,16 @@ class Oracle:
         if deciding:
             _log.info("oracle: a decision is going out separately — the model's prose is not sent this turn")
             text = in_place_of_the_reply(deciding[-1], done or [])
-        elif correction:
-            text = self._rewritten(text, correction)
+        else:
+            # A claim of an action the record does not hold is treated like a
+            # failed action: the draft goes back once, and the record's denial
+            # is stated, last. The person never has to infer a claim is false.
+            denied = unbacked_claims(text, done or [])
+            if denied:
+                _log.info("oracle: the draft claims what the record does not hold: %s", denied)
+                correction = "\n".join(part for part in (correction, *(f"⚠️ Not done: {d} this turn." for d in denied)) if part)
+            if correction:
+                text = self._rewritten(text, correction)
         # A decision that goes out BESIDE the reply: the reply is sent, and a
         # fixed line says where the record they will press under is.
         beside = "" if deciding else closing_lines(done or [])
