@@ -18,7 +18,7 @@ from uuid import UUID
 
 from psycopg2.extras import Json, RealDictCursor
 
-from trellis.domain_move_models import PendingNote, PlanProposal, RunLog, TrainingPlan
+from trellis.domain_move_models import AthleteEntry, CoachQuestion, PendingNote, PlanProposal, RunLog, TrainingPlan
 
 _log = logging.getLogger(__name__)
 
@@ -44,6 +44,16 @@ class TrainingRepository(Protocol):
     def resolve_proposal(self, proposal_id: UUID, status: str, at: datetime) -> bool: ...
     def mark_proposal_delivered(self, proposal_id: UUID, at: datetime) -> None: ...
     def store_agreed(self, proposal_id: UUID, record: TrainingPlan, at: datetime) -> bool: ...
+    # the athlete record
+    def save_entry(self, entry: AthleteEntry) -> AthleteEntry: ...
+    def get_entry(self, user_id: UUID, entry_id: UUID) -> AthleteEntry | None: ...
+    def entries(self, user_id: UUID, *, live_only: bool) -> list[AthleteEntry]: ...
+    def resolve_entry(self, user_id: UUID, entry_id: UUID, status: str, because: str | None, at: datetime) -> bool: ...
+    def record_exists(self, user_id: UUID, source: str) -> bool: ...
+    # what the coach still needs to know
+    def save_question(self, question: CoachQuestion) -> CoachQuestion: ...
+    def get_question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None: ...
+    def questions(self, user_id: UUID, *, live_only: bool) -> list[CoachQuestion]: ...
 
 
 _ACTIVITY_COLS = (
@@ -213,10 +223,10 @@ class PostgresMoveRepository:
                     (proposal.created_at, proposal.user_id, proposal.kind),
                 )
                 cur.execute(
-                    "INSERT INTO plan_proposals (id, user_id, plan, replace_week, status, created_at, kind)"
-                    " VALUES (%s, %s, %s, %s, 'open', %s, %s)",
+                    "INSERT INTO plan_proposals (id, user_id, plan, replace_week, status, created_at, kind, reasoning)"
+                    " VALUES (%s, %s, %s, %s, 'open', %s, %s, %s)",
                     (proposal.id, proposal.user_id, Json(proposal.plan), proposal.replace_week,
-                     proposal.created_at, proposal.kind),
+                     proposal.created_at, proposal.kind, proposal.reasoning),
                 )
         return proposal
 
@@ -253,6 +263,114 @@ class PostgresMoveRepository:
         with self._db.connect() as conn:
             with conn.cursor() as cur:
                 cur.execute("UPDATE plan_proposals SET delivered_at = %s WHERE id = %s", (at, proposal_id))
+
+    # -- the athlete record --------------------------------------------------
+
+    def save_entry(self, entry: AthleteEntry) -> AthleteEntry:
+        """A new entry, and — when it supersedes one — that one's retirement,
+        in ONE transaction: the old belief is never gone without its replacement
+        on record, nor two live at once."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                if entry.supersedes is not None:
+                    cur.execute(
+                        "UPDATE athlete_entries SET status = 'superseded', because = %s, resolved_at = %s"
+                        " WHERE id = %s AND user_id = %s AND status = 'live'",
+                        (entry.because, entry.created_at, entry.supersedes, entry.user_id))
+                    if cur.rowcount != 1:
+                        raise LookupError(f"entry {entry.supersedes} is not live")
+                cur.execute(
+                    "INSERT INTO athlete_entries (id, user_id, basis, topic, text, source, noted_on, status,"
+                    " supersedes, because, created_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, 'live', %s, NULL, %s)",
+                    (entry.id, entry.user_id, entry.basis, entry.topic, entry.text, entry.source,
+                     entry.noted_on, entry.supersedes, entry.created_at))
+        return entry
+
+    def get_entry(self, user_id: UUID, entry_id: UUID) -> AthleteEntry | None:
+        with self._db.connect() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT * FROM athlete_entries WHERE user_id = %s AND id = %s", (user_id, entry_id))
+                row = cur.fetchone()
+                return _entry(row) if row else None
+
+    def entries(self, user_id: UUID, *, live_only: bool) -> list[AthleteEntry]:
+        """Newest first. live_only=False includes what was superseded or retired."""
+        where = " AND status = 'live'" if live_only else ""
+        with self._db.connect() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(f"SELECT * FROM athlete_entries WHERE user_id = %s{where}"
+                            " ORDER BY noted_on DESC, created_at DESC", (user_id,))
+                return [_entry(row) for row in cur.fetchall()]
+
+    def resolve_entry(self, user_id: UUID, entry_id: UUID, status: str, because: str | None, at: datetime) -> bool:
+        """Only a LIVE entry can be retired, once."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE athlete_entries SET status = %s, because = %s, resolved_at = %s"
+                            " WHERE id = %s AND user_id = %s AND status = 'live'",
+                            (status, because, at, entry_id, user_id))
+                return cur.rowcount == 1
+
+    def record_exists(self, user_id: UUID, source: str) -> bool:
+        """Whether a source reference names a record this person holds:
+        activity:<garmin activity id>, health:<YYYY-MM-DD>, goal:<uuid>."""
+        kind, _, ref = source.partition(":")
+        ref = ref.strip()
+        if not ref:
+            return False
+        if kind == "activity":
+            query, args = "SELECT 1 FROM garmin_activities WHERE user_id = %s AND activity_id = %s", (user_id, ref)
+        elif kind == "health":
+            try:
+                day = date.fromisoformat(ref)
+            except ValueError:
+                return False
+            query, args = "SELECT 1 FROM garmin_daily_health WHERE user_id = %s AND observed_on = %s", (user_id, day)
+        elif kind == "goal":
+            try:
+                goal_id = UUID(ref)
+            except ValueError:
+                return False
+            query, args = "SELECT 1 FROM goals WHERE user_id = %s AND id = %s", (user_id, goal_id)
+        else:
+            return False
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, args)
+                return cur.fetchone() is not None
+
+    # -- what the coach still needs to know ------------------------------------
+
+    def save_question(self, question: CoachQuestion) -> CoachQuestion:
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO coach_questions (id, user_id, need, why, status, asked_on, until, resolution,"
+                    " entry_id, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, asked_on = EXCLUDED.asked_on,"
+                    " until = EXCLUDED.until, resolution = EXCLUDED.resolution, entry_id = EXCLUDED.entry_id,"
+                    " updated_at = EXCLUDED.updated_at",
+                    (question.id, question.user_id, question.need, question.why, question.status,
+                     question.asked_on, question.until, question.resolution, question.entry_id,
+                     question.created_at, question.updated_at))
+        return question
+
+    def get_question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None:
+        with self._db.connect() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT * FROM coach_questions WHERE user_id = %s AND id = %s", (user_id, question_id))
+                row = cur.fetchone()
+                return _question(row) if row else None
+
+    def questions(self, user_id: UUID, *, live_only: bool) -> list[CoachQuestion]:
+        """Oldest first — the longest-standing gap is raised first."""
+        where = " AND status IN ('open', 'asked', 'deferred')" if live_only else ""
+        with self._db.connect() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(f"SELECT * FROM coach_questions WHERE user_id = %s{where} ORDER BY created_at",
+                            (user_id,))
+                return [_question(row) for row in cur.fetchall()]
 
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None:
         """The Garmin workout id Trellis last pushed for this date and name."""
@@ -298,7 +416,24 @@ def _proposal(row: dict) -> PlanProposal:
     return PlanProposal(
         id=row["id"], user_id=row["user_id"], plan=row["plan"] or {}, replace_week=bool(row["replace_week"]),
         status=row["status"], created_at=row["created_at"], delivered_at=row.get("delivered_at"),
-        resolved_at=row.get("resolved_at"), kind=row.get("kind") or "week",
+        resolved_at=row.get("resolved_at"), kind=row.get("kind") or "week", reasoning=row.get("reasoning"),
+    )
+
+
+def _entry(row: dict) -> AthleteEntry:
+    return AthleteEntry(
+        id=row["id"], user_id=row["user_id"], basis=row["basis"], topic=row["topic"], text=row["text"],
+        noted_on=row["noted_on"], created_at=row["created_at"], source=row.get("source"),
+        status=row.get("status") or "live", supersedes=row.get("supersedes"), because=row.get("because"),
+        resolved_at=row.get("resolved_at"),
+    )
+
+
+def _question(row: dict) -> CoachQuestion:
+    return CoachQuestion(
+        id=row["id"], user_id=row["user_id"], need=row["need"], why=row["why"], status=row["status"],
+        created_at=row["created_at"], updated_at=row["updated_at"], asked_on=row.get("asked_on"),
+        until=row.get("until"), resolution=row.get("resolution"), entry_id=row.get("entry_id"),
     )
 
 

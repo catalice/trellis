@@ -33,6 +33,45 @@ class PlanProposal:
     delivered_at: datetime | None = None   # reached them with its buttons
     resolved_at: datetime | None = None
     kind: str = "week"                     # week | direction — each waits for its own answer
+    reasoning: str | None = None           # week: why this week, as the card shows it
+
+
+@dataclass(frozen=True)
+class AthleteEntry:
+    """One thing the coach holds about the athlete, and how it knows it.
+    basis: said (their words) | read (a record, named in source) | hypothesis
+    (the coach's reading) | unknown (kept from before provenance was recorded).
+    Never edited: superseded by a newer entry, or retired, each with why."""
+    id: UUID
+    user_id: UUID
+    basis: str
+    topic: str
+    text: str
+    noted_on: date
+    created_at: datetime
+    source: str | None = None
+    status: str = "live"                  # live | superseded | retired
+    supersedes: UUID | None = None
+    because: str | None = None
+    resolved_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class CoachQuestion:
+    """Something the coach needs to know and why it would change a decision.
+    The model decides what to ask and reads the answer; this remembers where
+    the question stands so it isn't re-opened after the conversation expires."""
+    id: UUID
+    user_id: UUID
+    need: str
+    why: str
+    status: str                           # open | asked | answered | deferred | dropped
+    created_at: datetime
+    updated_at: datetime
+    asked_on: date | None = None
+    until: date | None = None
+    resolution: str | None = None
+    entry_id: UUID | None = None
 
 
 @dataclass(frozen=True)

@@ -42,6 +42,7 @@ WEEK = {"arc": "holding volume", "week": [
     {"date": "2026-03-13", "type": "easy", "detail": "35min"},
     {"date": "2026-03-15", "type": "long", "detail": "90min"},
 ]}
+WHY = "Legs, not heart: the long run stays while the midweek stays easy."
 WEEK_60 = {**WEEK, "week": [*WEEK["week"][:3], {"date": "2026-03-15", "type": "long", "detail": "60min"}]}
 
 
@@ -63,7 +64,7 @@ def _stored(move, user):
 
 
 def _propose(move, user, plan=WEEK, at=T1, **more):
-    result = handle_move_update(user, {"what": "plan", "plan": plan, **more}, at, move_service=move)
+    result = handle_move_update(user, {"what": "plan", "plan": plan, "reasoning": WHY, **more}, at, move_service=move)
     assert result.status is Status.SUCCEEDED, result
     return move.open_proposal(user)
 
@@ -80,7 +81,7 @@ class TestTheModelCannotStoreAWeek:
     def test_whatever_it_sends_the_week_is_only_held(self, app, extra):
         """Every reviewed way of storing from the model's side, now inert."""
         move, _, user, _ = app
-        result = handle_move_update(user, {"what": "plan", "plan": WEEK, **extra}, T1, move_service=move)
+        result = handle_move_update(user, {"what": "plan", "plan": WEEK, "reasoning": WHY, **extra}, T1, move_service=move)
         assert result.startswith("PROPOSED — NOT STORED")
         assert _stored(move, user) == []
 
@@ -100,7 +101,7 @@ class TestTheModelCannotStoreAWeek:
     ])
     def test_what_cannot_be_stored_as_shown_is_not_held(self, app, entries, why):
         move, _, user, _ = app
-        result = handle_move_update(user, {"what": "plan", "plan": {"week": entries}}, T1, move_service=move)
+        result = handle_move_update(user, {"what": "plan", "plan": {"week": entries}, "reasoning": WHY}, T1, move_service=move)
         assert result.status is Status.FAILED and result.correctable and why in result
         assert move.open_proposal(user) is None
 
@@ -233,12 +234,12 @@ class TestTheProposalIsTheOnlyPlanTheyAreShown:
     the evaluation checked the reply with the filter's own pattern, so it agreed.
     Prose beside a proposal can't be checked, so in that turn it isn't sent."""
 
-    INTRO = "I've put a week together — it's in the next message, with its buttons. Ask me why for any of it."
+    INTRO = "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it."
 
     def _reply(self, user, move, said: str, also=()) -> str:
         handlers = {"move_update": lambda inp: handle_move_update(user, inp, T1, move_service=move),
                     "save_note": lambda inp: done("Done: Email the landlord about the boiler")}
-        tools = (("move_update", {"what": "plan", "plan": WEEK}), *also)
+        tools = (("move_update", {"what": "plan", "plan": WEEK, "reasoning": WHY}), *also)
         model = ScriptedModel([Step(tools=tools), Step(text=said)])
         return Oracle(model).run(
             SystemPrompt(stable="", volatile=""), [{"role": "user", "content": "Plan my week?"}],
@@ -419,7 +420,7 @@ class TestWhatWasAgreedOutlivesTheConversation:
     def test_a_week_sent_with_a_direction_becomes_two_records(self, app):
         """Approving an approach must never approve a schedule with it."""
         move, decisions, user, _ = app
-        result = handle_move_update(user, {"what": "plan", "plan": {**WEEK, **EASIER}}, T1, move_service=move)
+        result = handle_move_update(user, {"what": "plan", "plan": {**WEEK, **EASIER}, "reasoning": WHY}, T1, move_service=move)
         assert result.only_version is not None                                   # a week: prose is not sent
         assert "SEPARATE message" in result
         week, agreement = move.open_proposals(user)

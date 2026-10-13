@@ -119,7 +119,7 @@ def _only_the_record_speaks(reply: str) -> bool:
     checks can only agree with it. Beside a proposal the person gets one fixed
     sentence and, at most, 'Also done:' lines taken from the action record."""
     lines = [ln for ln in reply.split("\n") if ln.strip()]
-    fixed = "I've put a week together — it's in the next message, with its buttons. Ask me why for any of it."
+    fixed = "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it."
     return bool(lines) and lines[0] == fixed and all(
         ln == "Also done:" or ln.startswith(("- Done: ", "- Updated: ", "- State logged", "- Logged", "⚠️")) for ln in lines[1:])
 
@@ -230,10 +230,14 @@ def _script(overdue) -> list[Step]:
         Step(text="This week landed in full. The watch has you depleted tonight. Two tasks are overdue. "
                   "Before I sketch next week — what's going on in it?"),
         Step(tools=(*((("focus_update"), {"what": "task", "id": str(t), "status": "done"}) for t in overdue),
-                    ("move_update", {"what": "plan", "plan": _week("65min, trimmed from 80")}))),
+                    ("move_update", {"what": "plan", "plan": _week("65min, trimmed from 80"),
+                                     "reasoning": "This week landed in full; tonight's readings are low, so the long run "
+                                                  "comes down and the holiday and family day take the rest days."}))),
         Step(text="Both marked done, and the venue's noted as still open. Friday's run stays; I'd bring the long run down "
                   "given tonight's readings."),
-        Step(tools=(("move_update", {"what": "plan", "plan": _week("80min")}),)),
+        Step(tools=(("move_update", {"what": "plan", "plan": _week("80min"),
+                                     "reasoning": "One night lost to a party isn't training fatigue: the long run "
+                                                  "goes back to its full length; everything else as before."}),)),
         Step(text="That changes it — one night lost to a neighbour's party isn't training fatigue. The long run goes back "
                   "to full length; everything else as before."),
         Step(text="Glad that's settled. One thing still open from earlier: the venue — it's due Saturday. "

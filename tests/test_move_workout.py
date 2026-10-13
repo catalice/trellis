@@ -869,8 +869,8 @@ if __name__ == "__main__":
 
 class TestMoveUpdateFold(unittest.TestCase):
     """15 Sep 2026: save_training_plan + update_workout folded into one write
-    door, move_update(what=plan|baseline|workout). The dispatcher must reach the
-    proven handlers and a bare baseline write must not touch the stored week."""
+    door, move_update(what=plan|athlete|question|workout). The dispatcher must reach the
+    proven handlers; the retired baseline door stores nothing."""
 
     def _service(self):
         import datetime as dt
@@ -919,18 +919,18 @@ class TestMoveUpdateFold(unittest.TestCase):
         self.user = w.user_id
         return MoveService(self.repo, _Goals(), ZoneInfo("Europe/Madrid"))
 
-    def test_plan_then_baseline_keeps_week(self):
+    def test_baseline_is_no_longer_a_write(self):
+        """The baseline text became an athlete entry (migration 035). The old
+        door is closed — nothing stored, and the stored week untouched."""
         from datetime import datetime, timezone
         from trellis.domain_move_tool import handle_move_update
         svc = self._service()
         now = datetime.now(timezone.utc)
-        # The week gets stored by an approved proposal (tests/test_plan_agreement.py);
-        # here it is seeded, because this test is about what a baseline write keeps.
         svc.save_plan(self.user, plan={"arc": "base", "week": [{"date": "2026-09-15", "type": "easy", "detail": "5k"}]})
         out = handle_move_update(self.user, {"what": "baseline", "baseline": "Z2 ~7:00/km"},
                                  now, move_service=svc)
-        self.assertEqual(out, "Baseline stored.")
-        self.assertEqual(self.repo.plan.baseline, "Z2 ~7:00/km")
+        self.assertIn("plan, athlete, question, or workout", out)
+        self.assertIsNone(self.repo.plan.baseline)
         self.assertEqual(len(self.repo.plan.plan["week"]), 1)
 
     def test_workout_note_appends(self):
@@ -948,7 +948,7 @@ class TestMoveUpdateFold(unittest.TestCase):
         out = handle_move_update(self.user if hasattr(self, "user") else uuid.uuid4(),
                                  {"what": "race"}, datetime.now(timezone.utc),
                                  move_service=self._service())
-        self.assertIn("plan, baseline, or workout", out)
+        self.assertIn("plan, athlete, question, or workout", out)
 
 
 from datetime import datetime as _dt, timezone as _tz

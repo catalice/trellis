@@ -15,8 +15,8 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from trellis.domain_move_models import (
-    Background, DayView, Logbook, MonthTotal, PendingNote, PlanProposal, RunLog, SportTotal,
-    TrainingPlan, WeekTotal,
+    AthleteEntry, Background, CoachQuestion, DayView, Logbook, MonthTotal, PendingNote, PlanProposal, RunLog,
+    SportTotal, TrainingPlan, WeekTotal,
 )
 from trellis.domain_move_repo import TrainingRepository
 
@@ -73,6 +73,25 @@ class MalformedProposal(ValueError):
     """It could not be stored as shown."""
 
 
+class TooLongText(ValueError):
+    """Over the word cap. Refused, never trimmed — the model rewrites."""
+    def __init__(self, what: str, words: int, limit: int) -> None:
+        super().__init__(f"{what} is {words} words; the limit is {limit}")
+        self.what, self.words, self.limit = what, words, limit
+
+
+class NoSuchEntry(LookupError):
+    """No live athlete entry with that id for this person."""
+
+
+class BadSource(ValueError):
+    """A 'read' entry names no record Trellis holds."""
+
+
+class NoSuchQuestion(LookupError):
+    """No question with that id for this person."""
+
+
 class NoSuchWorkout(LookupError):
     """The day has activities, but none of the sport named (not synced yet?)."""
     def __init__(self, sport: str, that_day: list) -> None:
@@ -80,6 +99,11 @@ class NoSuchWorkout(LookupError):
         self.sport, self.that_day = sport, that_day
 
 
+_TOPIC_WORDS = 6         # an entry's label
+_ENTRY_WORDS = 30        # one athlete entry; a longer one is two
+_REASONING_WORDS = 80    # why this week, on the card
+_QUESTION_WORDS = 30     # the need, and the why, each
+_BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
 _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
@@ -101,14 +125,33 @@ def _of_its_kind(proposal: PlanProposal) -> dict:
     return {k: v for k, v in proposal.plan.items() if k != "direction"}
 
 
+def _words(text: str) -> int:
+    return len(str(text).split())
+
+
+def _capped(what: str, text: Any, limit: int) -> str | None:
+    """The text, stripped; None when empty; TooLongText over the cap."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return None
+    if _words(cleaned) > limit:
+        raise TooLongText(what, _words(cleaned), limit)
+    return cleaned
+
+
 def _direction(raw: Any) -> dict | None:
-    """What was agreed about the approach: what, why, when to look again.
-    None: none was sent. MalformedProposal: one was, and can't be held."""
+    """What was agreed about the approach — the strategy: what, why it fits
+    this athlete and goal, the current emphasis, what evidence would make it
+    reconsider, when to look again. None: none was sent. MalformedProposal:
+    one was, and can't be held."""
     if raw in (None, "", {}):
         return None
     if not isinstance(raw, dict) or not str(raw.get("what") or "").strip():
-        raise MalformedProposal('a direction needs "what": {"what": ..., "why": ..., "revisit": "YYYY-MM-DD"}')
-    held = {"what": str(raw["what"]).strip(), "why": str(raw.get("why") or "").strip() or None, "revisit": None}
+        raise MalformedProposal('a direction needs "what": {"what": ..., "why": ..., "emphasis": ..., '
+                                '"reconsider": ..., "revisit": "YYYY-MM-DD"}')
+    held = {"what": str(raw["what"]).strip(), "why": str(raw.get("why") or "").strip() or None,
+            "emphasis": str(raw.get("emphasis") or "").strip() or None,
+            "reconsider": str(raw.get("reconsider") or "").strip() or None, "revisit": None}
     if raw.get("revisit"):
         try:
             held["revisit"] = date.fromisoformat(str(raw["revisit"])).isoformat()
@@ -181,13 +224,20 @@ class MoveService:
     # the week is HELD as a proposal, they are shown the record itself, and the
     # only thing that stores it is their press of the button under it.
 
-    def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime) -> list[PlanProposal]:
+    def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime,
+                     reasoning: str | None = None) -> list[PlanProposal]:
         """Held exactly as it will be stored. Storing merges BY DATE, so two
         entries on one date would show as two and save as one — refused here,
         as is any entry without a real date (it used to be dropped silently).
         A week and a direction are held SEPARATELY, each with its own answer:
-        approving an approach never approves a schedule with it."""
+        approving an approach never approves a schedule with it.
+        A week needs its reasoning: it is on the card they press under. Nothing
+        checks the reasoning against the sessions — the sessions are the
+        prescription; the reasoning is why."""
         week = plan.get("week") or []
+        why = _capped("reasoning", reasoning, _REASONING_WORDS)
+        if week and why is None:
+            raise MalformedProposal("a week needs its reasoning — why this week, for them, on the card")
         seen: set[str] = set()
         for session in week:
             try:
@@ -208,7 +258,7 @@ class MoveService:
         if seen:
             made.append(self._repo.save_proposal(PlanProposal(
                 id=uuid4(), user_id=user_id, plan={**rest, "week": sorted(week, key=lambda s: str(s["date"]))},
-                replace_week=replace_week, status="open", created_at=now, kind="week",
+                replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
             )))
         if direction is not None:
             made.append(self._repo.save_proposal(PlanProposal(
@@ -243,7 +293,10 @@ class MoveService:
         if week and all(date.fromisoformat(str(s["date"])) < today for s in week):
             self._repo.resolve_proposal(proposal.id, "withdrawn", now)
             raise ProposalNotOpen("out of date — every day in it has passed")
-        record = self._merged(user_id, plan=_of_its_kind(proposal), baseline=None, goal_id=goal_id,
+        agreed = _of_its_kind(proposal)
+        if proposal.kind == "week" and proposal.reasoning:
+            agreed["reasoning"] = proposal.reasoning
+        record = self._merged(user_id, plan=agreed, baseline=None, goal_id=goal_id,
                               replace_week=proposal.replace_week, agreed_on=today)
         if not self._repo.store_agreed(proposal.id, record, now):      # one transaction; one press wins
             raise ProposalNotOpen("no longer open")
@@ -268,6 +321,8 @@ class MoveService:
         if plan:
             if plan.get("arc"):
                 merged["arc"] = plan["arc"]
+            if plan.get("reasoning"):
+                merged["reasoning"] = str(plan["reasoning"])
             direction = _direction(plan.get("direction"))
             if direction is not None:
                 # A new direction replaces the old one. The day is their press.
@@ -313,6 +368,104 @@ class MoveService:
 
     def training_goals(self, user_id: UUID) -> list:
         return self._goals.list_training_goals(user_id)
+
+    # -- the athlete record ----------------------------------------------------
+    # What the coach holds about them, each entry saying how it is known.
+    # 'read' is checked against the record it names; 'said' is dated by Python;
+    # 'hypothesis' stays one — nothing here is ever promoted by a plan press.
+
+    def note_athlete(self, user_id: UUID, *, basis: str, topic: str, text: str, now: datetime,
+                     source: str | None = None, replaces: UUID | None = None,
+                     because: str | None = None) -> AthleteEntry:
+        if basis not in _BASES:
+            raise ValueError(f"basis must be one of {', '.join(_BASES)}")
+        topic_text = _capped("topic", topic, _TOPIC_WORDS)
+        entry_text = _capped("text", text, _ENTRY_WORDS)
+        if topic_text is None or entry_text is None:
+            raise ValueError("topic and text are both needed")
+        ref = str(source or "").strip() or None
+        if basis == "read":
+            if ref is None:
+                raise BadSource("a 'read' entry names the record it was read from: activity:<id>, "
+                                "health:<YYYY-MM-DD> or goal:<id>")
+            if not self._repo.record_exists(user_id, ref):
+                raise BadSource(f"no record {ref!r} is held for them")
+        if replaces is not None:
+            old = self._repo.get_entry(user_id, replaces)
+            if old is None or old.status != "live":
+                raise NoSuchEntry(str(replaces))
+        entry = AthleteEntry(
+            id=uuid4(), user_id=user_id, basis=basis, topic=topic_text, text=entry_text,
+            noted_on=now.astimezone(self._tz).date(), created_at=now, source=ref if basis == "read" else None,
+            supersedes=replaces, because=_capped("because", because, _ENTRY_WORDS) if replaces else None,
+        )
+        try:
+            self._repo.save_entry(entry)
+        except LookupError:
+            raise NoSuchEntry(str(replaces))
+        self._project_plan(user_id)
+        return self._repo.get_entry(user_id, entry.id) or entry
+
+    def retire_entry(self, user_id: UUID, entry_id: UUID, *, because: str | None, now: datetime) -> AthleteEntry:
+        if not self._repo.resolve_entry(user_id, entry_id, "retired", _capped("because", because, _ENTRY_WORDS), now):
+            raise NoSuchEntry(str(entry_id))
+        self._project_plan(user_id)
+        return self._repo.get_entry(user_id, entry_id)
+
+    def athlete(self, user_id: UUID, *, live_only: bool = True) -> list[AthleteEntry]:
+        return self._repo.entries(user_id, live_only=live_only)
+
+    def entry(self, user_id: UUID, entry_id: UUID) -> AthleteEntry | None:
+        return self._repo.get_entry(user_id, entry_id)
+
+    # -- what the coach still needs to know -------------------------------------
+
+    def hold_question(self, user_id: UUID, *, need: str, why: str, now: datetime,
+                      asked: bool = False) -> CoachQuestion:
+        need_text, why_text = _capped("need", need, _QUESTION_WORDS), _capped("why", why, _QUESTION_WORDS)
+        if need_text is None or why_text is None:
+            raise ValueError("a question needs what is needed, and why it matters")
+        today = now.astimezone(self._tz).date()
+        return self._repo.save_question(CoachQuestion(
+            id=uuid4(), user_id=user_id, need=need_text, why=why_text, status="asked" if asked else "open",
+            created_at=now, updated_at=now, asked_on=today if asked else None))
+
+    def question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None:
+        return self._repo.get_question(user_id, question_id)
+
+    def questions(self, user_id: UUID, *, live_only: bool = True) -> list[CoachQuestion]:
+        return self._repo.questions(user_id, live_only=live_only)
+
+    def move_question(self, user_id: UUID, question_id: UUID, *, status: str, now: datetime,
+                      resolution: str | None = None, until: date | None = None,
+                      topic: str | None = None) -> tuple[CoachQuestion, AthleteEntry | None]:
+        """asked / answered / deferred / dropped / open. An answer is their
+        words read by the coach: it becomes a 'said' athlete entry, linked, in
+        the same call — one act, not two to forget."""
+        found = self._repo.get_question(user_id, question_id)
+        if found is None:
+            raise NoSuchQuestion(str(question_id))
+        if status not in ("open", "asked", "answered", "deferred", "dropped"):
+            raise ValueError("status must be open, asked, answered, deferred or dropped")
+        today = now.astimezone(self._tz).date()
+        said = _capped("resolution", resolution, _ENTRY_WORDS)
+        entry = None
+        if status == "answered":
+            if said is None:
+                raise ValueError("answered needs resolution — their answer, as you read it")
+            # No topic given: the question's need, cut to a label. The whole need stays on the question.
+            label = topic or " ".join(found.need.split()[:_TOPIC_WORDS])
+            entry = self.note_athlete(user_id, basis="said", topic=label, text=said, now=now)
+        if status == "deferred" and until is None:
+            raise ValueError("deferred needs until — the day to raise it again")
+        moved = CoachQuestion(
+            id=found.id, user_id=user_id, need=found.need, why=found.why, status=status,
+            created_at=found.created_at, updated_at=now,
+            asked_on=today if status == "asked" else found.asked_on,
+            until=until if status == "deferred" else None,
+            resolution=said if status in ("answered", "deferred", "dropped") else None,
+            entry_id=entry.id if entry else None)
+        return self._repo.save_question(moved), entry
 
     # -- completed runs (the coach plans the next from the last) ---------------
 

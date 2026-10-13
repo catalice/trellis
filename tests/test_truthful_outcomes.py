@@ -317,7 +317,7 @@ class TestEveryWriteHandlerDeclaresItsOutcome:
         "core_watcher.py": {"handle_pattern_response"},
         "domain_sense_tool.py": {"handle_log_state"},
         "domain_learn_tool.py": {"handle_learn_add"},
-        "domain_move_tool.py": {"handle_move_update", "_update_plan", "_update_workout",
+        "domain_move_tool.py": {"handle_move_update", "_update_athlete", "_update_question", "_update_workout",
                                 "handle_push_to_watch", "handle_sync_garmin"},
         "domain_focus_tool.py": {"handle_brain_dump", "handle_create_task", "handle_update_task",
                                  "handle_set_reminder", "handle_cancel_reminder", "handle_add_goal",

@@ -259,7 +259,7 @@ class TestADecisionThatArrivesNaturally:
         wiring = build(model)
         move = wiring.move_service
         (week,) = move.propose_plan(user, plan={"week": [{"date": "2026-03-11", "type": "rest", "detail": "rest"}]},
-                                    replace_week=False, now=DAY_1)
+                                    replace_week=False, now=DAY_1, reasoning="A day off after the hard one.")
         stored = list(move.get_plan(user).plan["week"])
         wiring.assembler.handle_turn(user, SETTLED)
         assert {p.kind for p in move.open_proposals(user)} == {"week", "direction"}

@@ -31,6 +31,23 @@ class AnthropicConnector:
         self._client = client
         self._model = model
         self._small_model = small_model or model
+        # Tokens this connector has spent, every call added up — so an evaluation
+        # can say what it cost. Keys: calls, input, output, cache_read, cache_write.
+        self.usage: dict[str, int] = {"calls": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def _count(self, response) -> None:
+        u = getattr(response, "usage", None)
+        self.usage["calls"] += 1
+        if u is None:
+            return
+        self.usage["input"] += int(getattr(u, "input_tokens", 0) or 0)
+        self.usage["output"] += int(getattr(u, "output_tokens", 0) or 0)
+        self.usage["cache_read"] += int(getattr(u, "cache_read_input_tokens", 0) or 0)
+        self.usage["cache_write"] += int(getattr(u, "cache_creation_input_tokens", 0) or 0)
 
     @classmethod
     def from_key(cls, api_key: str, model: str, small_model: str | None = None) -> "AnthropicConnector":
@@ -66,7 +83,9 @@ class AnthropicConnector:
         last_exc: Exception | None = None
         for attempt, delay in enumerate((*_RETRY_DELAYS, None)):
             try:
-                return self._client.messages.create(**kwargs)
+                response = self._client.messages.create(**kwargs)
+                self._count(response)
+                return response
             except (
                 anthropic.RateLimitError,
                 anthropic.APITimeoutError,

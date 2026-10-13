@@ -778,11 +778,23 @@ class ObsidianVault:
                 f"_Updated {now.strftime('%d %b %Y, %H:%M')}_\n",
             ]
             plan_doc = plan.plan if plan is not None and plan.plan else {}
+            direction = plan_doc.get("direction") or {}
+            if direction.get("what"):
+                strategy = [f"## Strategy (agreed {direction['agreed_on']})" if direction.get("agreed_on") else "## Strategy",
+                            f"- {direction['what']}"]
+                for key, label in (("why", "Why"), ("emphasis", "Emphasis now"), ("reconsider", "Reconsider if"),
+                                   ("revisit", "Look again")):
+                    if direction.get(key):
+                        strategy.append(f"- {label}: {direction[key]}")
+                parts.append("\n".join(strategy) + "\n")
             arc = plan_doc.get("arc")
             if arc:
                 parts.append(f"## Arc\n{arc}\n")
-            if plan is not None and plan.baseline:
-                parts.append(f"## Baseline\n{plan.baseline}\n")
+            if plan_doc.get("reasoning"):
+                parts.append(f"## Why this week\n{plan_doc['reasoning']}\n")
+            athlete = self._athlete_lines(user_id)
+            if athlete:
+                parts.append("\n".join(["## Athlete", *athlete]) + "\n")
 
             week = plan_doc.get("week") or []
             session_lines, matched_dates = self._session_lines(week, runs_by_date, acts_by_date)
@@ -810,6 +822,20 @@ class ObsidianVault:
             self._write_training_week(week, runs_by_date, acts_by_date, now)
         except Exception:
             _log.warning("obsidian: Training plan write failed", exc_info=True)
+
+    def _athlete_lines(self, user_id: UUID) -> list[str]:
+        """What the coach holds about them, live entries only, each saying how
+        it is known. Read-only here, like the rest of the page."""
+        entries = getattr(self._move, "entries", None)
+        if entries is None:
+            return []
+        try:
+            live = entries(user_id, live_only=True)
+        except Exception:
+            _log.warning("obsidian: athlete entries unreadable", exc_info=True)
+            return []
+        return [f"- _{e.basis}, {e.noted_on.strftime('%-d %b %Y')}_ — **{e.topic}**: {e.text}"
+                + (f" (from {e.source})" if e.source else "") for e in live]
 
     def _activity_types_by_date(self, user_id: UUID, now: datetime) -> dict:
         """date-iso -> [activity types] from synced Garmin — how non-run

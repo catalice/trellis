@@ -393,7 +393,7 @@ class TestVaultTrainingPlan:
                               move_repo=self._MoveRepo(plan, runs))
         vault.plan_changed(UID)
         page = (tmp_path / "Calendar" / "Training" / "Training.md").read_text()
-        assert "Base phase" in page and "28min run-walk base" in page
+        assert "Base phase" in page and "28min run-walk base" not in page   # the baseline column is history
         assert "- [x] Sun 02 Aug — easy: 28min 3:1 run-walk — 3.26km done" in page
         assert "- [ ] Tue 04 Aug — long: 40min easy" in page
         assert "Drill workout" in page  # unmatched run listed under Recent Runs

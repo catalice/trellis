@@ -1,0 +1,385 @@
+"""The coach's understanding of the athlete, and what the software guarantees
+about it (migration 035):
+
+  - how each entry is known is on the row, and the model cannot make it up:
+    'read' must name a record Trellis holds; 'said' is dated by Python;
+    'hypothesis' stays one — a plan being stored changes nothing here
+  - nothing is edited in place: a correction supersedes, with why; what no
+    longer applies is retired, with why; the chain is readable
+  - a question the coach holds survives the conversation window, and its
+    answer becomes a 'said' entry in the same act
+  - a week never reaches them without its reasoning, on the card they press
+    under; what was stored carries it
+  - a direction is a strategy: emphasis and what would change it ride the
+    card and the agreed record
+  - the baseline text written before this is kept, marked unknown
+
+What is NOT guaranteed (evaluated, not enforced): that the model records what
+it should, labels a hypothesis as one, asks the right question, or writes a
+reasoning that agrees with its sessions. Those are the real-model scenarios in
+tests/test_coaching_conversations.py.
+
+Everything here runs on a real Postgres (testcontainers) — the storage
+boundary is what these prove.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import psycopg2
+import pytest
+
+from trellis.core_actions import Status
+from trellis.domain_move_repo import PostgresMoveRepository
+from trellis.domain_move_service import BadSource, MalformedProposal, MoveService, NoSuchEntry, TooLongText
+from trellis.domain_move_tool import handle_move_get, handle_move_update, move_context_loader, render_proposal
+from trellis.infra_tracking import GarminActivityRecord, GarminDailyHealthRecord, PostgresHealthRepository
+
+TZ = ZoneInfo("Europe/Madrid")
+T1 = datetime(2026, 3, 8, 21, 30, tzinfo=timezone.utc)      # a Sunday night
+T2 = T1 + timedelta(minutes=5)
+T3 = T1 + timedelta(days=3)
+
+WEEK = {"arc": "holding volume", "week": [
+    {"date": "2026-03-09", "type": "easy", "detail": "30min"},
+    {"date": "2026-03-12", "type": "long", "detail": "70min"},
+]}
+WHY = "Two easy weeks behind them and the legs held: the long run stays, the midweek stays easy."
+STRATEGY = {"what": "Build the long run, keep everything else easy",
+            "why": "Their record shows volume drops when midweek sessions get hard; the goal is distance, not pace",
+            "emphasis": "one long run a week, growing slowly; the rest conversational",
+            "reconsider": "two long runs cut short in a row, or any pain that lasts past the next day",
+            "revisit": "2026-04-05"}
+
+
+class _Goals:
+    def list_training_goals(self, user_id): return []
+
+
+@pytest.fixture
+def move(pg_database):
+    return MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ)
+
+
+@pytest.fixture
+def activity(pg_database, pg_user):
+    """A synced run on record — a 'read' entry can name it."""
+    started = datetime(2026, 3, 7, 8, 0, tzinfo=timezone.utc)
+    record = GarminActivityRecord(
+        user_id=pg_user, activity_id="act-7", name="Long run", activity_type="running",
+        start_time_epoch_seconds=int(started.timestamp()), duration_milliseconds=70 * 60_000.0,
+        average_heart_rate=149, distance_meters=10_200)
+    PostgresHealthRepository(pg_database).upsert_activity(record)
+    PostgresHealthRepository(pg_database).upsert_daily_health(GarminDailyHealthRecord(
+        user_id=pg_user, observed_on=date(2026, 3, 8), resting_heart_rate=55, sleep_duration_minutes=385,
+        sleep_score=58, hrv_last_night=39.0))
+    return record
+
+
+def _context(move, user, at=T2) -> str:
+    return move_context_loader(move, _Goals())(user, at)
+
+
+class TestHowAnEntryIsKnownIsNotTheModelsToSay:
+    def test_a_read_entry_must_name_a_record_that_is_held(self, move, pg_user, activity):
+        with pytest.raises(BadSource):
+            move.note_athlete(pg_user, basis="read", topic="long run", text="held 70 minutes at 149",
+                              now=T1)                                               # no source
+        with pytest.raises(BadSource):
+            move.note_athlete(pg_user, basis="read", topic="long run", text="held 70 minutes at 149",
+                              now=T1, source="activity:not-a-record")
+        with pytest.raises(BadSource):
+            move.note_athlete(pg_user, basis="read", topic="sleep", text="poor night before", now=T1,
+                              source="health:2026-03-01")                           # no row that day
+        kept = move.note_athlete(pg_user, basis="read", topic="long run", text="held 70 minutes at 149",
+                                 now=T1, source="activity:act-7")
+        sleep = move.note_athlete(pg_user, basis="read", topic="sleep", text="poor night before", now=T1,
+                                  source="health:2026-03-08")
+        assert (kept.basis, kept.source) == ("read", "activity:act-7")
+        assert sleep.source == "health:2026-03-08"
+
+    def test_through_the_tool_a_read_without_a_record_is_refused_and_named_a_hypothesis(self, move, pg_user):
+        result = handle_move_update(pg_user, {"what": "athlete", "basis": "read", "topic": "fatigue",
+                                              "text": "tired from the heat"}, T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable
+        assert "hypothesis" in result
+        assert move.athlete(pg_user) == []
+
+    def test_said_is_dated_by_python_on_their_clock(self, move, pg_user):
+        late = datetime(2026, 3, 8, 23, 30, tzinfo=timezone.utc)                  # 00:30 Monday in Madrid
+        entry = move.note_athlete(pg_user, basis="said", topic="injury history", text="left achilles, 2024", now=late)
+        assert entry.noted_on == date(2026, 3, 9)
+        assert entry.source is None
+
+    def test_only_the_three_bases_can_be_claimed(self, move, pg_user):
+        with pytest.raises(ValueError):
+            move.note_athlete(pg_user, basis="unknown", topic="x", text="y", now=T1)
+        with pytest.raises(ValueError):
+            move.note_athlete(pg_user, basis="recorded", topic="x", text="y", now=T1)
+
+    def test_an_entry_is_one_thing_not_a_paragraph(self, move, pg_user):
+        with pytest.raises(TooLongText):
+            move.note_athlete(pg_user, basis="said", topic="background",
+                              text=" ".join(["word"] * 31), now=T1)
+        result = handle_move_update(pg_user, {"what": "athlete", "basis": "said", "topic": "background",
+                                              "text": " ".join(["word"] * 31)}, T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable
+
+
+class TestAHypothesisStaysOne:
+    def test_storing_a_week_changes_nothing_in_the_athlete_record(self, move, pg_user):
+        guess = move.note_athlete(pg_user, basis="hypothesis", topic="fatigue",
+                                  text="the shortened long runs are heat, not load", now=T1)
+        (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        assert move.get_plan(pg_user).plan["week"]
+        after = move.entry(pg_user, guess.id)
+        assert (after.basis, after.status) == ("hypothesis", "live")
+        assert [e.id for e in move.athlete(pg_user)] == [guess.id]
+
+    def test_agreeing_a_direction_changes_nothing_in_the_athlete_record(self, move, pg_user):
+        guess = move.note_athlete(pg_user, basis="hypothesis", topic="capacity",
+                                  text="three runs a week is the ceiling for now", now=T1)
+        (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        assert move.entry(pg_user, guess.id).basis == "hypothesis"
+
+    def test_the_tool_result_says_it_is_a_hypothesis(self, move, pg_user):
+        result = handle_move_update(pg_user, {"what": "athlete", "basis": "hypothesis", "topic": "fatigue",
+                                              "text": "heat, not load"}, T1, move_service=move)
+        assert result.status is Status.SUCCEEDED
+        assert "hypothesis" in result and "Say it as one" in result
+
+
+class TestNothingIsEditedInPlace:
+    def test_a_correction_supersedes_with_why_and_the_chain_is_readable(self, move, pg_user):
+        first = move.note_athlete(pg_user, basis="hypothesis", topic="fatigue",
+                                  text="the low readings are training load", now=T1)
+        second = move.note_athlete(pg_user, basis="said", topic="fatigue",
+                                   text="a neighbour's party kept them up, not training", now=T2,
+                                   replaces=first.id, because="they said what the night was")
+        old, new = move.entry(pg_user, first.id), move.entry(pg_user, second.id)
+        assert (old.status, old.because) == ("superseded", "they said what the night was")
+        assert (new.status, new.supersedes) == ("live", first.id)
+        assert [e.id for e in move.athlete(pg_user)] == [second.id]
+        page = handle_move_get(pg_user, {"what": "athlete"}, T2, move_service=move)
+        assert "[said 8 Mar] fatigue: a neighbour's party" in page
+        assert "replaced [hypothesis 8 Mar] fatigue: the low readings are training load — because they said" in page
+
+    def test_a_correction_of_something_already_corrected_is_refused(self, move, pg_user):
+        first = move.note_athlete(pg_user, basis="hypothesis", topic="fatigue", text="load", now=T1)
+        move.note_athlete(pg_user, basis="said", topic="fatigue", text="a party", now=T2, replaces=first.id)
+        with pytest.raises(NoSuchEntry):
+            move.note_athlete(pg_user, basis="said", topic="fatigue", text="illness", now=T3, replaces=first.id)
+        assert len(move.athlete(pg_user)) == 1
+        result = handle_move_update(pg_user, {"what": "athlete", "basis": "said", "topic": "fatigue",
+                                              "text": "illness", "replaces": str(first.id)}, T3, move_service=move)
+        assert result.status is Status.FAILED and result.correctable
+
+    def test_retired_with_why_and_gone_from_the_live_view(self, move, pg_user):
+        entry = move.note_athlete(pg_user, basis="said", topic="constraint", text="no running before 7am", now=T1)
+        result = handle_move_update(pg_user, {"what": "athlete", "retire": str(entry.id),
+                                              "because": "their hours changed"}, T3, move_service=move)
+        assert result.status is Status.SUCCEEDED
+        gone = move.entry(pg_user, entry.id)
+        assert (gone.status, gone.because) == ("retired", "their hours changed")
+        assert move.athlete(pg_user) == []
+        assert "Retired:" in handle_move_get(pg_user, {"what": "athlete"}, T3, move_service=move)
+        assert "no running before 7am" not in _context(move, pg_user, T3)
+        again = handle_move_update(pg_user, {"what": "athlete", "retire": str(entry.id)}, T3, move_service=move)
+        assert again.status is Status.FAILED
+
+    def test_a_wrong_id_is_refused_and_nothing_is_kept(self, move, pg_user):
+        result = handle_move_update(pg_user, {"what": "athlete", "basis": "said", "topic": "x", "text": "y",
+                                              "replaces": "not-an-id"}, T1, move_service=move)
+        assert result.status is Status.FAILED
+        assert move.athlete(pg_user) == []
+
+
+class TestTheRecordRidesTheCoachsContext:
+    def test_live_entries_and_how_they_are_known_are_in_context(self, move, pg_user, activity):
+        move.note_athlete(pg_user, basis="said", topic="injury history", text="left achilles, 2024", now=T1)
+        move.note_athlete(pg_user, basis="read", topic="long run", text="held 70 minutes", now=T1,
+                          source="activity:act-7")
+        move.note_athlete(pg_user, basis="hypothesis", topic="heat", text="summer pace drop is heat", now=T1)
+        context = _context(move, pg_user)
+        assert "[said 8 Mar] injury history: left achilles, 2024" in context
+        assert "[read 8 Mar] long run: held 70 minutes (from activity:act-7)" in context
+        assert "[hypothesis 8 Mar] heat: summer pace drop is heat" in context
+        assert "hypothesis: yours, unconfirmed" in context
+        assert "Baseline:" not in context
+
+    def test_nothing_held_says_so(self, move, pg_user):
+        assert "Nothing held yet" in _context(move, pg_user)
+
+    def test_context_is_a_cut_and_says_where_the_rest_is(self, move, pg_user):
+        for i in range(23):
+            move.note_athlete(pg_user, basis="said", topic="fact", text=f"thing {i}", now=T1 + timedelta(minutes=i))
+        context = _context(move, pg_user)
+        assert "+3 more — move_get athlete" in context
+        whole = handle_move_get(pg_user, {"what": "athlete"}, T2, move_service=move)
+        assert all(f"thing {i}" in whole for i in range(23))
+
+
+class TestWhatTheCoachStillNeedsToKnow:
+    def test_a_question_outlives_the_conversation_and_shows_whether_it_was_asked(self, move, pg_user):
+        held = move.hold_question(pg_user, need="whether the achilles still limits downhill running",
+                                  why="decides whether hills go in the long run", now=T1)
+        later = T1 + timedelta(days=5)                                              # past any history window
+        context = _context(move, pg_user, later)
+        assert "not asked yet: whether the achilles still limits downhill running — why: decides" in context
+        assert str(held.id) in context
+        move.move_question(pg_user, held.id, status="asked", now=later)
+        assert "asked 13 Mar, unanswered" in _context(move, pg_user, later + timedelta(days=1))
+
+    def test_an_answer_becomes_a_said_entry_in_the_same_act_and_the_question_is_closed(self, move, pg_user):
+        held = move.hold_question(pg_user, need="their longest run in the last year", why="sets the long run's start",
+                                  now=T1, asked=True)
+        result = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "answered",
+                                              "resolution": "about 14km, last autumn, no trouble after"},
+                                    T2, move_service=move)
+        assert result.status is Status.SUCCEEDED
+        (entry,) = move.athlete(pg_user)
+        assert (entry.basis, entry.topic, entry.text) == ("said", "their longest run in the last",
+                                                          "about 14km, last autumn, no trouble after")
+        answered = move.question(pg_user, held.id)
+        assert (answered.status, answered.entry_id) == ("answered", entry.id)
+        assert "Questions you hold" not in _context(move, pg_user, T3)            # not re-asked
+        assert "answered: their longest run in the last year" in handle_move_get(
+            pg_user, {"what": "athlete"}, T3, move_service=move)
+
+    def test_an_answer_needs_their_answer(self, move, pg_user):
+        held = move.hold_question(pg_user, need="x", why="y", now=T1)
+        result = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "answered"},
+                                    T2, move_service=move)
+        assert result.status is Status.FAILED and result.correctable
+        assert move.question(pg_user, held.id).status == "open" and move.athlete(pg_user) == []
+
+    def test_deferred_is_quiet_until_its_day_then_raised(self, move, pg_user):
+        held = move.hold_question(pg_user, need="the race's exact date", why="the build counts back from it", now=T1)
+        result = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "deferred",
+                                              "until": "2026-03-20"}, T2, move_service=move)
+        assert result.status is Status.SUCCEEDED
+        assert "the race's exact date" not in _context(move, pg_user, T1 + timedelta(days=5))
+        assert "deferred, due now: the race's exact date" in _context(move, pg_user, T1 + timedelta(days=12))
+        no_day = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "deferred"},
+                                    T2, move_service=move)
+        assert no_day.status is Status.FAILED
+
+    def test_dropped_is_gone_from_context_but_on_record(self, move, pg_user):
+        held = move.hold_question(pg_user, need="shoe mileage", why="might explain the shin", now=T1)
+        move.move_question(pg_user, held.id, status="dropped", now=T2)
+        assert "shoe mileage" not in _context(move, pg_user, T3)
+        assert "dropped: shoe mileage" in handle_move_get(pg_user, {"what": "athlete"}, T3, move_service=move)
+
+    def test_a_question_through_the_tool(self, move, pg_user):
+        result = handle_move_update(pg_user, {"what": "question", "need": "how the knee is on stairs",
+                                              "why": "decides whether intervals go back in", "asked": True},
+                                    T1, move_service=move)
+        assert result.status is Status.SUCCEEDED and "asked today" in result
+        (held,) = move.questions(pg_user)
+        assert (held.status, held.asked_on) == ("asked", date(2026, 3, 8))
+        wrong = handle_move_update(pg_user, {"what": "question", "id": str(uuid4()), "status": "asked"},
+                                   T1, move_service=move)
+        assert wrong.status is Status.FAILED
+
+
+class TestAWeekCarriesItsReasoning:
+    def test_a_week_without_reasoning_is_not_held(self, move, pg_user):
+        with pytest.raises(MalformedProposal):
+            move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1)
+        result = handle_move_update(pg_user, {"what": "plan", "plan": WEEK}, T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable and "reasoning" in result
+        assert move.open_proposals(pg_user) == []
+
+    def test_the_reasoning_is_on_the_card_above_the_sessions(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        card = render_proposal(held).splitlines()
+        assert card[0] == "Proposed — not stored yet:"
+        assert card[1] == f"Why: {WHY}"
+        assert card[2].startswith("Mon 9 Mar — easy: 30min")
+
+    def test_what_was_stored_carries_the_reasoning_they_pressed_under(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        assert move.get_plan(pg_user).plan["reasoning"] == WHY
+        page = handle_move_get(pg_user, {"what": "plan"}, T2, move_service=move)
+        assert f"Why the stored week: {WHY}" in page
+        assert f"Why the stored week: {WHY}" in _context(move, pg_user, T2)
+
+    def test_a_direction_alone_needs_no_week_reasoning(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        assert held.kind == "direction" and held.reasoning is None
+
+    def test_reasoning_is_short(self, move, pg_user):
+        with pytest.raises(TooLongText):
+            move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=" ".join(["w"] * 81))
+        result = handle_move_update(pg_user, {"what": "plan", "plan": WEEK, "reasoning": " ".join(["w"] * 81)},
+                                    T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable
+        assert move.open_proposals(pg_user) == []
+
+    def test_nothing_checks_the_reasoning_against_the_sessions(self, move, pg_user):
+        """Stated so no one relies on it: a reasoning that says one thing and a
+        session that says another are both held. Caught in evaluation, not here."""
+        (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1,
+                                    reasoning="The long run comes down to thirty minutes.")
+        assert held.plan["week"][1]["detail"] == "70min"
+
+
+class TestADirectionIsAStrategy:
+    def test_emphasis_and_what_would_change_it_ride_the_card_and_the_record(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan={"direction": STRATEGY}, replace_week=False, now=T1)
+        card = render_proposal(held)
+        assert "Direction: Build the long run, keep everything else easy" in card
+        assert "Emphasis now: one long run a week, growing slowly" in card
+        assert "Reconsider if: two long runs cut short in a row" in card
+        assert "Look again: Sun 5 Apr" in card
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        agreed = move.get_plan(pg_user).plan["direction"]
+        assert agreed["emphasis"] == STRATEGY["emphasis"] and agreed["reconsider"] == STRATEGY["reconsider"]
+        context = _context(move, pg_user, T2)
+        assert "AGREED — their press, 8 Mar:" in context and "Reconsider if:" in context
+
+    def test_the_old_shape_still_holds(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "two easy weeks", "why": "tired"}},
+                                    replace_week=False, now=T1)
+        assert held.plan["direction"]["emphasis"] is None
+        assert "Emphasis now" not in render_proposal(held)
+
+
+MIGRATIONS = sorted((__import__("pathlib").Path(__file__).parent.parent / "src" / "trellis" / "migrations").glob("*.sql"))
+
+
+class TestTheBaselineIsKeptAsUnknown:
+    @pytest.fixture
+    def before_athlete(self, pg_database):
+        name = f"upgrade_{uuid4().hex[:10]}"
+        admin = psycopg2.connect(pg_database.database_url)
+        admin.autocommit = True
+        admin.cursor().execute(f'CREATE DATABASE "{name}"')
+        admin.close()
+        from trellis.infra_postgres import PostgresDatabase
+        database = PostgresDatabase(pg_database.database_url.rsplit("/", 1)[0] + f"/{name}")
+        with database.connect() as conn, conn.cursor() as cur:
+            for migration in (m for m in MIGRATIONS if m.name < "035"):
+                cur.execute(migration.read_text(encoding="utf-8"))
+        return database
+
+    def test_a_baseline_written_before_becomes_an_entry_whose_provenance_is_unknown(self, before_athlete):
+        uid = before_athlete.ensure_user(int(uuid4().int % 10**9), "UTC")
+        other = before_athlete.ensure_user(int(uuid4().int % 10**9), "UTC")
+        with before_athlete.connect() as conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO training_plan (user_id, baseline, plan, updated_at) VALUES (%s, %s, '{}', %s)",
+                        (uid, "Z2 around 7:00/km; longest recent run 12km", datetime(2026, 2, 1, tzinfo=timezone.utc)))
+            cur.execute("INSERT INTO training_plan (user_id, baseline, plan) VALUES (%s, '   ', '{}')", (other,))
+            for migration in (m for m in MIGRATIONS if m.name >= "035"):
+                cur.execute(migration.read_text(encoding="utf-8"))
+        repo = PostgresMoveRepository(before_athlete, TZ)
+        (kept,) = repo.entries(uid, live_only=True)
+        assert (kept.basis, kept.topic, kept.text) == ("unknown", "baseline", "Z2 around 7:00/km; longest recent run 12km")
+        assert kept.noted_on == date(2026, 2, 1)
+        assert repo.entries(other, live_only=True) == []
+        assert repo.get(uid).baseline == "Z2 around 7:00/km; longest recent run 12km"   # the column is not wiped
