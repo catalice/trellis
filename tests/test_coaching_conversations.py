@@ -213,6 +213,26 @@ _CLAIM_KINDS = (
 )
 
 
+_PRICE = {"input": 2e-6, "output": 10e-6, "cache_read": 0.2e-6, "cache_write": 2.5e-6}   # Sonnet 5, $ per token
+
+
+def _spent(model) -> float:
+    spent = getattr(model, "spent_usd", None)
+    if callable(spent):
+        return spent()
+    usage = getattr(model, "usage", None) or {}
+    return sum(usage.get(k, 0) * rate for k, rate in _PRICE.items())
+
+
+def _capped(model):
+    """The hard cap, on the connector: checked before every billable request,
+    retries included, against that request's worst case. TRELLIS_EVAL_CAP_USD."""
+    cap = os.getenv("TRELLIS_EVAL_CAP_USD")
+    if cap:
+        model.cap_usd = float(cap)
+    return model
+
+
 def _actions_so_far(database, user) -> list[dict]:
     """Every action on the log, oldest first: tool, what it was asked (what=), how it went."""
     with database.connect() as conn, conn.cursor() as cur:
@@ -1171,3 +1191,11 @@ def _report(wiring, user, model, failed: list[str], noted: list[str], delivered:
     plan = move.get_plan(user)
     lines += ["", "## Stored plan at the end", "```", json.dumps(plan.plan if plan else {}, indent=1, default=str), "```"]
     return "\n".join(lines)
+
+
+def test_the_harness_spend_helpers_exist() -> None:
+    """They are only exercised on a paid run — which once failed at once for their absence."""
+    from types import SimpleNamespace
+    fake = SimpleNamespace(usage={"input": 1000, "output": 100, "cache_read": 0, "cache_write": 0})
+    assert abs(_spent(fake) - 0.003) < 1e-9
+    assert _capped(fake) is fake
