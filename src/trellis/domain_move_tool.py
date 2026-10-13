@@ -120,11 +120,13 @@ MOVE_UPDATE_TOOL: dict = {
                     '"detail": "the session"}, ...], '
                     '"direction": {"what": "<the approach you both settled on>", "why": "<why it fits them and the goal>", '
                     '"emphasis": "<what the coming weeks stress>", "reconsider": "<the evidence that would change it>", '
-                    '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10} or {"per_week_km": 1}, '
+                    '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10 or "per_week_km": 1, '
+                    '"goal": "<a few words of the goal it is for>", "rebuild_weeks": 2, "taper_weeks": 2}, '
                     '"revisit": "YYYY-MM-DD"}}. week, direction or both. Real dates from move_get week. '
                     'Strength days are "strength", never "rest". An assessment session says in detail what it would show. '
-                    'progression: only when the strategy rests on one; Python counts its weeks against the goal date and '
-                    'refuses one that does not fit. '
+                    'progression: only when the strategy rests on one. Python counts its weeks against the growth window '
+                    '(weeks to that goal, less rebuild_weeks before growth starts and taper_weeks at the end) and refuses one '
+                    'that does not fit; rebuild or taper not stated = a count, not a fit. '
                     'direction: the strategy they have settled on, in their terms — send it the turn they settle, '
                     'unasked; it becomes AGREED on their press. Thinking aloud is not settling. '
                     'It goes to them apart from any week, with its own buttons: send a week only when they ask '
@@ -434,6 +436,13 @@ def _direction_lines(direction: dict | None) -> list[str]:
                 else f"{claim['per_week_km']:g}km a week")
         weeks = f" = {claim['weeks_needed']} weeks" if claim.get("weeks_needed") is not None else ""
         lines.append(f"Progression: {claim['from_km']:g}km to {claim['to_km']:g}km at {step}{weeks} (Python's count)")
+        if claim.get("window") is not None:
+            lines.append(f"  Growth window: {claim['window']} weeks — {claim['weeks_left']} to {claim['goal']}, "
+                         f"less {claim['rebuild_weeks']} rebuilding and {claim['taper_weeks']} taper")
+        elif claim.get("weeks_left") is not None:
+            lines.append(f"  {claim['weeks_left']} weeks to {claim['goal']}; rebuild and taper not counted — not a fit, a count")
+        elif claim.get("unsure"):
+            lines.append(f"  Not checked against a date: {claim['unsure']}")
     if direction.get("revisit"):
         lines.append(f"Look again: {date.fromisoformat(direction['revisit']).strftime('%a %-d %b')}")
     return lines

@@ -347,8 +347,10 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   measured in the evaluations, not enforced.
 - A direction is a strategy: what, why it fits them and the goal, emphasis, reconsider-if, revisit.
 - A strategy's numbers are Python's to count (13 Oct): the time left to each dated goal rides Move
-  context; a direction may carry a `progression` (from, to, step per week) and Python counts its
-  weeks against the goal date — one that doesn't fit is refused, the count rides the card.
+  context; a direction may carry a `progression` (from, to, step per week, the goal it is for,
+  rebuild weeks before growth, taper weeks at the end). Python counts its weeks against the growth
+  window of THAT goal — named, or the only dated one — and refuses one that doesn't fit. Rebuild or
+  taper not stated, or the goal unclear: the count rides the card as a count, never as a fit.
 - `assessment` is a session type. Whether one is needed, what it would show: the model's call.
 - What a press stores is what its card showed: a direction card stores the direction alone.
 - Answering a question and resolving it is one transaction; the same answer again is a no-op;

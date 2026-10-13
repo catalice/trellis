@@ -484,13 +484,14 @@ class TestReviewFindings13Oct:
 
 
 class _DatedGoals:
-    def __init__(self, on: date, title: str = "Finish the half marathon") -> None:
-        self._on, self._title = on, title
+    def __init__(self, on: date, title: str = "Finish the half marathon", *more: tuple[str, date]) -> None:
+        self._goals = [(title, on), *more]
 
     def list_training_goals(self, user_id):
         from types import SimpleNamespace
-        return [SimpleNamespace(id=uuid4(), title=self._title, target_date=self._on, label="race",
-                                summary=lambda: f"race: {self._title} — target {self._on.isoformat()}")]
+        return [SimpleNamespace(id=uuid4(), title=title, target_date=on, label="race",
+                                summary=(lambda t=title, o=on: f"race: {t} — target {o.isoformat()}"))
+                for title, on in self._goals]
 
 
 class TestTheNumbersAreCheckedAgainstTheTimeLeft:
@@ -511,32 +512,87 @@ class TestTheNumbersAreCheckedAgainstTheTimeLeft:
         later = move_context_loader(move, _DatedGoals(date(2026, 5, 31)))(pg_user, T1 + timedelta(days=100))
         assert "passed 16 days ago" in later
 
-    def test_a_progression_that_does_not_fit_is_not_put_to_them(self, pg_database, pg_user):
+    def test_more_weeks_than_are_left_is_not_put_to_them(self, pg_database, pg_user):
+        """Even before any rebuild or taper, fifteen weeks into twelve is refused."""
         move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
         too_far = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 16, "per_week_pct": 10}}
-        with pytest.raises(MalformedProposal, match="takes 15 weeks and the goal is 12 weeks away"):
+        with pytest.raises(MalformedProposal, match="takes 15 weeks and Finish the half marathon is 12 weeks away"):
             move.propose_plan(pg_user, plan={"direction": too_far}, replace_week=False, now=T1)
         assert move.open_proposals(pg_user) == []
         result = handle_move_update(pg_user, {"what": "plan", "plan": {"direction": too_far}}, T1, move_service=move)
         assert result.status is Status.FAILED and result.correctable and "provisional" in result
 
-    def test_a_progression_that_fits_rides_the_card_with_its_weeks(self, pg_database, pg_user):
+    def test_insufficient_growth_time_once_rebuild_and_taper_are_counted(self, pg_database, pg_user):
+        """Ten weeks of growth fit twelve weeks — not twelve less two rebuilding and two taper."""
         move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
-        fits = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1}}
-        (held,) = move.propose_plan(pg_user, plan={"direction": fits}, replace_week=False, now=T1)
-        assert held.plan["direction"]["progression"]["weeks_needed"] == 8
-        assert "Progression: 6km to 14km at 1km a week = 8 weeks (Python's count)" in render_proposal(held)
+        squeezed = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 16, "per_week_km": 1.3,
+                                                 "rebuild_weeks": 2, "taper_weeks": 2}}
+        with pytest.raises(MalformedProposal, match=r"takes 10 weeks and the growth window is 8 weeks \(12 to Finish the half marathon, less 2 rebuilding and 2 taper\)"):
+            move.propose_plan(pg_user, plan={"direction": squeezed}, replace_week=False, now=T1)
+        assert move.open_proposals(pg_user) == []
+        roomier = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 14, "per_week_km": 1.3,
+                                                "rebuild_weeks": 2, "taper_weeks": 2}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": roomier}, replace_week=False, now=T1)
+        claim = held.plan["direction"]["progression"]
+        assert (claim["weeks_needed"], claim["window"], claim["fits"]) == (8, 8, True)
+        card = render_proposal(held)
+        assert "Progression: 4.1km to 14km at 1.3km a week = 8 weeks (Python's count)" in card
+        assert "Growth window: 8 weeks — 12 to Finish the half marathon, less 2 rebuilding and 2 taper" in card
+
+    def test_an_unrelated_earlier_goal_is_not_the_one_measured_against(self, pg_database, pg_user):
+        """A 5k in two weeks must not shrink the window of a half in twelve."""
+        goals = _DatedGoals(date(2026, 5, 31), "Finish the half marathon", ("Local 5k with friends", date(2026, 3, 22)))
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), goals, TZ)
+        for_the_half = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1, "goal": "half marathon",
+                                                     "rebuild_weeks": 1, "taper_weeks": 2}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": for_the_half}, replace_week=False, now=T1)
+        claim = held.plan["direction"]["progression"]
+        assert (claim["goal"], claim["weeks_left"], claim["window"], claim["fits"]) == ("Finish the half marathon", 12, 9, True)
+        # Named for the 5k instead: it plainly does not fit two weeks.
+        for_the_5k = {**for_the_half, "progression": {**for_the_half["progression"], "goal": "5k"}}
+        with pytest.raises(MalformedProposal, match="Local 5k with friends"):
+            move.propose_plan(pg_user, plan={"direction": for_the_5k}, replace_week=False, now=T1)
+        # Not named, with two dated goals ahead: the count is reported and no verdict is given.
+        unnamed = {**for_the_half, "progression": {k: v for k, v in for_the_half["progression"].items() if k != "goal"}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": unnamed}, replace_week=False, now=T1)
+        claim = held.plan["direction"]["progression"]
+        assert (claim["goal"], claim["fits"]) == (None, None) and "which goal?" in claim["unsure"]
+        card = render_proposal(held)
+        assert "= 8 weeks (Python's count)" in card and "Not checked against a date: which goal?" in card
+        assert "Growth window" not in card
+
+    def test_rebuild_and_taper_not_stated_is_a_count_not_a_fit(self, pg_database, pg_user):
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        unstated = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": unstated}, replace_week=False, now=T1)
+        claim = held.plan["direction"]["progression"]
+        assert (claim["weeks_needed"], claim["weeks_left"], claim["window"], claim["fits"]) == (8, 12, None, None)
+        card = render_proposal(held)
+        assert "Progression: 6km to 14km at 1km a week = 8 weeks (Python's count)" in card
+        assert "12 weeks to Finish the half marathon; rebuild and taper not counted — not a fit, a count" in card
+        assert "fits" not in card.lower().replace("not a fit", "")
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
         assert move.get_plan(pg_user).plan["direction"]["progression"]["to_km"] == 14
 
     def test_no_dated_goal_means_no_verdict_but_the_count_still_shows(self, move, pg_user):
         claim = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1}}
         (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
-        assert "= 8 weeks" in render_proposal(held)
+        card = render_proposal(held)
+        assert "= 8 weeks" in card and "Not checked against a date: no dated goal ahead" in card
+
+    def test_a_named_goal_that_fits_none_gives_no_verdict(self, pg_database, pg_user):
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 5, 31)), TZ)
+        claim = {**STRATEGY, "progression": {"from_km": 6, "to_km": 14, "per_week_km": 1, "goal": "ultra",
+                                              "rebuild_weeks": 0, "taper_weeks": 0}}
+        (held,) = move.propose_plan(pg_user, plan={"direction": claim}, replace_week=False, now=T1)
+        assert held.plan["direction"]["progression"]["fits"] is None
+        assert "no dated goal is called 'ultra'" in render_proposal(held)
 
     def test_bad_numbers_are_refused(self, move, pg_user):
         for bad in ({"from_km": 6}, {"from_km": 6, "to_km": 14}, {"from_km": 0, "to_km": 14, "per_week_km": 1},
-                    {"from_km": "six", "to_km": 14, "per_week_pct": 10}, "10%"):
+                    {"from_km": "six", "to_km": 14, "per_week_pct": 10}, "10%",
+                    {"from_km": 6, "to_km": 14, "per_week_km": 1, "rebuild_weeks": -1},
+                    {"from_km": 6, "to_km": 14, "per_week_km": 1, "taper_weeks": "two"}):
             with pytest.raises(MalformedProposal):
                 move.propose_plan(pg_user, plan={"direction": {**STRATEGY, "progression": bad}}, replace_week=False, now=T1)
         assert move.open_proposals(pg_user) == []

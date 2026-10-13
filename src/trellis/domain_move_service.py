@@ -106,15 +106,22 @@ class TimeToGoal:
 class Progression:
     """A progression the model claimed, and what the arithmetic says of it.
     from_km to to_km, growing by per_week_pct or per_week_km each week.
-    weeks_needed is how many weekly steps it takes; fits says whether that is
-    inside the weeks left to the goal (None when no dated goal)."""
+    weeks_needed is how many weekly steps that takes. The growth window is
+    the weeks left to the goal it is for, less a stated rebuild period before
+    growth starts and a stated taper at the end. fits is a verdict only when
+    the window is known: None means the count is reported, nothing claimed."""
     from_km: float
     to_km: float
     per_week_pct: float | None
     per_week_km: float | None
     weeks_needed: int
-    weeks_left: int | None
-    fits: bool | None
+    goal: str | None             # the goal it is for; None when none could be told
+    weeks_left: int | None       # to that goal
+    rebuild_weeks: int | None    # stated weeks before growth starts
+    taper_weeks: int | None      # stated weeks of taper at the end
+    window: int | None           # weeks_left - rebuild - taper, when all three are known
+    fits: bool | None            # needed <= window; None when the window is not known
+    unsure: str | None = None    # why no verdict: which goal, or what was not stated
 
 
 class NoSuchWorkout(LookupError):
@@ -165,13 +172,26 @@ def _capped(what: str, text: Any, limit: int) -> str | None:
     return cleaned
 
 
+def _weeks_or_none(raw: Any, what: str) -> int | None:
+    if raw in (None, ""):
+        return None
+    try:
+        weeks = int(raw)
+    except (TypeError, ValueError):
+        raise MalformedProposal(f"progression {what} needs a whole number of weeks")
+    if weeks < 0:
+        raise MalformedProposal(f"progression {what} cannot be negative")
+    return weeks
+
+
 def _progression_claim(raw: Any) -> dict | None:
     """The numbers a direction rests on, as sent. None when none were.
     MalformedProposal when they were sent and can't be read."""
     if raw in (None, "", {}):
         return None
     if not isinstance(raw, dict):
-        raise MalformedProposal('progression is {"from_km": .., "to_km": .., "per_week_pct": .. or "per_week_km": ..}')
+        raise MalformedProposal('progression is {"from_km": .., "to_km": .., "per_week_pct": .. or "per_week_km": .., '
+                                '"goal": "<which goal>", "rebuild_weeks": .., "taper_weeks": ..}')
     try:
         start, end = float(raw.get("from_km")), float(raw.get("to_km"))
         pct = float(raw["per_week_pct"]) if raw.get("per_week_pct") not in (None, "") else None
@@ -180,7 +200,10 @@ def _progression_claim(raw: Any) -> dict | None:
         raise MalformedProposal("progression needs numbers: from_km, to_km, and per_week_pct or per_week_km")
     if start <= 0 or end <= 0 or (pct is None and km is None) or (pct is not None and pct <= 0) or (km is not None and km <= 0):
         raise MalformedProposal("progression needs from_km and to_km above zero and one positive weekly step")
-    return {"from_km": start, "to_km": end, "per_week_pct": pct, "per_week_km": km}
+    return {"from_km": start, "to_km": end, "per_week_pct": pct, "per_week_km": km,
+            "goal": str(raw.get("goal") or "").strip() or None,
+            "rebuild_weeks": _weeks_or_none(raw.get("rebuild_weeks"), "rebuild_weeks"),
+            "taper_weeks": _weeks_or_none(raw.get("taper_weeks"), "taper_weeks")}
 
 
 def weeks_to_grow(start: float, end: float, *, pct: float | None = None, km: float | None = None) -> int:
@@ -294,16 +317,47 @@ class MoveService:
 
     def check_progression(self, user_id: UUID, direction: dict, *, now: datetime) -> Progression | None:
         """What the arithmetic says of the progression a direction claims.
-        None when it claims none. The weeks left are to the nearest dated goal."""
+        None when it claims none. The goal is the one named (a few words of
+        its title); with one dated goal ahead, that one. Two or more and none
+        named, or a name that fits none or several: the count is reported and
+        no verdict is given. The window needs the rebuild and taper stated;
+        unstated, no verdict either — the count against the weeks left is a
+        floor, never a fit."""
         claim = direction.get("progression") if direction else None
         if not claim:
             return None
         needed = weeks_to_grow(claim["from_km"], claim["to_km"], pct=claim["per_week_pct"], km=claim["per_week_km"])
+        rebuild, taper, named = claim.get("rebuild_weeks"), claim.get("taper_weeks"), claim.get("goal")
         ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
-        left = min(t.weeks for t in ahead) if ahead else None
+        unsure = None
+        if named:
+            matches = [t for t in ahead if named.lower() in t.title.lower()]
+            if len(matches) == 1:
+                goal = matches[0]
+            else:
+                goal = None
+                unsure = (f"no dated goal is called {named!r}" if not matches
+                          else f"{named!r} fits {len(matches)} dated goals: " + "; ".join(t.title for t in matches))
+        elif len(ahead) == 1:
+            goal = ahead[0]
+        else:
+            goal = None
+            unsure = ("no dated goal ahead" if not ahead
+                      else "which goal? " + "; ".join(f"{t.title} ({t.weeks}w)" for t in ahead) + " — name it in progression.goal")
+        left = goal.weeks if goal else None
+        window = fits = None
+        if goal is not None:
+            if rebuild is not None and taper is not None:
+                window = left - rebuild - taper
+                fits = needed <= window
+            else:
+                unsure = "rebuild_weeks and taper_weeks not stated — the count is a floor, not a fit"
+                if needed > left:
+                    fits = False                       # cannot fit even with nothing before or after it
         return Progression(from_km=claim["from_km"], to_km=claim["to_km"], per_week_pct=claim["per_week_pct"],
-                           per_week_km=claim["per_week_km"], weeks_needed=needed, weeks_left=left,
-                           fits=(needed <= left) if left is not None else None)
+                           per_week_km=claim["per_week_km"], weeks_needed=needed, goal=goal.title if goal else None,
+                           weeks_left=left, rebuild_weeks=rebuild, taper_weeks=taper, window=window, fits=fits,
+                           unsure=unsure)
 
     def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime,
                      reasoning: str | None = None) -> list[PlanProposal]:
@@ -336,12 +390,18 @@ class MoveService:
             # Python's arithmetic, the model's numbers: it re-proposes with ones that fit.
             sums = self.check_progression(user_id, direction, now=now)
             if sums is not None:
-                direction["progression"] = {**direction["progression"], "weeks_needed": sums.weeks_needed}
+                direction["progression"] = {**direction["progression"], "weeks_needed": sums.weeks_needed,
+                                            "goal": sums.goal or direction["progression"].get("goal"),
+                                            "weeks_left": sums.weeks_left, "window": sums.window,
+                                            "fits": sums.fits, "unsure": sums.unsure}
             if sums is not None and sums.fits is False:
                 step = f"{sums.per_week_pct:g}% a week" if sums.per_week_pct is not None else f"{sums.per_week_km:g}km a week"
+                room = (f"the growth window is {sums.window} weeks ({sums.weeks_left} to {sums.goal}, less {sums.rebuild_weeks} "
+                        f"rebuilding and {sums.taper_weeks} taper)" if sums.window is not None
+                        else f"{sums.goal} is {sums.weeks_left} weeks away, before any rebuild or taper")
                 raise MalformedProposal(
                     f"the progression doesn't fit the time: {sums.from_km:g}km to {sums.to_km:g}km at {step} takes "
-                    f"{sums.weeks_needed} weeks and the goal is {sums.weeks_left} weeks away. Change the numbers, "
+                    f"{sums.weeks_needed} weeks and {room}. Change the numbers, "
                     "or make the target provisional and say what it rests on")
         if not seen and replace_week:
             raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
