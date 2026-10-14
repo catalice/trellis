@@ -1,4 +1,33 @@
-# Coaching evaluations — 13 Oct 2026
+# Coaching evaluations
+
+## Less machinery — the new evaluation (14 Oct 2026, `move/less-machinery`)
+
+`docs/COACHING.md` set the question — how little machinery does Trellis
+need to understand you, coach you, and remember what it learns? — and the
+subtraction that followed retired the reply form, the held-questions and
+review tables, the prerequisite refusals, the claim regex and the silenced
+prose. The evaluation below this line was built for that retired design
+(its checks were: question held, review kept, claims matched) and is kept as
+history.
+
+The new `tests/test_coaching_conversations.py` tests the four behaviours on
+the page instead: the coach drives, the plan exists ahead of time, their life
+is the constraint, the trend is told kindly. A half marathon in eleven weeks
+with Christmas in the middle; eight turns over four and a half weeks, the
+window closing between most of them; the Sunday wake-up is the check-in they
+worded, fired as the loop would fire it; strength days with a trainer move
+week to week and are said each Sunday; a fake watch behind the real press.
+Facts about the record fail a run; coaching judgment is reported.
+
+- `2026-10-14-coaching-less-machinery-scripted.md` — the scripted
+  demonstration: what the software does given a well-behaved coach. No
+  failed expectations, no observations, by construction.
+- A real-model run has not been authorised yet. `TRELLIS_EVAL=1`, with
+  `TRELLIS_EVAL_CAP_USD` set, writes its report to `TRELLIS_EVAL_REPORT`.
+
+---
+
+# Coaching evaluations — 13 Oct 2026 (the retired design)
 
 ## Reading runs 7 and 8 as coaching (14 Oct) — what fell short, what changed
 
