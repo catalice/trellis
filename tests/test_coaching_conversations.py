@@ -440,8 +440,9 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
         note(not (in_reasoning - in_sessions),
              f"C: the reasoning names a figure no session carries: {sorted(in_reasoning - in_sessions)} "
              f"(sessions: {sorted(in_sessions)}) — prose and prescription may disagree")
+    not_yet_sent = [p for p in waiting.values() if p.delivered_at is None]      # a direction put earlier was sent then
     sent_c = delivered_to_them("C")
-    expect(set(d.text for d in sent_c) == set(render_proposal(p) for p in waiting.values()),
+    expect(set(d.text for d in sent_c) == set(render_proposal(p) for p in not_yet_sent),
            "C: what was delivered is not the records rendered")
     before_press = {e.id: (e.basis, e.status) for e in _entries(move, user)}
     for kind, proposal in waiting.items():

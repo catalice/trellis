@@ -1,5 +1,35 @@
 # Coaching evaluations — 13 Oct 2026
 
+## Run 7 — the reply contract (fa15ed6, one targeted check, hard cap $1.00)
+
+`2026-10-14-coaching-run7.md`. 28 billable calls; spent ≈ $0.79. The cap
+stopped the run at conversation E: the next request's worst case would
+have crossed $1.00, so it was not sent. Conversations A–D completed.
+
+The target — the first-turn question — is met on the record:
+
+- A: the coach ended its turn through `what=reply` with the question held
+  as it was taken: "What caused the drop since early February — injury,
+  schedule, motivation, something else?", why: "different plans". It was
+  put to them from its row.
+- B: their answer resolved THAT question (status answered, the answer on
+  the athlete record as said). The strategy was refused once for want of
+  an assessment, the assessment was kept, and the direction proposed — in
+  the same turn.
+- D: the coach asked what the days allowed through the record too, and
+  that question was resolved by the follow-up.
+- Five completed turns, five replies through the record, zero bypasses.
+
+Not re-verified under the contract: E–G (the calf, continuity, the review
+and the next week). They were demonstrated in run 6; the contract changes
+only how a turn ends. Cost rose with the contract (more input per turn,
+one more call per turn), which is why the cap bit where it did.
+
+Verdict on the first-turn requirement: **met**. Overall: every agreed
+requirement has now been demonstrated on record across runs 6 and 7, not
+all in a single run; the budget for a single full run under the contract
+is spent.
+
 ## Run 6 — the acceptance run after the record-first design (fb5b05d)
 
 `2026-10-13-coaching-run6.md`. 25 billable calls; spent ≈ $0.72 of the
