@@ -1,5 +1,42 @@
 # Coaching evaluations — 13 Oct 2026
 
+## Run 8 — E–G from the planted post-D state (01a0693, hard cap $0.75)
+
+`2026-10-14-coaching-run8-after-d.md`. The record as it stands after D
+was planted through the services (`AFTER_D` in the test names every row:
+the said entry and answered question from B, the assessment, the agreed
+direction with its check-in, the week agreed in C and re-agreed in D).
+Then E, F and G ran against the real model under the reply contract.
+
+11 billable calls; spent ≈ $0.41. Three turns, three replies through the
+record, zero bypasses, no retry. **No failed expectations.**
+
+- E: their words on the cut-short run landed on the activity; the calf
+  went on the athlete record as said.
+- F: the reason for the drop, and why the direction treats it as no
+  rebuild, answered from the record with B long out of the window.
+- G: the review was kept in the same turn as the next week — no ask-first
+  detour this time. Its reading: the wedding, not capability, drove the
+  shortfall; and it *contradicts the "nothing hurt" assumption underlying
+  the no-rebuild direction: a physical issue has now shown up twice*. Its
+  decision: hold off growing the long run; two short easy test runs. The
+  next week's reasoning: "Last week's only run was cut short by calf
+  tightness recurring from last spring … Rather than grow the long run,
+  this week tests the calf with two short easy runs." Assessment changed
+  by evidence, strategy questioned on its own terms, next prescription
+  made from it, after the window closed.
+
+Two defects of the first contract cut were fixed before this run, each
+with a loop test: the model was asked once more after its reply was taken
+(a paid call for nothing — now the turn ends), and a reply whose second
+question failed left the first half-written behind a refusal (now all
+questions are checked before any is held; a mid-way failure ships the
+reply as partial and says what was not held).
+
+With run 7 (A–D under the contract) and run 8 (E–G under the contract,
+from the planted state), every agreed requirement is demonstrated on
+record under the current branch.
+
 ## Run 7 — the reply contract (fa15ed6, one targeted check, hard cap $1.00)
 
 `2026-10-14-coaching-run7.md`. 28 billable calls; spent ≈ $0.79. The cap
