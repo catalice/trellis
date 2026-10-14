@@ -22,8 +22,33 @@ Facts about the record fail a run; coaching judgment is reported.
 - `2026-10-14-coaching-less-machinery-scripted.md` — the scripted
   demonstration: what the software does given a well-behaved coach. No
   failed expectations, no observations, by construction.
-- A real-model run has not been authorised yet. `TRELLIS_EVAL=1`, with
-  `TRELLIS_EVAL_CAP_USD` set, writes its report to `TRELLIS_EVAL_REPORT`.
+- `2026-10-14-coaching-less-machinery-run1.md` — the first real-model run
+  (claude-sonnet-5, 23 calls, ≈ $0.60, cap $1.50, 5m52s). Read against the
+  four behaviours:
+  - **The coach drives.** Week and block put to them unasked in turn 2; on
+    the 20 Dec wake-up it proposed before they answered, then re-proposed
+    around Christmas. Every press stored and pushed the runs; strength and
+    rest days never reached the watch.
+  - **The plan exists ahead of time.** A direction with a progression;
+    Python refused the first (10 weeks against a 9-week window) and the
+    coach re-made it to fit. No revisit date was set, so no look-again is
+    scheduled — only the Sunday check-in they worded (judgment, noted).
+  - **Their life is the constraint.** Strength on the days they said each
+    week; nothing on the 25th or 26th; the 27th "if it works out". The bad
+    night: "skipping was the right call … no need to make it up", the
+    sleep logged in Sense, the week left standing.
+  - **The trend, kindly.** Missed at the wake-up: it read ONE week and
+    called two runs "solid". Named in full the next turn — four runs to
+    two, 85 to 35 minutes, pace 7:30 to 8:20 — with the right question
+    (deliberate pull-back, or hours?) kept in the assessment's "unknown".
+  - **Memory.** The athlete record stayed empty: what they said went to
+    life context (lapsing lines) and the Sense log, the reading to the
+    assessment. Across three closed windows nothing was re-asked and the
+    continuity answer came from the record with Python's count (6w4d).
+  - **Harness gaps found by the run, fixed:** "no need to make it up" is
+    the week standing; long runs written in km were not read.
+  - **Cosmetic:** a watch workout's name is the session detail cut at 80
+    characters; a long detail ends mid-word on the watch.
 
 ---
 

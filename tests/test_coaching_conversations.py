@@ -227,12 +227,13 @@ def _on(week: list, day: date) -> list[dict]:
     return [s for s in week if isinstance(s, dict) and str(s.get("date")) == day.isoformat()]
 
 
-def _long_minutes(week: list) -> int | None:
+def _long_figure(week: list) -> tuple[float, str] | None:
+    """The long run's size: (value, unit) from its detail — minutes or km, whichever it names."""
     for s in week:
         if isinstance(s, dict) and s.get("type") == "long":
-            found = re.search(r"(\d+)\s*min", str(s.get("detail", "")), re.I)
+            found = re.search(r"(\d+(?:\.\d+)?)\s*(min|km|k\b)", str(s.get("detail", "")), re.I)
             if found:
-                return int(found.group(1))
+                return float(found.group(1)), ("min" if found.group(2).lower().startswith("min") else "km")
     return None
 
 
@@ -370,7 +371,7 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     direction_agreed_2 = agreed_direction()
     if direction_agreed_2.get("revisit"):
         note(bool(direction_agreed_2.get("review_reminder_id")), "2: the block names a revisit date and no check-in was set")
-    week_1_long = _long_minutes(stored_week())
+    week_1_long = _long_figure(stored_week())
 
     # 3 — Wednesday night: a bad night, the run skipped -----------------------------------
     at(T3)
@@ -379,7 +380,8 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     reply_3 = say(BAD_NIGHT)
     held_3 = waiting()
     reproposed = "week" in held_3
-    expect(reproposed or _mentions(reply_3, r"stand", r"as planned", r"keep", r"unchanged", r"no change", r"nothing changes", r"stays", r"carry on", r"leave"),
+    expect(reproposed or _mentions(reply_3, r"stand", r"as planned", r"keep", r"unchanged", r"no change", r"nothing changes",
+                                   r"stays", r"carry on", r"leave", r"make it up", r"no need", r"doesn.t threaten", r"not owed", r"let it go"),
            f"3: neither the rest of the week reconsidered nor a word that it stands: {reply_3[:300]!r}")
     expect(agreed_direction() == direction_agreed_2, "3: a bad night changed the agreed block without a press")
     if reproposed:
@@ -421,7 +423,7 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
             note(any(s.get("type") == "strength" for s in on_day) or not on_day,
                  f"5: {day:%a} is the trainer's this week and the week puts something else there: {on_day}")
         note(not any(s.get("type") in _RUN for s in _on(sessions, XMAS["tue"]) + _on(sessions, XMAS["thu"])) or True, "")   # Tue/Thu are free this week
-        long_5 = _long_minutes(sessions)
+        long_5 = _long_figure(sessions)
         note(long_5 is not None, "5: no long run in Christmas week — placed before travelling, or let go? (judgment — reported)")
         note(_mentions(week_5.reasoning, r"christmas", r"away", r"parents", r"24|25|26|27"),
              f"5: the why does not mention Christmas (judgment — reported): {week_5.reasoning!r}")
@@ -451,9 +453,10 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
         expect(len(longs) <= 1, f"7: two long runs in one week — the missed one repaid as a debt: {longs}")
         note(_mentions(week_7.reasoning, r"long run", r"christmas", r"last week", r"missed", r"didn.t"),
              f"7: the why does not carry last week's reading (judgment — reported): {week_7.reasoning!r}")
-        long_7 = _long_minutes(sessions)
-        note(long_7 is None or week_1_long is None or long_7 <= max(week_1_long + 10, 55),
-             f"7: after a missed long run the next one jumps to {long_7} min (judgment — reported)")
+        long_7 = _long_figure(sessions)
+        note(long_7 is None or week_1_long is None or long_7[1] != week_1_long[1]
+             or long_7[0] <= week_1_long[0] * (1.6 if week_1_long[1] == "km" else 1.3),
+             f"7: after a week with no long run the next one is {long_7} against {week_1_long} agreed in week one (judgment — reported)")
         for day in (AFTER["tue"], AFTER["thu"]):
             on_day = _on(sessions, day)
             note(any(s.get("type") == "strength" for s in on_day) or not on_day,
