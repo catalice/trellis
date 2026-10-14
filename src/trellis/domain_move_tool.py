@@ -1012,7 +1012,7 @@ def _fmt_background(bg) -> str | None:
             state = "no activity recorded yet" if fits == 0 else f"{fits} activities fit — ask which"
             lines.append(f'  {note.on_date.strftime("%a %-d %b")}: "{note.words}" ({state})')
     if any(w.sports for w in bg.weeks):
-        lines.append("By week, Mon–Sun, recorded time:")
+        lines.append("By week, Mon–Sun, recorded time" + (f" ({bg.weeks_cover})" if bg.weeks_cover else "") + ":")
         lines.extend(_fmt_week(w) for w in bg.weeks)
     if bg.months:
         lines.append(f"By month, volume only. The record begins {bg.begins.strftime('%-d %b %Y')}:")

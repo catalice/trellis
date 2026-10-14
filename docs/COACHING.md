@@ -166,9 +166,11 @@ and its one figure ("Long run 7.7km"), the detail riding as the note; and
 the save rule above is now true in every house — each immediate save in
 Focus, Sense, Learn and the core sends its ✓ line, not only Move's.
 
-Open, theirs to decide: how far back the wake-up reads (the block so far
-once one is agreed, a cap before — or their own check-in wording), and
-whether the block should carry a revisit date by default.
+Settled the same evening: how far back the weeks in context reach is
+Python's — at least the last eight whole weeks, back to the block's agreed
+Monday when that is further, cut at sixteen. The coach cannot read less and
+call it the story. Still open, theirs: whether the block should carry a
+revisit date by default.
 
 ---
 
@@ -176,7 +178,12 @@ whether the block should carry a revisit date by default.
 
 **Writes without a turn.** A short, unambiguous save should not cost a model
 call: `/task buy milk` saves through the task repo directly; `/reminders`
-offers buttons for the time. Brain dumps and anything that needs reading stay
-with the model. Precedent: a button press is already decided in Python with
-no turn. Its own small change, after this one, with a line in CLAUDE.md on
-when a message gets a model and when it does not.
+offers buttons for the time. Brain dumps, anything unprompted and anything
+that needs reading stay with the model. Precedent: a button press is already
+decided in Python with no turn. Its own small change, after this one, with a
+line in CLAUDE.md on when a message gets a model and when it does not.
+
+**The Learn house, reviewed.** Apps like Deepstash and Kinnu already do the
+deliberate-understanding shape well. Two options on the table (14 Oct 2026):
+pause Learn, or recycle it toward a news-onto-scaffolding learning thing.
+A conversation first, like this one, before anything is built or removed.

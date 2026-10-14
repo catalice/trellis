@@ -1594,16 +1594,17 @@ class TestTheCoachStartsFromWhatWasDone:
         two = [replace(self._w("2026-03-10", km=5.0, minutes=30.0), garmin_activity_id=a) for a in ("a", "b")]
         assert '"felt strong" (2 activities fit — ask which)' in self._context(two, held=[note])
 
-    def test_this_week_so_far_and_the_four_whole_weeks_before_it(self):
+    def test_this_week_so_far_and_the_eight_whole_weeks_before_it(self):
         context = self._context([
             self._w("2026-03-10", km=5.0, minutes=30.0, hr=150),
             self._w("2026-03-04", km=8.0, minutes=48.0, hr=152),
-            self._w("2026-02-09", km=6.0, minutes=36.0),              # the first day of the five weeks
-            self._w("2026-02-08", km=42.0, minutes=300.0),            # the day before them
+            self._w("2026-01-12", km=6.0, minutes=36.0),              # the first day of the nine weeks
+            self._w("2026-01-11", km=42.0, minutes=300.0),            # the day before them
         ])
-        weeks = self._section(context, "By week, Mon–Sun, recorded time:", "By month")
+        weeks = self._section(context, "By week, Mon–Sun, recorded time (the last 8 whole weeks):", "By month")
         assert [w.strip().split(":")[0] for w in weeks] == [
-            "9 Mar – 10 Mar (part week", "2 Mar – 8 Mar", "23 Feb – 1 Mar", "16 Feb – 22 Feb", "9 Feb – 15 Feb"]
+            "9 Mar – 10 Mar (part week", "2 Mar – 8 Mar", "23 Feb – 1 Mar", "16 Feb – 22 Feb", "9 Feb – 15 Feb",
+            "2 Feb – 8 Feb", "26 Jan – 1 Feb", "19 Jan – 25 Jan", "12 Jan – 18 Jan"]
         assert "nothing recorded" in weeks[2] and "42.0km" not in "\n".join(weeks)
 
     def test_the_months_are_volume_and_say_what_they_cover(self):

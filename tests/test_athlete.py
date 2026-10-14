@@ -823,6 +823,14 @@ class TestThePrescriptionIsSetAgainstTheRecord:
                     start_time_epoch_seconds=int(started.timestamp()), duration_milliseconds=minutes * 60_000.0,
                     average_heart_rate=148, distance_meters=km * 1000))
 
+    def _one_run(self, pg_database, pg_user, on: date) -> None:
+        """A run long before the nine weeks, so the record begins early enough for a block to reach back into."""
+        started = datetime(on.year, on.month, on.day, 8, 0, tzinfo=timezone.utc)
+        PostgresHealthRepository(pg_database).upsert_activity(GarminActivityRecord(
+            user_id=pg_user, activity_id=f"r-{on.isoformat()}", name="Run", activity_type="running",
+            start_time_epoch_seconds=int(started.timestamp()), duration_milliseconds=30 * 60_000.0,
+            average_heart_rate=145, distance_meters=4000))
+
     def test_the_marks_ride_the_background(self, move, pg_user, pg_database):
         self._nine_weeks(pg_database, pg_user)
         context = _context(move, pg_user, T1)
@@ -830,6 +838,42 @@ class TestThePrescriptionIsSetAgainstTheRecord:
         assert "Longest run: 12.1km, 1:25:00 (1 Feb 2026)" in context
         assert "Biggest week: 3 runs, 23.6km (w/c 26 Jan 2026)" in context
         assert "Last four whole weeks: 2, 2, 2, 2 runs" in context
+
+    def test_the_weeks_in_context_reach_eight_back_before_any_block(self, move, pg_user, pg_database):
+        """The wake-up read one week and called two runs 'solid' (run 1 of the
+        less-machinery evaluation). The weeks Python puts in context now reach
+        back far enough to show the slide — the coach cannot choose less."""
+        self._nine_weeks(pg_database, pg_user)
+        context = _context(move, pg_user, T1)
+        assert "By week, Mon–Sun, recorded time (the last 8 whole weeks):" in context
+        monday = T1.date() - timedelta(days=T1.date().weekday())
+        first = monday - timedelta(weeks=8)
+        assert f"  {first.strftime('%-d %b')} – {(first + timedelta(days=6)).strftime('%-d %b')}:" in context
+
+    def test_the_weeks_reach_back_to_the_block_once_one_is_agreed(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        self._one_run(pg_database, pg_user, date(2025, 11, 2))
+        long_ago = T1 - timedelta(weeks=11)
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "build the long run first"}}, replace_week=False, now=long_ago)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=long_ago)
+        context = _context(move, pg_user, T1)
+        agreed_on = long_ago.astimezone(move.timezone).date()
+        assert f"By week, Mon–Sun, recorded time (the block since it was agreed, {agreed_on.strftime('%-d %b')}):" in context
+        block_monday = agreed_on - timedelta(days=agreed_on.weekday())
+        assert f"  {block_monday.strftime('%-d %b')} – {(block_monday + timedelta(days=6)).strftime('%-d %b')}:" in context
+
+    def test_a_block_older_than_the_cap_is_cut_at_the_cap(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        self._one_run(pg_database, pg_user, date(2025, 6, 1))
+        long_ago = T1 - timedelta(weeks=30)
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "a long block"}}, replace_week=False, now=long_ago)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=long_ago)
+        context = _context(move, pg_user, T1)
+        assert "— cut at 16 weeks):" in context
+        monday = T1.date() - timedelta(days=T1.date().weekday())
+        first = monday - timedelta(weeks=16)
+        assert f"  {first.strftime('%-d %b')} – {(first + timedelta(days=6)).strftime('%-d %b')}:" in context
+        assert f"  {(first - timedelta(days=7)).strftime('%-d %b')} –" not in context
 
     def test_a_proposed_week_carries_the_record_beside_its_reasoning(self, move, pg_user, pg_database):
         self._nine_weeks(pg_database, pg_user)

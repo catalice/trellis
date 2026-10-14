@@ -294,6 +294,10 @@ the background (`recent_workouts`).
 - Capability marks (longest run, longest lately, biggest week, the last four weeks) ride the Background,
   and a proposed week carries "Against the record: …" on its card. A week well below the record is
   visible as one; whether it is right is the coach's to say in the reasoning.
+- How far back the weeks in context reach is Python's (`MoveService._weeks_window`): at least the last
+  8 whole weeks; back to the Monday the block was agreed when that is further, cut at 16. The header
+  says which. Born of run 1 of the less-machinery evaluation: the wake-up read seven days and called
+  two runs "solid".
 
 **A change to the week is their decision (migration 032).** Nothing is read
 from their words — two attempts at that were each broken in review. Every

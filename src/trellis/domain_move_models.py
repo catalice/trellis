@@ -153,6 +153,7 @@ class Background:
     months: tuple[MonthTotal, ...]                # newest first
     awaiting: tuple[tuple[PendingNote, int], ...] # their words, and how many activities fit
     marks: Marks | None = None
+    weeks_cover: str = ""                         # what the weeks reach back over, in words
 
 
 @dataclass(frozen=True)

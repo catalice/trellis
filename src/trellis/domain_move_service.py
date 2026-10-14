@@ -130,7 +130,8 @@ _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
 _RECENT_DAYS = 28        # the stretch read when no days are named
-_WEEKS_OF_BACKGROUND = 4 # whole weeks, before this one, that ride the coach's context
+_WEEKS_OF_BACKGROUND = 8      # whole weeks before this one that ride the coach's context — at least
+_WEEKS_OF_BACKGROUND_CAP = 16 # ...and at most, however old the block (docs/COACHING.md: the block so far, or a cap)
 _DAYS_OF_BACKGROUND = 14 # days shown one by one, planned beside done
 _MONTHS_OF_BACKGROUND = 12
 _PACED = ("run", "walk", "hik")   # the sports spoken of in minutes per km
@@ -782,14 +783,36 @@ class MoveService:
             for d in (today - timedelta(days=i) for i in range(_DAYS_OF_BACKGROUND))
             if d in planned or d in done
         )
-        first_week = monday - timedelta(weeks=_WEEKS_OF_BACKGROUND)
+        first_week, cover = self._weeks_window(user_id, monday)
         return Background(
             today=today, begins=begins, days=days,
             weeks=by_week([w for w in every if w.ran_on >= first_week], max(first_week, begins), today),
             months=by_month(every, far, today),
             awaiting=tuple((note, len(fits)) for note, fits in self.held_words(user_id)),
             marks=self.marks(user_id, now=now),
+            weeks_cover=cover,
         )
+
+    def _weeks_window(self, user_id: UUID, monday: date) -> tuple[date, str]:
+        """How far back the weeks in context reach: at least the last
+        _WEEKS_OF_BACKGROUND whole weeks; back to the Monday the block was
+        agreed when that is further, cut at _WEEKS_OF_BACKGROUND_CAP. Python
+        decides, so a wake-up never reads a week and calls it the story."""
+        first_week = monday - timedelta(weeks=_WEEKS_OF_BACKGROUND)
+        cover = f"the last {_WEEKS_OF_BACKGROUND} whole weeks"
+        agreed = existing_direction(self._repo.get(user_id)) or {}
+        try:
+            agreed_on = date.fromisoformat(str(agreed.get("agreed_on"))) if agreed.get("agreed_on") else None
+        except ValueError:
+            agreed_on = None
+        if agreed_on is not None:
+            block_monday = agreed_on - timedelta(days=agreed_on.weekday())
+            floor = monday - timedelta(weeks=_WEEKS_OF_BACKGROUND_CAP)
+            if block_monday < first_week:
+                first_week = max(block_monday, floor)
+                cover = (f"the block since it was agreed, {agreed_on.strftime('%-d %b')}"
+                         + (f" — cut at {_WEEKS_OF_BACKGROUND_CAP} weeks" if block_monday < floor else ""))
+        return first_week, cover
 
     def week_against_record(self, user_id: UUID, week: list, *, now: datetime) -> str | None:
         """One line of Python's facts under a proposed week: how many runs it
