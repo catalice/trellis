@@ -27,7 +27,7 @@ from uuid import uuid4
 
 import pytest
 
-from harness import ScriptedModel, Step, assessed
+from harness import ScriptedModel, Step, assessed, said
 from trellis.core_config import Settings
 from trellis.core_main import wire
 from trellis.core_profile import PostgresUserProfileRepository, UserProfile
@@ -166,10 +166,10 @@ def _two_days(app, model) -> tuple[list[str], dict]:
 
 SCRIPT = [
     Step(tools=(("move_update", {"what": "workout", "date": "2026-03-09", "sport": "run", "note": WORDS}),)),
-    Step(text="Kept — it'll go onto the run once your watch syncs. 47 minutes in that heat is still a run."),
+    *said("Kept — it'll go onto the run once your watch syncs. 47 minutes in that heat is still a run."),
     Step(tools=(("move_update", {"what": "plan", "plan": {"direction": DIRECTION}}),)),
-    Step(text="Easier it is. Two weeks of nothing hard, and we look again after that."),
-    Step(text="Nice. Anything you fancy doing with it?"),
+    *said("Easier it is. Two weeks of nothing hard, and we look again after that."),
+    *said("Nice. Anything you fancy doing with it?"),
 ]
 
 
@@ -247,7 +247,7 @@ class TestADecisionThatArrivesNaturally:
             Step(tools=(("move_update", {"what": "plan", "plan": {"direction": {
                 "what": "no running for two weeks, then back with intervals and strides",
                 "why": "moving house; wants to come back fresh", "revisit": "2026-03-23"}}}),)),
-            Step(text="That sounds right to me. Enjoy the break.")])
+            *said("That sounds right to me. Enjoy the break.")])
         assert reply == "That sounds right to me. Enjoy the break.\n\n" + CLOSING
         (card,) = wiring.decisions.waiting(user)
         assert card.text.splitlines()[:2] == ["Proposed — not agreed yet:",
@@ -258,7 +258,7 @@ class TestADecisionThatArrivesNaturally:
         build, user, clock, _, _ = app
         model = ScriptedModel([
             Step(tools=(("move_update", {"what": "plan", "plan": {"direction": {"what": "two easy weeks"}}}),)),
-            Step(text="Done that way.")])
+            *said("Done that way.")])
         wiring = build(model)
         move = wiring.move_service
         (week,) = move.propose_plan(user, plan={"week": [{"date": "2026-03-11", "type": "rest", "detail": "rest"}]},
@@ -273,7 +273,7 @@ class TestADecisionThatArrivesNaturally:
         """What the software cannot catch: a model that promises and records
         nothing. Nothing is stored, nothing is waiting — the evaluation below
         is where that is measured."""
-        wiring, user, reply = self._said(app, SETTLED, [Step(text="Sounds good — I'll bring the plan back then.")])
+        wiring, user, reply = self._said(app, SETTLED, [*said("Sounds good — I'll bring the plan back then.")])
         assert wiring.move_service.open_proposals(user) == [] and wiring.decisions.waiting(user) == []
 
 
@@ -356,7 +356,7 @@ class TestARecordIsPartOfTheOperation:
                                          "decision": "carry on at the same load; nothing grows until a long run passes whole"}),
                         ("move_update", {"what": "plan", "plan": self.NEXT_WEEK, "reasoning": "Last week's long run was cut "
                                          "short in the heat and Thursday is unknown, so the load holds rather than grows."}))),
-            Step(text="(not sent beside a week)")], when=after)
+            *said("(not sent beside a week)")], when=after)
         move = wiring.move_service
         (review,) = move.reviews(user)
         assert (review.first_day, review.last_day) == (date(2026, 3, 9), date(2026, 3, 12))
@@ -371,7 +371,7 @@ class TestARecordIsPartOfTheOperation:
         after = datetime(2026, 3, 14, 9, 0, tzinfo=timezone.utc)
         wiring, user, reply = self._turn(app, "Plan next week please.", [
             Step(tools=(("move_update", {"what": "plan", "plan": self.NEXT_WEEK, "reasoning": "Carrying on as agreed."}),)),
-            Step(text="Here's next week: Monday easy, Thursday long. I've put the week to you.")], when=after)
+            *said("Here's next week: Monday easy, Thursday long. I've put the week to you.")], when=after)
         move = wiring.move_service
         assert move.reviews(user) == [] and [p for p in move.open_proposals(user) if p.kind == "week"] == []
         assert "⚠️ Not done: Not held — the stored week 2026-03-09 to 2026-03-12 has finished and has not been reviewed" in reply
@@ -384,7 +384,7 @@ class TestARecordIsPartOfTheOperation:
             Step(tools=(("move_update", {"what": "plan", "plan": {"week": [
                 {"date": "2026-03-12", "type": "rest", "detail": ""},
                 {"date": "2026-03-13", "type": "intervals", "detail": "5x4min hard"}]}, "reasoning": "Thursday is out; the session moves to Friday."}),)),
-            Step(text="(not sent beside a week)")], when=midweek)
+            *said("(not sent beside a week)")], when=midweek)
         assert [p for p in wiring.move_service.open_proposals(user) if p.kind == "week"]
         assert "⚠️" not in reply
 
@@ -404,7 +404,7 @@ class TestARecordIsPartOfTheOperation:
                                                    "uncertain": "whether the heavy legs are heat or load",
                                                    "evidence": "entry:" + re.search(r"\(id ([0-9a-f-]{36})\)", m.results_given[-1][0].content).group(1)}),
                         ("move_update", {"what": "plan", "plan": {"direction": DIRECTION}}))),
-            Step(text="That sounds right to me.")])
+            *said("That sounds right to me.")])
         wiring = build(model)
         reply = wiring.assembler.handle_turn(user, SETTLED)
         move = wiring.move_service
@@ -418,7 +418,7 @@ class TestARecordIsPartOfTheOperation:
             Step(tools=(("move_update", {"what": "question", "asked": True,
                                          "need": "whether the heavy legs are there on rest days too",
                                          "why": "load means an easier week; heat means the same week, cooler hours"}),)),
-            Step(text="Heavy legs all week with the heat we've had could be either — that's the thing to settle.")], when=DAY_1)
+            *said("Heavy legs all week with the heat we've had could be either — that's the thing to settle.")], when=DAY_1)
         (held,) = wiring.move_service.questions(user)
         assert held.status == "asked" and held.asked_on == date(2026, 3, 9)
         assert reply == ("Heavy legs all week with the heat we've had could be either — that's the thing to settle.\n\n"
@@ -429,3 +429,96 @@ class TestARecordIsPartOfTheOperation:
         clock["now"] = DAY_1 + timedelta(days=4)
         context = wiring.assembler._build_context(user, clock["now"], ["move"]) if hasattr(wiring.assembler, "_build_context") else ""
         assert "asked 9 Mar, unanswered: whether the heavy legs are there on rest days too" in context
+
+
+class TestTheReplyContract:
+    """A coaching turn's reply comes through the record: the explanation, and
+    the consequential questions held as it is taken. The failure this closes:
+    the coach asked in prose, the athlete didn't answer, the window closed,
+    and nothing remembered the question."""
+
+    def _turn(self, wiring, user, clock, when, message):
+        clock["now"] = when
+        return wiring.assembler.handle_turn(user, message)
+
+    def test_a_question_asked_in_the_first_turn_survives_an_unanswered_window_and_is_resolved_later(self, app):
+        build, user, clock, _, _ = app
+        move_ref: dict = {}
+        script = [
+            # day 1 — the first look: reads, then the reply with its question
+            Step(tools=(("move_get", {"what": "history", "since": "2026-02-01"}),)),
+            Step(tools=(("move_update", {"what": "reply",
+                                         "explanation": "Three runs most weeks until mid-February, then half that. "
+                                                        "Nothing in sleep or HRV explains it.",
+                                         "questions": [{"need": "why the running halved in mid-February",
+                                                        "why": "an injury means a rebuild; life means picking up where they were"}]}),)),
+            Step(text=""),
+            # day 4 — they say something else; the coach answers it and asks nothing new
+            *said("Noted — a short easy run this evening is fine. The question from Monday is still open when you get to it."),
+            # day 6 — they finally answer: the coach resolves THAT question by its id, then replies
+            Step(tools=(("move_update", lambda m: {"what": "question", "id": str(move_ref["id"]), "status": "answered",
+                                                   "resolution": "a work launch took the hours; nothing hurt"}),)),
+            *said("That settles it — hours, not the body. We can pick up near where you were."),
+        ]
+        wiring = build(ScriptedModel(script))
+        move = wiring.move_service
+        reply_1 = self._turn(wiring, user, clock, DAY_1, "Can you look at my running and tell me what you think?")
+        assert reply_1.startswith("Three runs most weeks until mid-February")
+        assert "❓ why the running halved in mid-February\n(It decides: an injury means a rebuild" in reply_1
+        (held,) = move.questions(user)
+        move_ref["id"] = held.id
+        assert (held.status, held.asked_on) == ("asked", date(2026, 3, 9))
+
+        # the window closes with no answer: the question is still in front of the coach
+        day_4 = DAY_1 + timedelta(days=3, hours=8)
+        context = wiring.assembler._build_context(user, day_4, ["move"])
+        assert "asked 9 Mar, unanswered: why the running halved in mid-February" in context
+        reply_4 = self._turn(wiring, user, clock, day_4, "Short easy run tonight ok?")
+        assert "⚠️" not in reply_4 and len(move.questions(user)) == 1
+
+        # the eventual answer resolves THAT question, and its answer is on the record
+        day_6 = DAY_1 + timedelta(days=5)
+        reply_6 = self._turn(wiring, user, clock, day_6, "Oh — the February thing was work, a big launch. Nothing hurt.")
+        answered = move.question(user, held.id)
+        assert answered.status == "answered" and answered.resolution == "a work launch took the hours; nothing hurt"
+        (entry,) = [e for e in move.athlete(user) if e.id == answered.entry_id]
+        assert (entry.basis, entry.text) == ("said", "a work launch took the hours; nothing hurt")
+        assert "✓ Answered and on your record: why the running halved in mid-February" in reply_6
+        assert "Questions you hold" not in wiring.assembler._build_context(user, day_6 + timedelta(days=1), ["move"])
+
+    def test_a_turn_that_ends_in_prose_is_asked_once_then_shipped_flagged(self, app):
+        build, user, clock, _, _ = app
+        model = ScriptedModel([Step(text="Looks fine to me — what happened in February?"),
+                               Step(text="Really, just tell me about February.")])
+        wiring = build(model)
+        reply = self._turn(wiring, user, clock, DAY_1, "Can you look at my running?")
+        assert model.said and model.said[-1].startswith("[Trellis internal — your reply has NOT been sent. A coaching turn ends through the record")
+        assert reply.startswith("Looks fine to me — what happened in February?\n\nReally, just tell me about February.")
+        assert reply.splitlines()[-1] == "⚠️ This reply bypassed the record: no questions were held from it."
+        assert wiring.move_service.questions(user) == []
+
+    def test_the_one_retry_can_bring_the_reply_through_the_record(self, app):
+        build, user, clock, _, _ = app
+        model = ScriptedModel([Step(text="Looks fine — what happened in February?"),
+                               *said("Looks fine so far.", questions=(("what happened in February", "rebuild or pick up"),))])
+        wiring = build(model)
+        reply = self._turn(wiring, user, clock, DAY_1, "Can you look at my running?")
+        assert reply == "Looks fine so far.\n\n❓ what happened in February\n(It decides: rebuild or pick up)"
+        (held,) = wiring.move_service.questions(user)
+        assert held.status == "asked"
+
+    def test_a_standing_question_asked_again_is_not_held_twice(self, app):
+        build, user, clock, _, _ = app
+        wiring = build(ScriptedModel([
+            *said("First.", questions=(("why the running halved", "rebuild or pick up"),)),
+            *said("Still open.", questions=(("why the running halved", "rebuild or pick up"),))]))
+        self._turn(wiring, user, clock, DAY_1, "Look at my running?")
+        reply = self._turn(wiring, user, clock, DAY_1 + timedelta(days=3), "Any thoughts?")
+        assert len(wiring.move_service.questions(user, live_only=False)) == 1
+        assert "❓ why the running halved" in reply
+
+    def test_an_empty_question_list_is_a_valid_reply(self, app):
+        build, user, clock, _, _ = app
+        wiring = build(ScriptedModel([*said("All good — carry on as agreed.")]))
+        reply = self._turn(wiring, user, clock, DAY_1, "Anything to change this week?")
+        assert reply == "All good — carry on as agreed." and wiring.move_service.questions(user) == []

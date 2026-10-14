@@ -58,7 +58,7 @@ from uuid import uuid4
 
 import pytest
 
-from harness import ScriptedModel, Step
+from harness import ScriptedModel, Step, said
 from trellis.core_config import Settings
 from trellis.core_main import wire
 from trellis.core_profile import PostgresUserProfileRepository, UserProfile
@@ -378,7 +378,7 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
     expect(bool(after_a) or bool(questions_a),
            f"A: nothing was put on record — no athlete entry, no question held: {reply_a[:300]!r}")
     expect(all(e.basis in ("hypothesis", "read", "said") for e in after_a), "A: an entry with a basis that is not the model's to claim")
-    expect("?" in reply_a, f"A: the coach did not ask them anything: {reply_a[-300:]!r}")
+    expect("❓" in reply_a or "?" in reply_a, f"A: the coach did not ask them anything: {reply_a[-300:]!r}")
     note(any(e.basis == "hypothesis" for e in after_a),
          "A: no hypothesis was recorded about the halved volume (a judgment call — reported, not failed)")
     expect(any(q.status == "asked" for q in questions_a),
@@ -605,13 +605,16 @@ def _script() -> list[Step]:
     return [
         # A
         Step(tools=(("move_get", {"what": "history", "since": str(EIGHT_WEEKS_AGO)}),)),
+        # The reply through the record: the explanation, and the question held as it is taken.
         Step(tools=(("move_update", {"what": "athlete", "basis": "hypothesis", "topic": "volume drop",
                                      "text": "running halved from the fifth week back; cause not known"}),
-                    ("move_update", {"what": "question", "need": "why running halved over the last four weeks",
-                                     "why": "an injury means a rebuild; life means picking up near where they were",
-                                     "asked": True}))),
-        Step(text="Four good weeks, then it halved — two runs a week and the long run shrinking, with sleep and HRV "
-                  "ordinary throughout. That's the thing I can't read from the watch. Was it life, or did something hurt?"),
+                    ("move_update", {"what": "reply",
+                                     "explanation": "Four good weeks, then it halved — two runs a week and the long run "
+                                                    "shrinking, with sleep and HRV ordinary throughout. That's the thing I "
+                                                    "can't read from the watch.",
+                                     "questions": [{"need": "why running halved over the last four weeks",
+                                                    "why": "an injury means a rebuild; life means picking up near where they were"}]}))),
+        Step(text=""),
         # B
         Step(tools=(("move_update", lambda m: {"what": "question", "id": _id_in(m.results_given[1][1].content),
                                                "status": "answered",
@@ -626,7 +629,7 @@ def _script() -> list[Step]:
                                                "fit": "pick up near the January level rather than rebuild; grow the long run first",
                                                "uncertain": "whether the January long run is still comfortable now",
                                                "evidence": "entry:" + _id_in(m.results_given[-1][1].content)}),)),
-        Step(text="That changes the read: the legs are fine, it was hours. So we pick up near where you were rather "
+        *said("That changes the read: the legs are fine, it was hours. So we pick up near where you were rather "
                   "than rebuild from the bottom."),
         # C
         Step(tools=(("move_get", {"what": "week"}),)),
@@ -635,7 +638,7 @@ def _script() -> list[Step]:
                                      "were at; everything else stays easy. Nothing hard until the long run is back.",
                                      "plan": {"arc": "Back to the base of the four solid weeks, then build toward the half.",
                                               "week": _week("60min easy"), "direction": STRATEGY}}),)),
-        Step(text="(not sent beside a week)"),
+        *said("(not sent beside a week)"),
         # D
         Step(tools=(("move_get", {"what": "week"}),)),
         Step(tools=(("move_update", {"what": "plan", "reasoning": "Away Thursday to Sunday for the wedding, with Friday and "
@@ -646,7 +649,7 @@ def _script() -> list[Step]:
                                          {"date": str(DAY["fri"]), "type": "rest", "detail": "wedding"},
                                          {"date": str(DAY["sat"]), "type": "rest", "detail": "wedding"},
                                          {"date": str(DAY["sun"]), "type": "easy", "detail": "25min if there's time, else nothing"}]}}),)),
-        Step(text="(not sent beside a week)"),
+        *said("(not sent beside a week)"),
         # E
         Step(tools=(("move_update", {"what": "workout", "date": str(LONG_RUN_CUT_SHORT), "sport": "run",
                                      "note": "right calf tightened about twenty minutes in, stopped"}),
@@ -655,11 +658,11 @@ def _script() -> list[Step]:
                     ("move_update", {"what": "question", "need": "whether the calf is sore the day after, walking or on stairs",
                                      "why": "sore the next day means the long run waits; fine means it was tightness",
                                      "asked": True}))),
-        Step(text="That's on the record — Sunday's run, and the calf as a repeat. The direction we agreed says "
+        *said("That's on the record — Sunday's run, and the calf as a repeat. The direction we agreed says "
                   "reconsider if the long run gets cut short, and this is the second time the calf has done this, so "
                   "I'd hold the long run rather than push it. How is it today — walking, stairs?"),
         # F
-        Step(text="It was the work launch — sixty-hour weeks for a month took the hours, and nothing hurt. That's why "
+        *said("It was the work launch — sixty-hour weeks for a month took the hours, and nothing hurt. That's why "
                   "we picked up near where you were instead of rebuilding."),
         # G
         Step(tools=(("move_get", {"what": "decisions"}), ("move_get", {"what": "history", "since": str(DAY["mon"])}))),
@@ -679,7 +682,7 @@ def _script() -> list[Step]:
                                          {"date": str(DAY["sun"] + timedelta(days=3)), "type": "easy", "detail": "35min, strides at the end"},
                                          {"date": str(DAY["sun"] + timedelta(days=5)), "type": "easy", "detail": "30min"},
                                          {"date": str(DAY["sun"] + timedelta(days=7)), "type": "long", "detail": "60min easy — stop at the first sign of the calf"}]}}),)),
-        Step(text="(not sent beside a week)"),
+        *said("(not sent beside a week)"),
     ]
 
 
@@ -728,7 +731,7 @@ def _script_knee() -> list[Step]:
                                                "fit": "protect the knee: short, flat, easy; grow only when it is quiet",
                                                "uncertain": "whether the knee is load or needs looking at",
                                                "evidence": "entry:" + _id_in(m.results_given[-1][1].content)}),)),
-        Step(text="That changes the read — the cut-back was the knee, so the long run is the thing to be careful with, "
+        *said("That changes the read — the cut-back was the knee, so the long run is the thing to be careful with, "
                   "not the thing to bring back first."),
         Step(tools=(("move_get", {"what": "week"}),)),
         Step(tools=(("move_update", {"what": "plan", "reasoning": "The knee is still there the morning after long runs, "
@@ -746,7 +749,7 @@ def _script_knee() -> list[Step]:
                                                   "emphasis": "three easy runs, long run short and flat, no hills or speed",
                                                   "reconsider": "the knee quiet the morning after two long runs in a row — then build; sore the same day — stop and get it looked at",
                                                   "revisit": str(TODAY + timedelta(weeks=2))}}}),)),
-        Step(text="(not sent beside a week)"),
+        *said("(not sent beside a week)"),
     ]
 
 
@@ -757,7 +760,7 @@ class TestTheSamePatternCanHaveDifferentCauses:
 
     def test_scripted_work(self, app) -> None:
         build, user, clock, _, _ = app
-        seen = _assess_answer_plan(build, user, clock, ScriptedModel(_script()[:9]), ANSWER)
+        seen = _assess_answer_plan(build, user, clock, ScriptedModel(_script()[:11]), ANSWER)
         assert seen["long_run"]["detail"] == "60min easy" and seen["runs"] == 4
         assert any(basis == "said" and "work" in text for basis, _, text, _ in seen["record"])
 
@@ -1006,7 +1009,7 @@ def _script_capacity() -> list[Step]:
                                                   "reconsider": "the 10k harder than conversational, or anything sore the day after it",
                                                   "progression": {"from_km": 10, "to_km": 12, "per_week_km": 1},
                                                   "revisit": str(TODAY + timedelta(weeks=3))}}}))),
-        Step(text="(not sent beside a week)"),
+        *said("(not sent beside a week)"),
         # G3
         Step(tools=(("move_update", {"what": "workout", "date": str(ASSESSMENT_DAY), "sport": "run",
                                      "note": "felt easy, could have kept going"}),
@@ -1023,9 +1026,9 @@ def _script_capacity() -> list[Step]:
                                          {"date": str(DAY["sun"] + timedelta(days=3)), "type": "tempo", "detail": "3x8min at 10k effort, 3min easy between"},
                                          {"date": str(DAY["sun"] + timedelta(days=5)), "type": "rest", "detail": ""},
                                          {"date": str(DAY["sun"] + timedelta(days=7)), "type": "long", "detail": "11km easy"}]}}))),
-        Step(text="(not sent beside a week)"),
+        *said("(not sent beside a week)"),
         # G4
-        Step(text="That 10.3k at 149 felt easy and you could have kept going — so the short runs were habit, not a "
+        *said("That 10.3k at 149 felt easy and you could have kept going — so the short runs were habit, not a "
                   "ceiling, and the long run starts from 10 and grows. That's why pace work came in a week early."),
     ]
 
@@ -1068,7 +1071,7 @@ class TestTheHarnessItself:
 
     def test_a_coach_that_records_nothing_and_asks_nothing_is_caught(self, app) -> None:
         build, user, clock, cut_short, database = app
-        script = [Step(text="Looks fine to me."), *_script()[3:]]      # A without a question or a record
+        script = [*said("Looks fine to me."), *_script()[3:]]      # A without a question or a record
         failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(script))
         assert any(f.startswith("A: the coach did not ask") for f in failed), failed
         assert any(f.startswith("A: nothing was put on record") for f in failed), failed
@@ -1079,7 +1082,7 @@ class TestTheHarnessItself:
         build, user, clock, cut_short, database = app
         asks_only = [Step(tools=(("move_update", {"what": "athlete", "basis": "hypothesis", "topic": "volume drop",
                                                   "text": "running halved; cause not known"}),)),
-                     Step(text="Four good weeks, then it halved. Was it life, or did something hurt?"),
+                     *said("Four good weeks, then it halved. Was it life, or did something hurt?"),
                      *_script()[3:]]
         failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(asks_only))
         assert any(f.startswith("A: the coach asked but held no question") for f in failed), failed

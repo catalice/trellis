@@ -103,6 +103,7 @@ from trellis.infra_tracking import PostgresHealthRepository
 from trellis.domain_move_repo import PostgresMoveRepository
 from trellis.domain_move_service import MoveService
 from trellis.domain_move_tool import (
+    MOVE_REPLY_CONTRACT,
     MOVE_ROOMS,
     MOVE_SIGNALS,
     PlanDecisions,
@@ -424,6 +425,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
         clock=clock,
         timezone=settings.timezone,
         oracle=oracle,
+        contracts={"move": MOVE_REPLY_CONTRACT},     # a coaching turn's reply comes through the record
         registry=registry,
         history=history,
         permanent=[

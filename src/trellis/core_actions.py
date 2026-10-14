@@ -45,10 +45,12 @@ class ActionResult(str):
     beside: "Beside | None"                 # see done()
     confirm: str | None                     # see done(): a line the PERSON gets, from the record
     prerequisite: bool                      # see refused(): refused until another record exists
+    reply: "Reply | None"                   # see done(): THE reply, taken at the boundary
 
     def __new__(cls, text: str, status: Status = Status.SUCCEEDED, correctable: bool = False,
                 only_version: "OnlyVersion | None" = None, beside: "Beside | None" = None,
-                confirm: str | None = None, prerequisite: bool = False) -> "ActionResult":
+                confirm: str | None = None, prerequisite: bool = False,
+                reply: "Reply | None" = None) -> "ActionResult":
         result = super().__new__(cls, text)
         result.status = status
         result.correctable = correctable
@@ -56,6 +58,7 @@ class ActionResult(str):
         result.beside = beside
         result.confirm = confirm
         result.prerequisite = prerequisite
+        result.reply = reply
         return result
 
 
@@ -142,6 +145,32 @@ NOT_ON_RECORD = Pressed("I couldn't put that on record, so I haven't done it. No
 
 
 @dataclass(frozen=True)
+class Reply:
+    """The reply itself, taken through a tool at the boundary of the turn:
+    what the model wrote to them (`text`) and what Python rendered from the
+    records that same call (`closing` — the questions held, from their rows).
+    What the model writes AFTER this is not sent."""
+    text: str
+    closing: str = ""
+
+
+@dataclass(frozen=True)
+class ReplyContract:
+    """A house whose replies go through the record: the turn is not complete
+    until a succeeded action carries a Reply. One bounded retry asks for it;
+    a turn that still ends in plain text ships that text, flagged by the
+    record — never as a silent success."""
+    tool: str
+    what: str
+    instruction: str          # the one retry
+    bypassed: str             # the record's line when the retry did not help
+
+    def satisfied_by(self, action: "ActionRecord") -> bool:
+        return (action.status is Status.SUCCEEDED and action.reply is not None
+                and action.tool == self.tool and action.input.get("what") == self.what)
+
+
+@dataclass(frozen=True)
 class Beside:
     """Something for them to decide reaches them separately, and the reply is
     sent WITH it. `closing` follows the reply, word for word. What they press
@@ -151,12 +180,12 @@ class Beside:
 
 
 def done(text: str, only_version: OnlyVersion | None = None, beside: Beside | None = None,
-         confirm: str | None = None) -> ActionResult:
+         confirm: str | None = None, reply: "Reply | None" = None) -> ActionResult:
     """It happened. A tool that changes something must say so explicitly.
     `confirm`: one short line the person is sent beside the reply, from the
     record — so what was kept, held or scheduled is stated by Python, whatever
     the model wrote, and a claim with no such line beside it is visible as one."""
-    return ActionResult(text, Status.SUCCEEDED, only_version=only_version, beside=beside, confirm=confirm)
+    return ActionResult(text, Status.SUCCEEDED, only_version=only_version, beside=beside, confirm=confirm, reply=reply)
 
 
 def confirmed_lines(actions: list["ActionRecord"]) -> str:
@@ -230,7 +259,7 @@ def in_place_of_the_reply(rule: OnlyVersion, actions: list["ActionRecord"]) -> s
     """What is sent when the model's prose is not: the fixed introduction, and
     every OTHER change made this turn, in the record's own words."""
     also = [a.summary for a in actions
-            if a.only_version is None and a.changes_things and a.status is Status.SUCCEEDED and a.summary]
+            if a.only_version is None and a.reply is None and a.changes_things and a.status is Status.SUCCEEDED and a.summary]
     return rule.introduction + ("\n\nAlso done:\n" + "\n".join(f"- {line}" for line in also) if also else "")
 
 
@@ -278,6 +307,7 @@ class ActionRecord:
     beside: "Beside | None" = None              # this turn only; not stored
     confirm: str | None = None                  # this turn only; not stored
     prerequisite: bool = False                  # a refusal awaiting another record (this turn only)
+    reply: "Reply | None" = None                # this turn only; not stored
     changes_things: bool = True                 # False for a read-only tool (this turn only; not stored)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished_at: datetime | None = None

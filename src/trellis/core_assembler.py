@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Protocol
 from uuid import UUID
 
-from trellis.core_actions import describe
+from trellis.core_actions import ReplyContract, describe
 from trellis.core_model import SystemPrompt
 from trellis.core_oracle import Oracle
 from trellis.core_registry import ContextLoader, TrellisRegistry
@@ -133,8 +133,10 @@ class Assembler:
         preferences=None,   # repo with .get(user_id, domain) -> str | None
         action_log: Callable[[UUID], object] | None = None,   # user_id -> a core_actions.ActionLog for one turn
         clock: Callable[[], datetime] | None = None,           # when a turn happens; the evaluation harness sets it
+        contracts: dict[str, ReplyContract] | None = None,     # house -> how its replies must come through the record
     ) -> None:
         self._oracle = oracle
+        self._contracts = dict(contracts or {})
         self._registry = registry
         self._history = history
         self._permanent = permanent
@@ -210,7 +212,8 @@ class Assembler:
         actions = self._action_log(user_id) if self._action_log is not None else None
         try:
             result = self._oracle.run(system, messages, tool_schemas, bound_handlers,
-                                      actions=actions, read_only=READ_ONLY_TOOLS)
+                                      actions=actions, read_only=READ_ONLY_TOOLS,
+                                      contract=self._contracts.get(next((d for d in self._contracts if d in domains), "")))
         except Exception:
             # The record outlives the model: say what the turn HAD done, from
             # the record, not a guess that something might have.

@@ -394,9 +394,17 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   refusal names the exact since/until. A change inside the running week needs none. Missing data and
   uncertainty are honest review entries — a review never requires inventing outcomes.
 - A direction is not held until an assessment is kept (`AssessFirst`).
-- Asking IS saving-and-presenting: `move_update what=question asked=true` saves the question and
-  Trellis appends it to the reply from the record ("❓ need / It decides: why"). The model writes the
-  reasoning, not the question; it survives if they never answer. No phrase detection anywhere.
+- THE REPLY CONTRACT (14 Oct): a coaching turn's reply comes through the record. When Move is routed
+  the turn is not complete until `move_update what=reply` has been called with the explanation and the
+  consequential questions (`[]` is valid). The handler holds each question through the question
+  service (a standing one is not held twice), and the oracle ships the explanation and the questions
+  rendered from their rows ("❓ need / It decides: why"); nothing the model writes before or after is
+  sent. A turn that ends in plain text is asked ONCE to come back through the record; if it still
+  does not, that text ships with "⚠️ This reply bypassed the record" last — never a silent success.
+  `core_actions.ReplyContract`, wired per house in `core_main` (`contracts={"move": …}`). Beside a week
+  proposal the explanation is still not sent (the card speaks); the questions are. No phrase detection,
+  no forced question, no conversion of assessment unknowns. `what=question asked=true` remains for a
+  question asked outside a reply.
 - A prerequisite refusal (`refused(..., prerequisite=True)`) is resolved by the same operation
   succeeding later in the turn, whatever else changed in it (the reasoning should change after a
   review); unresolved, it reaches them as "⚠️ Not done" — the coach that does not recover leaves an

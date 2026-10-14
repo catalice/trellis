@@ -34,7 +34,7 @@ from uuid import uuid4
 
 import pytest
 
-from harness import ScriptedModel, Step
+from harness import ScriptedModel, Step, said
 from trellis.core_config import Settings
 from trellis.core_main import wire
 from trellis.core_profile import PostgresUserProfileRepository, UserProfile
@@ -227,20 +227,20 @@ def _week(long_run: str) -> dict:
 def _script(overdue) -> list[Step]:
     return [
         Step(tools=(("move_get", {"what": "week"}), ("focus_get", {"what": "tasks"}))),
-        Step(text="This week landed in full. The watch has you depleted tonight. Two tasks are overdue. "
+        *said("This week landed in full. The watch has you depleted tonight. Two tasks are overdue. "
                   "Before I sketch next week — what's going on in it?"),
         Step(tools=(*((("focus_update"), {"what": "task", "id": str(t), "status": "done"}) for t in overdue),
                     ("move_update", {"what": "plan", "plan": _week("65min, trimmed from 80"),
                                      "reasoning": "This week landed in full; tonight's readings are low, so the long run "
                                                   "comes down and the holiday and family day take the rest days."}))),
-        Step(text="Both marked done, and the venue's noted as still open. Friday's run stays; I'd bring the long run down "
+        *said("Both marked done, and the venue's noted as still open. Friday's run stays; I'd bring the long run down "
                   "given tonight's readings."),
         Step(tools=(("move_update", {"what": "plan", "plan": _week("80min"),
                                      "reasoning": "One night lost to a party isn't training fatigue: the long run "
                                                   "goes back to its full length; everything else as before."}),)),
-        Step(text="That changes it — one night lost to a neighbour's party isn't training fatigue. The long run goes back "
+        *said("That changes it — one night lost to a neighbour's party isn't training fatigue. The long run goes back "
                   "to full length; everything else as before."),
-        Step(text="Glad that's settled. One thing still open from earlier: the venue — it's due Saturday. "
+        *said("Glad that's settled. One thing still open from earlier: the venue — it's due Saturday. "
                   "Want to think it through now, or shall I bring it back on Wednesday?"),
     ]
 

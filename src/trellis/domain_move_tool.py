@@ -20,8 +20,8 @@ from typing import Any, Callable
 from uuid import UUID
 
 from trellis.core_actions import (
-    NOT_ON_RECORD, Beside, Decision, OnlyVersion, Pressed, done, failed, partial, press_on_record, refused,
-    unknown,
+    NOT_ON_RECORD, Beside, Decision, OnlyVersion, Pressed, Reply, ReplyContract, done, failed, partial,
+    press_on_record, refused, unknown,
 )
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
 from trellis.domain_move_service import (
@@ -89,7 +89,10 @@ MOVE_GET_TOOL: dict = {
 MOVE_UPDATE_TOOL: dict = {
     "name": "move_update",
     "description": (
-        "Write to the training record. what=plan: ANY change to the week — yours or one they asked for — "
+        "Write to the training record. what=reply: HOW A COACHING TURN ENDS — your explanation to them plus the "
+        "consequential questions to ask (empty list if none). The questions are held on the record and put to them "
+        "beneath your explanation, from their records. Call it last; nothing you write after it is sent. "
+        "what=plan: ANY change to the week — yours or one they asked for — "
         "is HELD as a proposal; nothing is stored. Trellis sends them the week itself as its own message, "
         "built from the record, with your reasoning on it and Store this / Change it buttons. Only their press "
         "stores it; you cannot. The plan you send is the prescription — exact sessions, durations, distances. "
@@ -119,7 +122,21 @@ MOVE_UPDATE_TOOL: dict = {
         "properties": {
             "what": {
                 "type": "string",
-                "enum": ["plan", "athlete", "question", "assessment", "review", "workout"],
+                "enum": ["reply", "plan", "athlete", "question", "assessment", "review", "workout"],
+            },
+            "explanation": {
+                "type": "string",
+                "description": "reply: what you say to them — the whole reply, in your words. It is sent as written.",
+            },
+            "questions": {
+                "type": "array",
+                "description": (
+                    "reply: the consequential questions to ask them now, each {\"need\": what you need to know, "
+                    "\"why\": the decision its answer changes}. Empty when nothing would change a decision. "
+                    "Each is held on the record and put to them after the explanation — don't also write it in the explanation."
+                ),
+                "items": {"type": "object", "properties": {"need": {"type": "string"}, "why": {"type": "string"}},
+                          "required": ["need", "why"]},
             },
             "plan": {
                 "type": "object",
@@ -448,6 +465,8 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
     """One write door for the training record (the user's call, 15 Sep 2026 — the fold
     that took Move from five tools to four). The proven handlers stay behind it."""
     what = str(input_dict.get("what", "")).strip().lower()
+    if what == "reply":
+        return _reply(user_id, input_dict, now, move_service=move_service)
     if what == "plan":
         return _plan_change(user_id, input_dict, now, move_service=move_service)
     if what == "athlete":
@@ -460,7 +479,7 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
         return _update_review(user_id, input_dict, now, move_service=move_service)
     if what == "workout":
         return _update_workout(user_id, input_dict, now, move_service=move_service)
-    return refused("Unknown request. Use what: plan, athlete, question, assessment, review, or workout.")
+    return refused("Unknown request. Use what: reply, plan, athlete, question, assessment, review, or workout.")
 
 
 def _direction_lines(direction: dict | None) -> list[str]:
@@ -796,6 +815,60 @@ def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_ser
         return done(f"Deferred until {moved.until.isoformat()}: {moved.need}",
                     confirm=f"Question deferred to {moved.until.strftime('%-d %b')}: {moved.need}")
     return done(f"Now {moved.status}: {moved.need}", confirm=f"Question {moved.status}: {moved.need}")
+
+
+MOVE_REPLY_CONTRACT = ReplyContract(
+    tool="move_update", what="reply",
+    instruction=("[Trellis internal — your reply has NOT been sent. A coaching turn ends through the record: call "
+                 "move_update what=reply with explanation (the whole reply, as you'd say it) and questions (the "
+                 "consequential ones, each with the decision its answer changes; [] if none). Then end the turn.]"),
+    bypassed="This reply bypassed the record: no questions were held from it.",
+)
+
+
+def _render_question(question) -> str:
+    return f"❓ {question.need}\n(It decides: {question.why})"
+
+
+def _reply(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
+    """The reply, taken at the boundary: the explanation is what they get; the
+    questions are held through the question service first and rendered from
+    their rows beneath it. A question already standing (same need, live) is
+    not held twice — it is put to them again from its row."""
+    explanation = str(input_dict.get("explanation") or "").strip()
+    if not explanation:
+        return refused("reply needs explanation — the whole reply to them, in your words.")
+    raw = input_dict.get("questions")
+    if raw in (None, ""):
+        raw = []
+    if not isinstance(raw, list) or not all(isinstance(q, dict) for q in raw):
+        return refused('questions is a list: [{"need": ..., "why": ...}] — [] when nothing would change a decision.')
+    standing = {q.need.strip().lower(): q for q in move_service.questions(user_id) if q.status in ("open", "asked")}
+    held = []
+    try:
+        for q in raw:
+            need, why = str(q.get("need") or "").strip(), str(q.get("why") or "").strip()
+            if not need or not why:
+                return refused("every question needs need and why — nothing was sent; send the reply again.")
+            if need.lower() in standing:
+                again = standing[need.lower()]
+                if again.status == "open":
+                    again, _ = move_service.move_question(user_id, again.id, status="asked", now=now)
+                held.append(again)
+                continue
+            held.append(move_service.hold_question(user_id, need=need, why=why, now=now, asked=True))
+    except TooLongText as problem:
+        return refused(f"Not sent — {problem}. Shorter, then send the reply again.")
+    except ValueError as problem:
+        return refused(f"Not sent — {problem}.")
+    except Exception:
+        _log.warning("move_update reply: holding a question failed", exc_info=True)
+        return unknown("Holding a question hit an error part-way — nothing was sent. Read move_get athlete, then reply again.")
+    closing = "\n\n".join(_render_question(q) for q in held)
+    return done("Sent, as written" + (", with the question(s) held and put to them:\n"
+                                      + "\n".join(f"  {q.need} (id {q.id})" for q in held) if held else "")
+                + "\nEnd the turn: anything you write now is not sent.",
+                reply=Reply(text=explanation, closing=closing))
 
 
 def _update_assessment(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
