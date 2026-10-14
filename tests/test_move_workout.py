@@ -1317,7 +1317,7 @@ class TestReadingTheLogbookByDate:
     def test_history_for_one_day_is_that_day_twice(self):
         out = self._get(self._service(self._months()), what="history", since="2026-03-10", until="2026-03-10")
         assert out.startswith("Logbook 2026-03-10 — 1 workout.")
-        assert self._listed(out) == ["  2026-03-10 — 5.0km: Run 0"]
+        assert self._listed(out) == ["  2026-03-10 — 5.0km: Run 0 [activity:2026-03-10-running]"]   # citable
         assert "By week" not in out                                  # one day is not a week-by-week story
 
     def test_history_without_a_date_is_the_last_28_days(self):
@@ -1468,14 +1468,14 @@ class TestTheLogbookShowsWhatWasDone:
                                   name="Easy Run", words="hilly route, felt comfortable")],
                          since="2026-03-04", until="2026-03-04")
         assert ("  2026-03-04 — 8.0km, 40:00, 5:00/km, avg HR 150, climb 120m: "
-                "Easy Run — hilly route, felt comfortable") in out.splitlines()
+                "Easy Run — hilly route, felt comfortable [activity:2026-03-04-running-8.0]") in out.splitlines()
 
     def test_a_sport_without_distance_is_not_given_a_pace(self):
         out = self._book([self._w("2026-03-04", "strength_training", minutes=61.5, hr=110, name="Gym"),
                           self._w("2026-03-05", "cycling", km=20.0, minutes=60.0)], since="2026-03-04", until="2026-03-05")
         lines = out.splitlines()
-        assert "  2026-03-04 [strength training] — 1:01:30, avg HR 110: Gym" in lines
-        assert "  2026-03-05 [cycling] — 20.0km, 1:00:00: Cycling" in lines          # km per hour sport: no min/km
+        assert "  2026-03-04 [strength training] — 1:01:30, avg HR 110: Gym [activity:2026-03-04-strength_training-None]" in lines
+        assert "  2026-03-05 [cycling] — 20.0km, 1:00:00: Cycling [activity:2026-03-05-cycling-20.0]" in lines   # km per hour sport: no min/km
 
     def test_totals_are_per_sport_and_pace_is_total_time_over_total_distance(self):
         out = self._book([self._w("2026-03-02", km=10.0, minutes=50.0, hr=160, climb=100.0),
@@ -1614,7 +1614,7 @@ class TestTheCoachStartsFromWhatWasDone:
             self._w("2026-02-03", "strength_training", minutes=60.0),
             self._w("2025-12-17", km=5.0, minutes=30.0),
         ])
-        months = self._section(context, "By month, volume only. The record begins 17 Dec 2025:", "Other days")
+        months = self._section(context, "By month, volume only. The record begins 17 Dec 2025:", "What they have done")
         assert months == [
             "  Mar 2026 (part: 1–10): running ×1: 8.0km, 48:00",
             "  Feb 2026: running ×2: 18.0km, 2:00:00, longest 12.0km · strength training ×1: 1:00:00",
@@ -1622,6 +1622,10 @@ class TestTheCoachStartsFromWhatWasDone:
             "  Dec 2025 (part: 17–31): running ×1: 5.0km, 30:00",
         ]
         assert not [m for m in months if "/km" in m or "HR" in m]     # how much, never how fast
+        marks = self._section(context, "What they have done (running, the whole record — the latest week is not the ceiling):", "Other days")
+        assert marks[0] == "  Longest run: 12km, 1:20:00 (20 Feb 2026)"
+        assert marks[1] == "  Longest in the last four weeks: 12km (20 Feb)"         # today is 10 Mar; four weeks reach 9 Feb
+        assert marks[2].startswith("  Biggest week: 1 runs, 12km (w/c 16 Feb 2026)")
 
     def test_a_month_names_three_sports_and_counts_the_rest(self):
         kinds = ("running", "running", "running", "cycling", "cycling", "strength_training", "yoga", "hiking")

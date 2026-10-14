@@ -1,5 +1,52 @@
 # Coaching evaluations — 13 Oct 2026
 
+## Reading runs 7 and 8 as coaching (14 Oct) — what fell short, what changed
+
+Against the original brief — an evolving understanding, a coherent strategy,
+a natural coaching relationship — not against which records were exercised.
+
+What held up: the first question (consequential, held, resolved); the
+strategy's arithmetic refused and re-made until it fit; the clarification
+before re-planning the wedding week; continuity from the record after the
+window; the G review's reading and the week built from it.
+
+What fell short, and the fix on the branch (each with a loop or unit test):
+
+1. **The prescription anchored on the latest fortnight.** Run 7 gave a
+   forty-minute long run to an athlete whose own assessment said 12km six
+   weeks earlier and no injury; the direction said "back toward prior
+   range", the week didn't. Python now puts capability marks in the
+   Background (longest run, longest lately, biggest week, the last four
+   weeks) and a proposed week carries "Against the record: this week N
+   runs; longest run on record …" on its card and in the result the coach
+   reads before the card goes out. The decision stays the coach's; the
+   anchoring is now visible to both.
+2. **Understanding didn't evolve where it should.** The G review
+   contradicted the "nothing hurt" limiter; the assessment was never
+   revised. The review result now names the standing reading and asks for
+   it to be revised or defended; context marks an assessment older than
+   the latest review. Nothing is revised by Python.
+3. **An answer settled by the record was filed as their words.** The G
+   clarification was resolved from the watch, stored as `said`. An answer
+   can now be `read` with its source and evidence; `said` stays their words.
+4. **Evidence couldn't be cited from a history read** (the coach invented
+   a reference and was refused). Every workout line now ends with
+   `[activity:<id>]`.
+5. **Corrected refusals reached the athlete as "Not done"** beside a card
+   that went out (run 7, B). A refused plan, assessment, review or reply
+   followed by a succeeded one in the same turn is the correction.
+
+Not fixed, noted: `sync_garmin` is called in the fixture where Garmin is
+not configured and its "Not done" rides the reply — a fixture artefact; in
+E the coach did not invoke the direction's own reconsider clause by name
+(it said the recurrence "changes how I'd build the next few weeks"), a
+judgment call reported, not failed.
+
+Not re-run against the real model: no budget was authorised for this
+pass. The scripted demonstrations and loop tests cover the mechanics;
+whether the coach now sets the first week against the marks is for the
+next authorised run to show.
+
 ## Run 8 — E–G from the planted post-D state (01a0693, hard cap $0.75)
 
 `2026-10-14-coaching-run8-after-d.md`. The record as it stands after D

@@ -410,6 +410,22 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   review); unresolved, it reaches them as "⚠️ Not done" — the coach that does not recover leaves an
   honest turn. Tested through the loop as deployed (`tests/test_continuity_conversations.py`).
 
+**Read from the transcripts as coaching (14 Oct) — what fell short, and what changed**
+- The prescription anchored on the latest fortnight, not on what they have done. Python's capability
+  marks (longest run, longest lately, biggest week, the last four weeks) now ride the Background, and a
+  proposed week carries "Against the record: this week N runs; …" on its card and in the result. A week
+  well below the record is visible as one; whether it is right is the coach's to say in the reasoning.
+- A review contradicted the assessment and the assessment stood. The review result now names the
+  standing reading and asks for it to be revised or defended; context marks an assessment older than the
+  latest review. Nothing is revised by Python.
+- An answer settled by the record was filed as their words. `move_update what=question status=answered`
+  takes `basis=read` + `source`; the entry is `read` with its evidence. Their words stay `said`.
+- Evidence could not be cited from a history read: every workout line and run_detail now ends with
+  `[activity:<id>]`.
+- A refused plan / assessment / review / reply corrected in the same turn no longer reaches them as
+  "Not done": one of those per turn, so the later success IS the correction (`core_actions._ONE_PER_TURN`).
+  Entries and questions keep the strict rule — a different note saving does not make this one saved.
+
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.
 - Never fetched: ask. Incomplete: ask again after 30 minutes. Whole: never again.

@@ -1058,3 +1058,138 @@ class TestReviewOf2ab22d8:
             replace_week=False, now=now)
         assert held.plan["direction"]["sources"][0]["reached"] == "abstract only"
         assert f"Source read (abstract only): Long run progression — {url}" in render_proposal(held)
+
+
+# =====================================================================================
+# From reading the transcripts as coaching (14 Oct): what fell short, and the fixes
+# =====================================================================================
+
+class TestThePrescriptionIsSetAgainstTheRecord:
+    """Run 7 gave a forty-minute long run to an athlete whose record held
+    12km six weeks earlier and no injury. The latest fortnight anchored it.
+    Python now puts the marks beside the week — on the card, and in the
+    result the coach reads before the card goes out."""
+
+    def _nine_weeks(self, pg_database, pg_user):
+        health = PostgresHealthRepository(pg_database)
+        monday = date(2026, 1, 5)
+        for week in range(9):
+            for offset, km, minutes in (((0, 5.0, 33), (2, 6.5, 45), (6, 10 + week * 0.7, 70 + week * 5)) if week < 4
+                                        else ((1, 4.1, 28), (6, 4.7 - week * 0.1, 35))):
+                on = monday + timedelta(weeks=week, days=offset)
+                started = datetime(on.year, on.month, on.day, 8, 0, tzinfo=timezone.utc)
+                health.upsert_activity(GarminActivityRecord(
+                    user_id=pg_user, activity_id=f"r-{on.isoformat()}", name="Run", activity_type="running",
+                    start_time_epoch_seconds=int(started.timestamp()), duration_milliseconds=minutes * 60_000.0,
+                    average_heart_rate=148, distance_meters=km * 1000))
+
+    def test_the_marks_ride_the_background(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        context = _context(move, pg_user, T1)
+        assert "What they have done (running, the whole record — the latest week is not the ceiling):" in context
+        assert "Longest run: 12.1km, 1:25:00 (1 Feb 2026)" in context
+        assert "Biggest week: 3 runs, 23.6km (w/c 26 Jan 2026)" in context
+        assert "Last four whole weeks: 2, 2, 2, 2 runs" in context
+
+    def test_a_proposed_week_carries_the_record_beside_its_reasoning(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        against = held.plan["record"]
+        assert against.startswith("this week 2 runs; longest run on record 12.1km (1 Feb); biggest week 3 runs 23.6km (w/c 26 Jan); "
+                                  "last four weeks 2, 2, 2, 2 runs; longest lately")
+        card = render_proposal(held)
+        assert card.splitlines()[2] == f"Against the record: {against}"
+        result = handle_move_update(pg_user, {"what": "plan", "plan": WEEK, "reasoning": WHY}, T1, move_service=move)
+        assert "On the card, from the record: this week 2 runs; longest run on record 12.1km" in result
+        move.approve_proposal(pg_user, move.open_proposal(pg_user).id, goal_id=None, now=T2)
+        assert "record" not in move.get_plan(pg_user).plan                      # a fact for the card, not the plan
+
+    def test_no_record_means_no_line(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
+        assert "record" not in held.plan and "Against the record" not in render_proposal(held)
+
+
+class TestTheAssessmentKnowsWhenAReviewHasPassedIt:
+    """Run 8's review contradicted the 'nothing hurt' limiter; the assessment
+    was never revised. Now the review result names the assessment it bears
+    on, and the context marks an assessment older than the latest review."""
+
+    def test_the_review_result_names_the_standing_reading(self, move, pg_user, activity):
+        move.assess(pg_user, capability="seventy minutes easy", limiter="nothing physical reported", fit="pick up",
+                    evidence="activity:act-7", now=T1)
+        result = handle_move_update(pg_user, {"what": "review", "since": "2026-03-02", "until": "2026-03-08",
+                                              "intended": "ease back in", "contradicts": "a calf flare, the second",
+                                              "decision": "hold the long run"}, T2, move_service=move)
+        assert result.status is Status.SUCCEEDED
+        assert "The assessment (8 Mar) says — capability: seventy minutes easy | limits progress: nothing physical reported." in result
+        assert "If this review changes that reading, revise it now (what=assessment); if it stands, say so in your reply." in result
+
+    def test_context_marks_an_assessment_a_review_has_passed(self, move, pg_user, activity):
+        move.assess(pg_user, capability="a", limiter="b", fit="c", evidence="activity:act-7", now=T1)
+        assert "revise it when the evidence does" in _context(move, pg_user, T2)
+        move.review(pg_user, first=date(2026, 3, 2), last=date(2026, 3, 8), intended="x", decision="y", now=T3)
+        marked = _context(move, pg_user, T3 + timedelta(hours=1))
+        assert "A REVIEW HAS BEEN KEPT SINCE: revise this, or say in your reply why it stands" in marked
+        move.assess(pg_user, capability="a2", limiter="the calf", fit="c", evidence="activity:act-7", now=T3 + timedelta(hours=2))
+        assert "A REVIEW HAS BEEN KEPT SINCE" not in _context(move, pg_user, T3 + timedelta(hours=3))
+
+
+class TestAnAnswerSettledByTheRecord:
+    """Run 8 resolved a clarification from the watch's record and filed it as
+    their words. The provenance is the record's when it wasn't theirs."""
+
+    def test_is_filed_as_read_with_its_evidence(self, move, pg_user, activity):
+        held = move.hold_question(pg_user, need="which run the calf flagged on", why="which session carries the note", now=T1, asked=True)
+        result = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "answered", "basis": "read",
+                                              "source": "activity:act-7", "resolution": "the Saturday long run; nothing on Thursday"},
+                                    T2, move_service=move)
+        assert result.status is Status.SUCCEEDED and result.confirm.startswith("Settled by the record (activity:act-7)")
+        (entry,) = move.athlete(pg_user)
+        assert (entry.basis, entry.source) == ("read", "activity:act-7") and "2026-03-07 Long run" in entry.evidence
+        assert move.question(pg_user, held.id).status == "answered"
+
+    def test_read_without_a_source_is_refused_and_said_needs_none(self, move, pg_user):
+        held = move.hold_question(pg_user, need="x", why="y", now=T1, asked=True)
+        bad = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "answered", "basis": "read",
+                                           "resolution": "z"}, T2, move_service=move)
+        assert bad.status is Status.FAILED and move.question(pg_user, held.id).status == "asked"
+        ok = handle_move_update(pg_user, {"what": "question", "id": str(held.id), "status": "answered",
+                                          "resolution": "they said z"}, T2, move_service=move)
+        assert ok.status is Status.SUCCEEDED and move.athlete(pg_user)[0].basis == "said"
+
+
+class TestACorrectedProposalIsNotReportedAsNotDone:
+    """Run 7, B: two refusals corrected in the same turn still reached the
+    athlete as 'Not done' beside the card that did go out."""
+
+    def test_a_refused_then_corrected_direction_leaves_no_warning(self, assessed_move, pg_user):
+        from harness import ScriptedModel, Step
+        from trellis.core_model import SystemPrompt
+        from trellis.core_oracle import Oracle
+        from trellis.domain_move_tool import MOVE_UPDATE_TOOL
+        move = assessed_move
+        goals = _DatedGoals(date(2026, 5, 31))
+        dated = MoveService(move._repo, goals, TZ)
+        too_far = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 16, "per_week_pct": 10}}
+        fits = {**STRATEGY, "progression": {"from_km": 4.1, "to_km": 16, "per_week_km": 1.5}}
+        handlers = {"move_update": lambda inp: handle_move_update(pg_user, inp, T1, move_service=dated)}
+        text = Oracle(ScriptedModel([
+            Step(tools=(("move_update", {"what": "plan", "plan": {"direction": too_far}}),)),
+            Step(tools=(("move_update", {"what": "plan", "plan": {"direction": fits}}),)),
+            Step(text="Here's the direction.")])).run(
+            SystemPrompt(stable="", volatile=""), [{"role": "user", "content": "Plan?"}], [MOVE_UPDATE_TOOL], handlers).text
+        assert "⚠️" not in text and text.startswith("Here's the direction.")
+        assert len(dated.open_proposals(pg_user)) == 1
+
+    def test_a_different_athlete_entry_does_not_clear_a_refused_one(self, move, pg_user):
+        from harness import ScriptedModel, Step
+        from trellis.core_model import SystemPrompt
+        from trellis.core_oracle import Oracle
+        from trellis.domain_move_tool import MOVE_UPDATE_TOOL
+        handlers = {"move_update": lambda inp: handle_move_update(pg_user, inp, T1, move_service=move)}
+        text = Oracle(ScriptedModel([
+            Step(tools=(("move_update", {"what": "athlete", "basis": "read", "topic": "x", "text": "y"}),
+                        ("move_update", {"what": "athlete", "basis": "said", "topic": "other", "text": "thing"}))),
+            Step(text="Saved both.")])).run(
+            SystemPrompt(stable="", volatile=""), [{"role": "user", "content": "Note these."}], [MOVE_UPDATE_TOOL], handlers).text
+        assert "⚠️ Not done" in text

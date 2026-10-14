@@ -170,6 +170,16 @@ class DayView:
 
 
 @dataclass(frozen=True)
+class Marks:
+    """What the record says they have done — capability marks, so the latest
+    week is never mistaken for the ceiling. Runs only."""
+    longest: RunLog | None                        # the longest run on record
+    longest_recent: RunLog | None                 # the longest in the last four weeks
+    best_week: WeekTotal | None                   # the week with the most running distance on record
+    recent_weeks: tuple[WeekTotal, ...]           # the last four whole weeks before this one
+
+
+@dataclass(frozen=True)
 class Background:
     """What the coach starts from. All of it computed from the record."""
     today: date
@@ -178,6 +188,7 @@ class Background:
     weeks: tuple[WeekTotal, ...]
     months: tuple[MonthTotal, ...]                # newest first
     awaiting: tuple[tuple[PendingNote, int], ...] # their words, and how many activities fit
+    marks: Marks | None = None
 
 
 @dataclass(frozen=True)

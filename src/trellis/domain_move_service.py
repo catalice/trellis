@@ -15,8 +15,8 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from trellis.domain_move_models import (
-    AthleteEntry, Background, CoachQuestion, CoachingReview, DayView, Logbook, MonthTotal, PendingNote, PlanProposal,
-    RunLog, SportTotal, TrainingPlan, WeekTotal,
+    AthleteEntry, Background, CoachQuestion, CoachingReview, DayView, Logbook, Marks, MonthTotal, PendingNote,
+    PlanProposal, RunLog, SportTotal, TrainingPlan, WeekTotal,
 )
 from trellis.domain_move_repo import TrainingRepository
 
@@ -155,6 +155,7 @@ _AGREED_WEEKS_READ = 200 # approved weeks searched for what a stretch had planne
 _SOURCE_READ_WITHIN = timedelta(minutes=30)   # a source cited on a direction was read this recently
 _REVIEW_HOUR = 9         # a review check-in wakes at this hour, their clock
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
+_RUN_TYPES = ("easy", "long", "intervals", "tempo", "recovery", "assessment")
 _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
@@ -270,6 +271,10 @@ def _direction(raw: Any) -> dict | None:
         if any(not x["url"] for x in held["sources"]):
             raise MalformedProposal("every source needs its url")
     return held
+
+
+def _sport_is(name: str | None, sport: str) -> bool:
+    return bool(name) and sport.lower().rstrip("s") in str(name).lower()
 
 
 def _is_sport(workout: RunLog, sport: str) -> bool:
@@ -461,11 +466,16 @@ class MoveService:
         if not seen and replace_week:
             raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
                                     "session. Send it without replace_week, or send the week you mean")
-        rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning")}
+        rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning", "record")}
         made = []
         if seen:
+            # The week is set against what they have done — Python's marks, on
+            # the card beside the reasoning. A week far below the record is
+            # visible as one; whether that is right is the coach's to say.
+            record = self.week_against_record(user_id, week, now=now)
             made.append(self._repo.save_proposal(PlanProposal(
-                id=uuid4(), user_id=user_id, plan={**rest, "week": sorted(week, key=lambda s: str(s["date"]))},
+                id=uuid4(), user_id=user_id,
+                plan={**rest, "week": sorted(week, key=lambda s: str(s["date"])), **({"record": record} if record else {})},
                 replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
             )))
         if direction is not None:
@@ -743,6 +753,15 @@ class MoveService:
         self._repo.save_review(review)
         return review
 
+    def assessment_older_than_review(self, user_id: UUID) -> bool:
+        """Whether the latest review was kept after the assessment was last
+        revised — evidence has been read that the standing reading predates."""
+        made = self.assessment(user_id)
+        latest = self._repo.reviews(user_id, limit=1)
+        if not made or not latest:
+            return False
+        return date.fromisoformat(made["updated_on"]) < latest[0].created_at.astimezone(self._tz).date()
+
     def _record_of(self, user_id: UUID, first: date, last: date, *, now: datetime) -> str:
         """Planned beside recorded, day by day, for a stretch — computed, never written by the model."""
         planned = self._planned_between(user_id, first, last)
@@ -840,12 +859,14 @@ class MoveService:
 
     def move_question(self, user_id: UUID, question_id: UUID, *, status: str, now: datetime,
                       resolution: str | None = None, until: date | None = None,
-                      topic: str | None = None) -> tuple[CoachQuestion, AthleteEntry | None]:
+                      topic: str | None = None, basis: str = "said",
+                      source: str | None = None) -> tuple[CoachQuestion, AthleteEntry | None]:
         """asked / answered / deferred / dropped / open. An answer is their
-        words read by the coach: it becomes a 'said' athlete entry, linked, and
-        the question is resolved — ONE transaction, so neither exists without
-        the other. The same answer again changes nothing (a retry). A different
-        answer supersedes the earlier one, with why: never two live."""
+        words read by the coach — a 'said' entry — or, when the record settled
+        it rather than they did, a 'read' entry with its source: the provenance
+        is never their words when it wasn't. Linked, and the question resolved,
+        in ONE transaction. The same answer again changes nothing (a retry). A
+        different answer supersedes the earlier one, with why: never two live."""
         found = self._repo.get_question(user_id, question_id)
         if found is None:
             raise NoSuchQuestion(str(question_id))
@@ -866,6 +887,13 @@ class MoveService:
             return self._repo.save_question(moved), None
         if said is None:
             raise ValueError("answered needs resolution — their answer, as you read it")
+        if basis not in ("said", "read"):
+            raise ValueError("an answer is said (their words) or read (settled by a record, with source)")
+        evidence = None
+        if basis == "read":
+            if not str(source or "").strip():
+                raise BadSource("an answer settled by the record names it: source=activity:<id>, health:<date>, entry:<id>")
+            evidence = self._evidence_for(user_id, str(source))
         previous = self._repo.get_entry(user_id, found.entry_id) if found.entry_id else None
         if found.status == "answered" and previous is not None and previous.status == "live" and previous.text == said:
             return found, previous                                  # the same answer again: nothing to do
@@ -873,7 +901,8 @@ class MoveService:
         label = _capped("topic", topic, _TOPIC_WORDS) or " ".join(found.need.split()[:_TOPIC_WORDS])
         replaces = previous.id if previous is not None and previous.status == "live" else None
         entry = AthleteEntry(
-            id=uuid4(), user_id=user_id, basis="said", topic=label, text=said, noted_on=today, created_at=now,
+            id=uuid4(), user_id=user_id, basis=basis, topic=label, text=said, noted_on=today, created_at=now,
+            source=str(source).strip() if basis == "read" else None, evidence=evidence,
             supersedes=replaces, because="they answered again" if replaces else None)
         moved = CoachQuestion(
             id=found.id, user_id=user_id, need=found.need, why=found.why, status="answered",
@@ -941,6 +970,52 @@ class MoveService:
             weeks=by_week([w for w in every if w.ran_on >= first_week], max(first_week, begins), today),
             months=by_month(every, far, today),
             awaiting=tuple((note, len(fits)) for note, fits in self.held_words(user_id)),
+            marks=self.marks(user_id, now=now),
+        )
+
+    def week_against_record(self, user_id: UUID, week: list, *, now: datetime) -> str | None:
+        """One line of Python's facts under a proposed week: how many runs it
+        holds, beside the longest run, the biggest week and the last four
+        weeks on record. None when there is no record."""
+        marks = self.marks(user_id, now=now)
+        if marks is None or marks.longest is None:
+            return None
+        runs = sum(1 for s in week if isinstance(s, dict) and str(s.get("type", "")).lower() in _RUN_TYPES)
+        parts = [f"this week {runs} run{'s' if runs != 1 else ''}",
+                 f"longest run on record {marks.longest.distance_km:g}km ({marks.longest.ran_on.strftime('%-d %b')})"]
+        if marks.best_week is not None:
+            t = next(t for t in marks.best_week.sports if t.distance_km is not None)
+            parts.append(f"biggest week {t.sessions} runs {t.distance_km:g}km (w/c {marks.best_week.monday.strftime('%-d %b')})")
+        if marks.recent_weeks:
+            counts = [next((t.sessions for t in wk.sports if "run" in t.sport.lower()), 0) for wk in marks.recent_weeks]
+            parts.append("last four weeks " + ", ".join(str(c) for c in counts) + " runs")
+        if marks.longest_recent is not None:
+            parts.append(f"longest lately {marks.longest_recent.distance_km:g}km")
+        return "; ".join(parts)
+
+    def marks(self, user_id: UUID, *, now: datetime) -> Marks | None:
+        """Capability marks from the whole record: the longest run, the longest
+        in the last four weeks, the biggest running week, the last four whole
+        weeks. Python's, so a prescription can be set against what they have
+        done rather than against the latest fortnight."""
+        begins = self._repo.first_workout_day(user_id)
+        if begins is None:
+            return None
+        today = now.astimezone(self._tz).date()
+        monday = today - timedelta(days=today.weekday())
+        every = [w for w in self._repo.workouts_between(user_id, begins, today, limit=_LOGBOOK_CEILING) if _is_sport(w, "run")]
+        with_distance = [w for w in every if w.distance_km is not None]
+        four_weeks_ago = monday - timedelta(weeks=4)
+        recent = [w for w in with_distance if w.ran_on >= four_weeks_ago]
+        weeks = [wk for wk in by_week(every, begins, today) if wk.whole or wk.monday < monday]
+        running = [(wk, next((t for t in wk.sports if _sport_is(t.sport, "run")), None)) for wk in weeks]
+        running = [(wk, t) for wk, t in running if t is not None and t.distance_km is not None]
+        best = max(running, key=lambda pair: pair[1].distance_km, default=(None, None))[0]
+        return Marks(
+            longest=max(with_distance, key=lambda w: w.distance_km, default=None),
+            longest_recent=max(recent, key=lambda w: w.distance_km, default=None),
+            best_week=best,
+            recent_weeks=tuple(wk for wk in weeks if four_weeks_ago <= wk.monday < monday),
         )
 
     def _workout_on(self, user_id: UUID, on_date: date, sport: str | None) -> RunLog | None:
@@ -1193,6 +1268,7 @@ class MoveService:
             "max_hr": act.max_hr,
             "climb_m": act.climb_m,
             "their_words": act.user_note,
+            "activity_id": act.garmin_activity_id,
         }
         splits: list[dict] = []
         moving: list[dict] = []

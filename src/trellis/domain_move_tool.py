@@ -59,7 +59,7 @@ MOVE_GET_TOOL: dict = {
                     "replaced them; every question. The whole record; context carries a cut. "
                     "decisions: what they agreed and what was concluded — agreed weeks with their reasoning, agreed "
                     "directions, reviews (meant / happened / decided). Read before continuing or changing an approach. "
-                    "history: a stretch of days — sums per sport and per week, then each workout. Recorded time: walks in, paused time out. "
+                    "history: a stretch of days — sums per sport and per week, then each workout with its [activity:<id>] to cite. Recorded time: walks in, paused time out. "
                     "run_detail: one workout — the latest, or the one on date. Whole session, moving, phases, laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
                     "(Readiness is in context every turn — not here.)"
@@ -182,7 +182,8 @@ MOVE_UPDATE_TOOL: dict = {
                 "description": (
                     "athlete: how you know it. said = their words, this conversation. "
                     "read = a record you read this turn — give source, it is checked. "
-                    "hypothesis = your reading of the evidence; stays one until they confirm or evidence replaces it."
+                    "hypothesis = your reading of the evidence; stays one until they confirm or evidence replaces it. "
+                    "question, answered: said (default) when THEY answered; read (+ source) when the record settled it."
                 ),
             },
             "topic": {
@@ -249,7 +250,7 @@ MOVE_UPDATE_TOOL: dict = {
             },
             "resolution": {
                 "type": "string",
-                "description": "question, answered: their answer as you read it, under 30 words. Becomes a 'said' athlete entry.",
+                "description": "question, answered: the answer, under 30 words. Their words -> a 'said' entry; settled by the record instead -> basis=read with source.",
             },
             "until": {
                 "type": "string",
@@ -563,9 +564,12 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
             "don't call it settled.",
             beside=_BESIDE_AN_AGREEMENT,
         )
+    against = next((p.plan.get("record") for p in held if p.kind == "week" and p.plan.get("record")), None)
     return done(
         "PROPOSED — NOT STORED. The stored plan is unchanged.\n"
-        "Trellis sends them the week itself as the next message, built from the record, with Store this / "
+        + (f"On the card, from the record: {against}. A week well below what they have done is visible as one — "
+           "if that is right, the reasoning says why; if not, propose again.\n" if against else "")
+        + "Trellis sends them the week itself as the next message, built from the record, with Store this / "
         "Change it buttons — only their press stores it. Whatever you write this turn is NOT sent: they get a "
         "fixed line, what else you did this turn (from the record), and the proposal. So say nothing that "
         "matters here. If they want it different, propose again with the full prescription — this one is replaced."
@@ -584,6 +588,8 @@ def render_proposal(proposal) -> str:
     lines = ["Proposed — not stored yet:"]
     if proposal.reasoning:
         lines.append(f"Why: {proposal.reasoning}")
+    if proposal.plan.get("record"):
+        lines.append(f"Against the record: {proposal.plan['record']}")
     for session in proposal.plan.get("week", []):
         day = date.fromisoformat(str(session["date"]))
         detail = str(session.get("detail") or "").strip()
@@ -798,7 +804,11 @@ def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_ser
     try:
         moved, entry = move_service.move_question(
             user_id, question_id, status=status, now=now, resolution=str(input_dict.get("resolution") or "") or None,
-            until=until, topic=str(input_dict.get("topic") or "") or None)
+            until=until, topic=str(input_dict.get("topic") or "") or None,
+            basis=str(input_dict.get("basis") or "said").strip().lower() or "said",
+            source=str(input_dict.get("source") or "") or None)
+    except BadSource as problem:
+        return refused(f"Not changed — {problem}.")
     except NoSuchQuestion:
         return refused("No question has that id — nothing changed. Read move_get athlete for the ids.")
     except TooLongText as problem:
@@ -809,8 +819,10 @@ def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_ser
         _log.warning("move_update question failed", exc_info=True)
         return unknown("Moving that question hit an error part-way — read move_get athlete before saying which.")
     if entry is not None:
-        return done(f"Answered: {moved.need}\nKept [said] {entry.topic}: {entry.text} (id {entry.id})",
-                    confirm=f"Answered and on your record: {moved.need} — {entry.text}")
+        return done(f"Answered: {moved.need}\nKept [{entry.basis}] {entry.topic}: {entry.text} (id {entry.id})"
+                    + (f"\nEvidence: {entry.evidence}" if entry.evidence else ""),
+                    confirm=(f"Answered and on your record: {moved.need} — {entry.text}" if entry.basis == "said"
+                             else f"Settled by the record ({entry.source}): {moved.need} — {entry.text}"))
     if moved.status == "deferred":
         return done(f"Deferred until {moved.until.isoformat()}: {moved.need}",
                     confirm=f"Question deferred to {moved.until.strftime('%-d %b')}: {moved.need}")
@@ -921,7 +933,13 @@ def _update_review(user_id: UUID, input_dict: dict, now: datetime, *, move_servi
     except Exception:
         _log.warning("move_update review failed", exc_info=True)
         return unknown("Keeping the review hit an error part-way — read move_get decisions before saying which.")
-    return done("Review kept:\n" + _fmt_review(review) + "\nThe record above is Python's: speak from it.",
+    made = move_service.assessment(user_id)
+    bears = ""
+    if made:
+        bears = (f"\nThe assessment ({date.fromisoformat(made['updated_on']).strftime('%-d %b')}) says — capability: {made['capability']} "
+                 f"| limits progress: {made['limiter']}. If this review changes that reading, revise it now (what=assessment); "
+                 "if it stands, say so in your reply.")
+    return done("Review kept:\n" + _fmt_review(review) + "\nThe record above is Python's: speak from it." + bears,
                 confirm=f"Review kept for {_span(review.first_day, review.last_day)} — decided: {review.decision[:80]}")
 
 
@@ -1078,7 +1096,8 @@ def _fmt_workout(w) -> str:
     if facts:
         line += " — " + ", ".join(facts)
     line += f": {w.name or kind}"
-    return line + (f" — {w.user_note}" if w.user_note else "")
+    line += f" — {w.user_note}" if w.user_note else ""
+    return line + (f" [activity:{w.garmin_activity_id}]" if w.garmin_activity_id else "")
 
 
 def _fmt_total(t) -> str:
@@ -1215,7 +1234,31 @@ def _fmt_background(bg) -> str | None:
     if bg.months:
         lines.append(f"By month, volume only. The record begins {bg.begins.strftime('%-d %b %Y')}:")
         lines.extend(_fmt_month(m) for m in bg.months)
+    marks = _fmt_marks(bg.marks)
+    if marks:
+        lines.append(marks)
     lines.append("Other days, or a comparison: move_get history. One stretch's figures are never another's.")
+    return "\n".join(lines)
+
+
+def _fmt_marks(marks) -> str | None:
+    """What they have done, from the whole record — beside what they did lately."""
+    if marks is None or marks.longest is None:
+        return None
+    lines = ["What they have done (running, the whole record — the latest week is not the ceiling):"]
+    w = marks.longest
+    lines.append(f"  Longest run: {w.distance_km:g}km" + (f", {_clock(w.duration_min)}" if w.duration_min else "")
+                 + f" ({w.ran_on.strftime('%-d %b %Y')})")
+    r = marks.longest_recent
+    lines.append("  Longest in the last four weeks: " + (f"{r.distance_km:g}km ({r.ran_on.strftime('%-d %b')})" if r else "none recorded"))
+    if marks.best_week is not None:
+        t = next(t for t in marks.best_week.sports if t.distance_km is not None)
+        lines.append(f"  Biggest week: {t.sessions} runs, {t.distance_km:g}km (w/c {marks.best_week.monday.strftime('%-d %b %Y')})")
+    if marks.recent_weeks:
+        runs = [next((t for t in wk.sports if t.distance_km is not None and "run" in t.sport.lower()), None) for wk in marks.recent_weeks]
+        counts = [t.sessions if t else 0 for t in runs]
+        kms = [t.distance_km if t else 0.0 for t in runs]
+        lines.append(f"  Last four whole weeks: {', '.join(str(c) for c in counts)} runs; {', '.join(f'{k:g}' for k in kms)}km")
     return "\n".join(lines)
 
 
@@ -1436,6 +1479,8 @@ def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
     lines = [f"{head} — " + ", ".join(bits) if bits else head]
     if o.get("pace_secs"):
         lines[0] += " — whole session, recorded time: walks in, paused time out"
+    if o.get("activity_id"):
+        lines[0] += f" [activity:{o['activity_id']}]"
     if o.get("their_words"):
         lines.append(f"Their words: {o['their_words']}")
     if detail.get("moving"):
@@ -1527,8 +1572,9 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
                     parts.append("Why the stored week: " + str(plan.plan["reasoning"]))
                 if plan.plan.get("assessment"):
                     made = plan.plan["assessment"]
-                    parts.append(f"Assessment (yours, {date.fromisoformat(made['updated_on']).strftime('%-d %b')} — "
-                                 "revise it when the evidence does):\n"
+                    stale = " — A REVIEW HAS BEEN KEPT SINCE: revise this, or say in your reply why it stands" \
+                        if move_service.assessment_older_than_review(user_id) else " — revise it when the evidence does"
+                    parts.append(f"Assessment (yours, {date.fromisoformat(made['updated_on']).strftime('%-d %b')}{stale}):\n"
                                  + "\n".join("  " + line for line in _fmt_assessment(made).splitlines()
                                               if not line.startswith("Evidence:")))
                 else:

@@ -348,6 +348,11 @@ class Erased:
     uncertain: tuple[str, ...] = ()
 
 
+# Operations of which a turn holds one: a refused plan proposal, assessment,
+# review or reply, followed by a succeeded one, was corrected — whatever changed.
+_ONE_PER_TURN = frozenset({"plan", "assessment", "review", "reply"})
+
+
 def _resolves(refusal: ActionRecord, later: ActionRecord) -> bool:
     """Is `later` the refused request, corrected? Same tool, succeeded, and the
     two inputs differ in exactly ONE field whose wording still overlaps — a rule
@@ -357,6 +362,8 @@ def _resolves(refusal: ActionRecord, later: ActionRecord) -> bool:
         return False
     if refusal.prerequisite:
         return later.input.get("what") == refusal.input.get("what")   # the operation went through once its record existed
+    if refusal.input.get("what") in _ONE_PER_TURN and later.input.get("what") == refusal.input.get("what"):
+        return True                       # there is only one of these a turn: the retry IS the corrected request
     keys = set(refusal.input) | set(later.input)
     differing = [k for k in keys if refusal.input.get(k) != later.input.get(k)]
     if not differing:
