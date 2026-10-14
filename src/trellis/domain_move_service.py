@@ -254,6 +254,40 @@ class WatchPush:
     old_copy_left: bool = False     # ...and removing that older copy failed
 
 
+@dataclass(frozen=True)
+class WeekPush:
+    """What their press on a week sent to the watch: the runs that went, by
+    day, and the days that could not (with why). Rest and strength days are
+    not the watch's; past days are not scheduled."""
+    pushed: tuple[tuple[date, str], ...] = ()
+    failed: tuple[tuple[date, str], ...] = ()
+
+
+_ONE_DURATION = re.compile(r"(?<![\dx×])(\d+)\s*(?:min|mins|minutes)\b", re.I)
+_ONE_DISTANCE = re.compile(r"(?<![\dx×])(\d+(?:\.\d+)?)\s*(?:km|k)\b", re.I)
+_STRUCTURED = ("intervals", "tempo")      # the detail is a structure, not one figure: pushed open, detail in the name
+
+
+def run_spec(kind: str, detail: str) -> dict:
+    """A session on an agreed week -> the simplest watch workout Python can
+    stand behind: one run step, timed or measured when the detail names
+    exactly ONE figure, open (press lap) otherwise; the detail rides as the
+    note. No judgment here — structure is the coach's, through push_to_watch."""
+    kind = (kind or "run").strip().lower()
+    text = " ".join(str(detail or "").split())
+    name = (f"{kind.capitalize()} run" + (f" — {text}" if text else ""))[:80]
+    step: dict = {"kind": "run"}
+    if kind not in _STRUCTURED:
+        minutes, kms = _ONE_DURATION.findall(text), _ONE_DISTANCE.findall(text)
+        if len(minutes) == 1 and not kms:
+            step["duration"] = f"{int(minutes[0])}min"
+        elif len(kms) == 1 and not minutes:
+            step["distance"] = f"{float(kms[0]):g}km"
+    if text:
+        step["note"] = text
+    return {"name": name, "steps": [step]}
+
+
 class MoveService:
     def __init__(
         self,
@@ -923,6 +957,36 @@ class MoveService:
         return workout, placed
 
     # -- push a structured workout to the watch (the executive-function win) ----
+
+    @property
+    def watch_wired(self) -> bool:
+        return self._garmin_push is not None
+
+    def push_week_to_watch(self, user_id: UUID, week: list, *, today: date) -> WeekPush | None:
+        """Their press on a week sends its RUNS to the watch (docs/COACHING.md:
+        click go). Runs only — strength is their trainer's, rest is rest — and
+        only days from today on. One day failing does not stop the next; the
+        caller says which went. None when no watch is wired."""
+        if self._garmin_push is None:
+            return None
+        pushed, failed = [], []
+        for session in week:
+            if not isinstance(session, dict) or str(session.get("type", "")).lower() not in _RUN_TYPES:
+                continue
+            try:
+                day = date.fromisoformat(str(session.get("date")))
+            except ValueError:
+                continue
+            if day < today:
+                continue
+            spec = run_spec(str(session.get("type")), str(session.get("detail") or ""))
+            try:
+                self.push_workout_to_watch(user_id, spec, day)
+                pushed.append((day, spec["name"]))
+            except Exception as problem:
+                _log.warning("push on press: %s not pushed", day, exc_info=True)
+                failed.append((day, str(problem)))
+        return WeekPush(tuple(pushed), tuple(failed))
 
     def push_workout_to_watch(self, user_id: UUID, spec: dict, on_date: date) -> "WatchPush":
         """Build a Garmin workout from the coach's spec and schedule it on on_date.

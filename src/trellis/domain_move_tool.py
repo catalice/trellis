@@ -26,7 +26,7 @@ from trellis.core_actions import (
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
 from trellis.domain_move_service import (
     AmbiguousWorkout, BadSource, MalformedProposal, NoSuchEntry, NoSuchProposal,
-    NoSuchWorkout, ProposalNotOpen, whole_session_pace,
+    NoSuchWorkout, ProposalNotOpen, _RUN_TYPES, whole_session_pace,
 )
 
 _log = logging.getLogger(__name__)
@@ -93,7 +93,8 @@ MOVE_UPDATE_TOOL: dict = {
         "is HELD as a proposal; nothing is stored. Trellis sends it to them as its own message, built from the "
         "record, with your reasoning on it and Store this / Change it buttons. Only their press stores it; you "
         "cannot. Your reply IS sent beside it: answer what they said, and don't call it settled. The plan you send "
-        "is the prescription — exact sessions, durations, distances. Once stored, days MERGE by date (days not "
+        "is the prescription — exact sessions, durations, distances; on their press its runs go to the watch as "
+        "simple timed or open runs (structure: push_to_watch). Once stored, days MERGE by date (days not "
         "sent survive; nothing is removed unless replace_week=true). "
         "what=athlete: one thing you now hold about them, with how you know it. A correction is a new entry "
         "that replaces the old one — nothing is edited in place. "
@@ -218,6 +219,8 @@ PUSH_TO_WATCH_TOOL: dict = {
     "name": "push_to_watch",
     "description": (
         "Put a structured workout on their Garmin watch for a date. Their watch: agree first. "
+        "The runs of a stored week are already on it from their press, as simple timed or open runs — reach "
+        "for this to give one structure (intervals, a progression run) or for a one-off. "
         "Pushing again for the same date and name replaces that day's workout; other days are never touched."
     ),
     "input_schema": {
@@ -501,9 +504,10 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
     )
 
 
-def render_proposal(proposal) -> str:
+def render_proposal(proposal, *, to_watch: bool = False) -> str:
     """The proposal as the PERSON sees it — built from the record, so what they
-    press Store under is what is held, and what is held is what gets stored."""
+    press Store under is what is held, and what is held is what gets stored.
+    `to_watch`: a watch is wired, so the card says the press sends the runs."""
     if proposal.kind == "direction":
         return "\n".join(["Proposed — not agreed yet:", *_direction_lines(proposal.plan.get("direction")),
                           "(Your training week is not changed by this.)"])
@@ -518,6 +522,8 @@ def render_proposal(proposal) -> str:
         lines.append(f"{day.strftime('%a %-d %b')} — {session.get('type', 'session')}" + (f": {detail}" if detail else ""))
     if proposal.replace_week:
         lines.append("(This replaces the whole stored week.)")
+    if to_watch and any(str(s.get("type", "")).lower() in _RUN_TYPES for s in proposal.plan.get("week", []) if isinstance(s, dict)):
+        lines.append("(Store this sends the runs to your watch.)")
     return "\n".join(lines)
 
 
@@ -533,7 +539,7 @@ class PlanDecisions:
         self._history = history
 
     def waiting(self, user_id: UUID) -> list[Decision]:
-        return [Decision(ref=proposal.id, text=render_proposal(proposal), buttons=(
+        return [Decision(ref=proposal.id, text=render_proposal(proposal, to_watch=self._move.watch_wired), buttons=(
             ("Store this", f"{self.PREFIX}:store:{proposal.id}"), ("Change it", f"{self.PREFIX}:change:{proposal.id}")))
             for proposal in self._move.undelivered_proposals(user_id)]
 
@@ -590,6 +596,21 @@ class PlanDecisions:
         except ProposalNotOpen as state:
             return refused(f"That proposal is {state}, so it wasn't stored again. Nothing was changed.")
         stored = done("Stored, exactly as shown:\n" + "\n".join(render_proposal(proposal).splitlines()[1:]))
+        if proposal.kind == "week":
+            # Click go: the runs of the stored week go to the watch in the same
+            # press. The week is stored whatever the watch says; the record says
+            # which days are on it and which are not.
+            sent = self._move.push_week_to_watch(user_id, proposal.plan.get("week") or [],
+                                                 today=now.astimezone(self._move.timezone).date())
+            if sent is None:
+                return stored
+            lines = []
+            if sent.pushed:
+                lines.append("On your watch: " + " · ".join(f"{d.strftime('%a %-d %b')} {n}" for d, n in sent.pushed))
+            if sent.failed:
+                lines.append("Not on your watch: " + " · ".join(f"{d.strftime('%a %-d %b')} ({why})" for d, why in sent.failed))
+            text = str(stored) + ("\n" + "\n".join(lines) if lines else "")
+            return partial(text) if sent.failed else done(text)
         if proposal.kind == "direction":
             agreed = (self._move.get_plan(user_id).plan.get("direction") or {})
             if agreed.get("review_reminder_id"):

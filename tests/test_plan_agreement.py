@@ -428,3 +428,98 @@ class TestWhatWasAgreedOutlivesTheConversation:
         assert "replaces the whole stored week" not in render_proposal(held)
         _press(decisions, user, "store", held)
         assert _stored(move, user) == WEEK["week"]
+
+
+class TestThePressSendsTheRunsToTheWatch:
+    """docs/COACHING.md — click go. Their press on a week puts its RUNS on the
+    watch in the same press: runs only (strength is their trainer's, rest is
+    rest), from today on, as simple timed or open runs Python can stand
+    behind. The week is stored whatever the watch says; the record says which
+    days went and which did not."""
+
+    class _Port:
+        def __init__(self, *, down: bool = False) -> None:
+            self.library, self.scheduled, self._n, self.down = {}, {}, 0, down
+
+        def push_workout(self, user_id, workout_json):
+            if self.down:
+                raise ConnectionError("garmin down")
+            self._n += 1
+            self.library[f"w{self._n}"] = workout_json
+            return f"w{self._n}"
+
+        def schedule_workout(self, user_id, workout_id, on_date):
+            self.scheduled[workout_id] = on_date
+
+        def list_workouts(self, user_id, *, limit=30):
+            return []
+
+        def delete_workout(self, user_id, workout_id):
+            self.library.pop(workout_id, None)
+            self.scheduled.pop(workout_id, None)
+
+    MIXED = {"week": [*WEEK["week"],
+                      {"date": "2026-03-10", "type": "strength", "detail": "with the trainer"},
+                      {"date": "2026-03-12", "type": "rest", "detail": ""}]}
+
+    def _app(self, pg_database, pg_user, port):
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _Goals(), TZ, garmin_push=port)
+        return move, PlanDecisions(move, action_log=lambda uid: PostgresActionLog(pg_database, uid))
+
+    def test_the_runs_go_to_the_watch_and_strength_and_rest_do_not(self, pg_database, pg_user):
+        from datetime import date
+        port = self._Port()
+        move, decisions = self._app(pg_database, pg_user, port)
+        held = _propose(move, pg_user, plan=self.MIXED)
+        text = _press(decisions, pg_user, "store", held)
+        assert text.startswith("Stored, exactly as shown:")
+        assert sorted(port.scheduled.values()) == [date(2026, 3, 9), date(2026, 3, 11), date(2026, 3, 13), date(2026, 3, 15)]
+        assert {w["workoutName"] for w in port.library.values()} == {
+            "Easy run — 30min", "Intervals run — 4x4min", "Easy run — 35min", "Long run — 90min"}
+        assert ("On your watch: Mon 9 Mar Easy run — 30min · Wed 11 Mar Intervals run — 4x4min · "
+                "Fri 13 Mar Easy run — 35min · Sun 15 Mar Long run — 90min") in text
+        assert len(_stored(move, pg_user)) == 6
+
+    def test_past_days_are_not_scheduled(self, pg_database, pg_user):
+        from datetime import date
+        port = self._Port()
+        move, decisions = self._app(pg_database, pg_user, port)
+        held = _propose(move, pg_user)
+        _press(decisions, pg_user, "store", held, at=datetime(2026, 3, 12, 8, 0, tzinfo=timezone.utc))   # Thursday
+        assert sorted(port.scheduled.values()) == [date(2026, 3, 13), date(2026, 3, 15)]
+
+    def test_the_watch_being_down_does_not_stop_the_store_and_the_record_says_so(self, pg_database, pg_user):
+        move, decisions = self._app(pg_database, pg_user, self._Port(down=True))
+        held = _propose(move, pg_user)
+        pressed = decisions.decide(pg_user, f"plan:store:{held.id}", T2)
+        assert pressed.text.startswith("Stored, exactly as shown:")
+        assert "Not on your watch: Mon 9 Mar (garmin down)" in pressed.text
+        assert not pressed.buttons_stay                                   # the week IS stored; nothing to press again
+        assert len(_stored(move, pg_user)) == 4
+        with pg_database.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT status FROM action_log WHERE user_id = %s AND tool = 'plan_decision'", (pg_user,))
+            assert [row[0] for row in cur.fetchall()] == ["partial"]
+
+    def test_the_card_says_so_only_when_a_watch_is_wired(self, app, pg_database, pg_user):
+        move, decisions, user, _ = app                                     # no watch
+        held = _propose(move, user)
+        (card,) = decisions.waiting(user)
+        assert "watch" not in card.text
+        _, with_watch = self._app(pg_database, pg_user, self._Port())
+        (card,) = with_watch.waiting(user)
+        assert card.text.splitlines()[-1] == "(Store this sends the runs to your watch.)"
+        assert held.id == card.ref
+
+    @pytest.mark.parametrize("kind, detail, step", [
+        ("easy", "30min conversational", {"kind": "run", "duration": "30min", "note": "30min conversational"}),
+        ("long", "10km easy", {"kind": "run", "distance": "10km", "note": "10km easy"}),
+        ("intervals", "4x4min hard, 2min jog", {"kind": "run", "note": "4x4min hard, 2min jog"}),
+        ("tempo", "20min at threshold", {"kind": "run", "note": "20min at threshold"}),
+        ("easy", "20min, then 10min of strides", {"kind": "run", "note": "20min, then 10min of strides"}),
+        ("easy", "", {"kind": "run"}),
+    ])
+    def test_the_run_is_timed_only_when_the_detail_names_one_figure(self, kind, detail, step):
+        from trellis.domain_move_service import build_garmin_workout, run_spec
+        spec = run_spec(kind, detail)
+        assert spec["steps"] == [step]
+        build_garmin_workout(spec)                                         # valid by construction

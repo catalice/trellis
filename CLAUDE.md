@@ -309,7 +309,13 @@ prose beside it is not checked against it (a filter on wording was tried and
 ordinary phrasing beat it; silencing the prose was tried and read as a form —
 `docs/COACHING.md`). An unanswered proposal stays in Move context and the
 snapshot. Cost, accepted: a change they dictate also takes one press — the week
-is what lands on the watch, so they see it first.
+is what lands on the watch, so they see it first. **Click go:** the press sends
+the week's RUNS to the watch in the same press (`MoveService.push_week_to_watch`)
+— runs only (strength is their trainer's), days from today on, each the simplest
+run Python can stand behind (`run_spec`: timed or measured when the detail names
+exactly one figure, open otherwise; the detail rides as the note). Structure is
+the coach's, through `push_to_watch`. The week is stored whatever the watch says;
+a day that could not go is named and the press is recorded as partial.
 
 **What it reads cross-cutting (never owns):**
 - Goals — from Focus's goals table, filtered by training label
