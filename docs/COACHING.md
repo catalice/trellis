@@ -1,0 +1,163 @@
+# Coaching — what Move is for, and how little it needs
+
+Agreed 14 Oct 2026, after reading the `move/athlete-and-strategy` branch as coaching.
+Built on `move/less-machinery`. The test for every line of it:
+
+> **How little machinery does Trellis need to understand you, coach you, and
+> remember what it learns?**
+
+---
+
+## What the coach is for
+
+The user is a person with a life around the running: work, other training they
+keep, a body and a mind that run a particular way, goals that are sometimes a
+race and sometimes a feeling. The old coach left them driving — why this run,
+why these days — until there was no point having it. The coach's job is to
+**decide and commit**, with their life as the constraint, so they don't have to
+think. Click go and it goes. Like a plan app, but one that knows them.
+
+Four behaviours a person would notice:
+
+1. **The coach drives.** It proposes the week unasked. They press. They speak
+   up when they have a view; otherwise they don't have to.
+2. **The plan exists ahead of time.** A block to the goal is the skeleton;
+   this week is its current slice, filled from what actually happened.
+3. **Their life is the constraint, not the interruption.** Fixed sessions,
+   work weeks, heat, cycle, energy: planned around by default, moved when life
+   moves, never re-asked.
+4. **It tells the truth about the trend, kindly.** Going backwards is said
+   plainly, and answered with a plan that turns it — the dial is load, the
+   goal stays until the arithmetic says otherwise, and then it says so early.
+
+---
+
+## What was learned on the first branch
+
+The coaching judgment became the model's — real. But every shortfall seen in a
+real-model run was answered with a Python guard: a reply form, a claim regex,
+prerequisite refusals, word caps, prose silenced beside a card. Together they
+made the coach speak like a form and end turns in "Not done" clutter — the
+robotic feel, reintroduced by the output assembly.
+
+Both big guards were patches over one hole: **the conversation window closes
+and the coach's thinking goes with it.** The athlete record and the
+assessment are the real fix — the coach's understanding, kept outside the
+window. Once those exist, the question form and the review record are
+scaffolding around a hole already filled.
+
+---
+
+## The shape
+
+**Block.** A skeleton to the goal, pressed once, revised when life or the
+record says. It is the existing *direction*: the approach, why it fits, what
+the weeks stress, the progression (from, to, step, rebuild weeks, taper weeks)
+that Python counts against the goal date, and the revisit date. One thing,
+one press. Nothing new is stored.
+
+**Week.** Proposed by the coach, unasked, at a time the user sets, from the
+block, the record and their life. Pressed. On the press its running sessions
+go to the watch. When life moves mid-week — a late night, a trip, a sore
+calf — the coach reconsiders the rest of the week, that turn, and proposes
+the change; a missed session is not a debt to move. Its "why" carries last
+week's reading — *that line is the review*: the stored week beside the watch
+record is the data; the why is the coach's reading of it.
+
+**Goal.** A race with a date, or a feeling. A feeling becomes, in
+conversation, a milestone the coach proposes with an achievable date, pressed
+as the block's end. Behind the arithmetic, the coach proposes a new date on
+the next card. A target weeks away is provisional and says what it rests on.
+Carrying on after a goal is a maintenance block with a horizon.
+
+**The wake-up.** A check-in reminder in the user's own words: *"Sunday six:
+ask what my week holds, then propose."* The coach wakes, asks the one question
+worth asking each week, and proposes from the answer. No machinery; the
+reminder kind already does this.
+
+**Athlete record.** Kept: one thing per entry, with how it is known (said,
+read, hypothesis), superseded never edited. It is the coach's memory of the
+runner. The entries that affect the rest of them belong in the brain —
+profile and preferences — where every house sees them. Move reads the brain;
+it never grows a second one.
+
+**Assessment.** Kept: the coach's standing view — capability, limiter, why the
+approach fits, what is unknown. Revised when the record says, not after every
+run. "Unknown" entries are where a question lives when it must survive the
+window; the coach decides rather than asks whenever it can.
+
+---
+
+## The save rule, every house
+
+Whose idea was it?
+
+- **They said it** — a task, a reminder, a note on a run, a mood, a fact about
+  themselves, a change to the week they dictated: **saved at once**. A `✓ …`
+  line rendered from the record follows the reply, so the save is visible and
+  a wrong one is corrected in the next message.
+- **Trellis proposed it** — a week, a block, a date for a goal, a standing
+  rule it inferred about them: **their press**. It reaches them as its own
+  card, rendered from the record, with buttons. Only the press stores it.
+
+The week is the one exception that always takes a card, even when they
+dictated it: it is what goes to the watch, so they see exactly what will land
+there before it does. The coach's own assessment is its view, not an
+agreement, and is revised without a press.
+
+The model's prose is sent as written beside either. The ✓ line and the card
+are Python's; the reply is the coach's.
+
+---
+
+## Kept, gone, added
+
+**Kept:** press-to-store for week and block · athlete record with basis ·
+assessment · decisions read · capability marks and background · progression
+arithmetic and time-to-goal · `[activity:<id>]` on history lines · ✓ lines.
+
+**Gone:** the reply contract (`what=reply`) · the held-questions machinery
+(`what=question`, `coach_questions`) · the review record and gate
+(`what=review`, `coaching_reviews`, `ReviewFirst`) · `AssessFirst` ·
+word-cap refusals on coach fields · the claim regex (`unbacked_claims`) ·
+prose silenced beside a week (`OnlyVersion` for plans; `Beside` stays).
+
+**Added:** the press on a week pushes its running sessions to the watch.
+One line of guidance: the coach proposes the date, the week, the block —
+it does not wait to be asked.
+
+---
+
+## What this costs, honestly
+
+Without the guards the coach can again say "saved" when it did not. The
+defence that stays is the record itself: ✓ lines beside every reply, the
+proposal card rendered from the row, the record in context. A bad turn is a
+bad turn, visible as one. Whether that is enough is measured in
+`docs/evaluations/`, not assumed.
+
+The memory is a working theory: the stores exist, the continuity tests span a
+closed window. Open thread for later: the record's "how is this known" is
+something the brain's own memory lacks.
+
+---
+
+## Order of work
+
+1. Write this page. Cut `move/less-machinery`.
+2. Subtract: one commit, the "gone" list, with its tests. Scripted suite green.
+3. Add the push-on-press and the one guidance line.
+4. Measure: `move_update` kinds and fields, schema tokens per turn, Move file
+   sizes against `main`.
+5. One small real-model run against the four behaviours above. Then decide.
+
+---
+
+## Beyond this page, recorded so it is not lost
+
+**Writes without a turn.** A short, unambiguous save should not cost a model
+call: `/task buy milk` saves through the task repo directly; `/reminders`
+offers buttons for the time. Brain dumps and anything that needs reading stay
+with the model. Precedent: a button press is already decided in Python with
+no turn. Its own small change, after this one, with a line in CLAUDE.md on
+when a message gets a model and when it does not.
