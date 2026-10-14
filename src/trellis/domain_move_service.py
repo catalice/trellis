@@ -15,7 +15,7 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from trellis.domain_move_models import (
-    AthleteEntry, Background, CoachQuestion, CoachingReview, DayView, Logbook, Marks, MonthTotal, PendingNote,
+    AthleteEntry, Background, DayView, Logbook, Marks, MonthTotal, PendingNote,
     PlanProposal, RunLog, SportTotal, TrainingPlan, WeekTotal,
 )
 from trellis.domain_move_repo import TrainingRepository
@@ -73,36 +73,12 @@ class MalformedProposal(ValueError):
     """It could not be stored as shown."""
 
 
-class TooLongText(ValueError):
-    """Over the word cap. Refused, never trimmed — the model rewrites."""
-    def __init__(self, what: str, words: int, limit: int) -> None:
-        super().__init__(f"{what} is {words} words; the limit is {limit}")
-        self.what, self.words, self.limit = what, words, limit
-
-
 class NoSuchEntry(LookupError):
     """No live athlete entry with that id for this person."""
 
 
 class BadSource(ValueError):
     """A 'read' entry names no record Trellis holds."""
-
-
-class NoSuchQuestion(LookupError):
-    """No question with that id for this person."""
-
-
-class ReviewFirst(ValueError):
-    """A week beyond a completed stored week is proposed before that week was reviewed."""
-    def __init__(self, first: date, last: date) -> None:
-        super().__init__(f"the stored week {first.isoformat()} to {last.isoformat()} has finished and has not been "
-                         f"reviewed — review it first (what=review since={first.isoformat()} until={last.isoformat()}; "
-                         "missing data and uncertainty are honest entries), then propose")
-        self.first, self.last = first, last
-
-
-class AssessFirst(ValueError):
-    """A strategy is proposed before any assessment is kept."""
 
 
 @dataclass(frozen=True)
@@ -144,14 +120,8 @@ class NoSuchWorkout(LookupError):
         self.sport, self.that_day = sport, that_day
 
 
-_TOPIC_WORDS = 6         # an entry's label
-_ENTRY_WORDS = 30        # one athlete entry; a longer one is two
-_REASONING_WORDS = 80    # why this week, on the card
-_QUESTION_WORDS = 30     # the need, and the why, each
-_ASSESSMENT_WORDS = 60   # each part of the assessment
-_REVIEW_WORDS = 60       # each part of a review
+_TOPIC_WORDS = 6         # an entry's label, when none is given: its own first words
 _DECISIONS_SHOWN = 6     # agreed weeks, agreed directions, reviews — each
-_AGREED_WEEKS_READ = 200 # approved weeks searched for what a stretch had planned — years of them
 _SOURCE_READ_WITHIN = timedelta(minutes=30)   # a source cited on a direction was read this recently
 _REVIEW_HOUR = 9         # a review check-in wakes at this hour, their clock
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
@@ -182,18 +152,11 @@ def _of_its_kind(proposal: PlanProposal) -> dict:
     return {k: v for k, v in proposal.plan.items() if k != "direction"}
 
 
-def _words(text: str) -> int:
-    return len(str(text).split())
-
-
-def _capped(what: str, text: Any, limit: int) -> str | None:
-    """The text, stripped; None when empty; TooLongText over the cap."""
+def _text(text: Any) -> str | None:
+    """The text, stripped; None when empty. No cap: what the coach writes is
+    the coach's; only always-loaded slots are shaped by Python."""
     cleaned = str(text or "").strip()
-    if not cleaned:
-        return None
-    if _words(cleaned) > limit:
-        raise TooLongText(what, _words(cleaned), limit)
-    return cleaned
+    return cleaned or None
 
 
 def _weeks_or_none(raw: Any, what: str) -> int | None:
@@ -411,7 +374,7 @@ class MoveService:
         checks the reasoning against the sessions — the sessions are the
         prescription; the reasoning is why."""
         week = plan.get("week") or []
-        why = _capped("reasoning", reasoning, _REASONING_WORDS)
+        why = _text(reasoning)
         if week and why is None:
             raise MalformedProposal("a week needs its reasoning — why this week, for them, on the card")
         seen: set[str] = set()
@@ -427,15 +390,6 @@ class MoveService:
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
         today = now.astimezone(self._tz).date()
-        if seen:
-            # Progressing past a finished week means that week was reviewed: the
-            # review is part of planning the next, not a separate chore.
-            unreviewed = self._finished_week_unreviewed(user_id, today, proposed=sorted(seen))
-            if unreviewed is not None:
-                raise ReviewFirst(*unreviewed)
-        if direction is not None and self.assessment(user_id) is None:
-            raise AssessFirst("no assessment is kept — keep one first (what=assessment: capability, limiter, fit, "
-                              "what is unknown, with its evidence), then propose the direction")
         if direction is not None:
             # A source cited on a strategy was READ this turn, or it is not cited:
             # the action log is the witness.
@@ -644,11 +598,11 @@ class MoveService:
                      because: str | None = None) -> AthleteEntry:
         if basis not in _BASES:
             raise ValueError(f"basis must be one of {', '.join(_BASES)}")
-        entry_text = _capped("text", text, _ENTRY_WORDS)
+        entry_text = _text(text)
         if entry_text is None:
             raise ValueError("text is needed — the one thing you now hold")
         # No topic sent: the entry's own first words label it (the model left it out in evaluation).
-        topic_text = _capped("topic", topic, _TOPIC_WORDS) or " ".join(entry_text.split()[:_TOPIC_WORDS])
+        topic_text = _text(topic) or " ".join(entry_text.split()[:_TOPIC_WORDS])
         ref = str(source or "").strip() or None
         if basis == "read" and ref is None:
             raise BadSource("a 'read' entry names the record it was read from: activity:<id>, "
@@ -663,7 +617,7 @@ class MoveService:
         entry = AthleteEntry(
             id=uuid4(), user_id=user_id, basis=basis, topic=topic_text, text=entry_text,
             noted_on=now.astimezone(self._tz).date(), created_at=now, source=ref, evidence=evidence,
-            supersedes=replaces, because=_capped("because", because, _ENTRY_WORDS) if replaces else None,
+            supersedes=replaces, because=_text(because) if replaces else None,
         )
         try:
             self._repo.save_entry(entry)
@@ -673,7 +627,7 @@ class MoveService:
         return self._repo.get_entry(user_id, entry.id) or entry
 
     def retire_entry(self, user_id: UUID, entry_id: UUID, *, because: str | None, now: datetime) -> AthleteEntry:
-        if not self._repo.resolve_entry(user_id, entry_id, "retired", _capped("because", because, _ENTRY_WORDS), now):
+        if not self._repo.resolve_entry(user_id, entry_id, "retired", _text(because), now):
             raise NoSuchEntry(str(entry_id))
         self._project_plan(user_id)
         return self._repo.get_entry(user_id, entry_id)
@@ -707,10 +661,10 @@ class MoveService:
 
     def assess(self, user_id: UUID, *, capability: str, limiter: str, fit: str, now: datetime,
                uncertain: str | None = None, evidence: str | None = None) -> dict:
-        parts = {"capability": _capped("capability", capability, _ASSESSMENT_WORDS),
-                 "limiter": _capped("limiter", limiter, _ASSESSMENT_WORDS),
-                 "fit": _capped("fit", fit, _ASSESSMENT_WORDS),
-                 "uncertain": _capped("uncertain", uncertain, _ASSESSMENT_WORDS)}
+        parts = {"capability": _text(capability),
+                 "limiter": _text(limiter),
+                 "fit": _text(fit),
+                 "uncertain": _text(uncertain)}
         if not all(parts[k] for k in ("capability", "limiter", "fit")):
             raise ValueError("an assessment needs capability, limiter and fit")
         refs = str(evidence or "").strip() or None
@@ -731,186 +685,13 @@ class MoveService:
         plan = self._repo.get(user_id)
         return (plan.plan.get("assessment") if plan and plan.plan else None) or None
 
-    # -- the review: what was meant, what happened, what it means ---------------------
-
-    def review(self, user_id: UUID, *, first: date, last: date, intended: str, decision: str, now: datetime,
-               experienced: str | None = None, supports: str | None = None, contradicts: str | None = None,
-               uncertain: str | None = None) -> CoachingReview:
-        """What happened is Python's: the sessions stored for those days beside
-        what the watch recorded, every sport, and their words on it."""
-        if last < first:
-            raise ValueError("the stretch ends before it starts")
-        meant, decided = _capped("intended", intended, _REVIEW_WORDS), _capped("decision", decision, _REVIEW_WORDS)
-        if meant is None or decided is None:
-            raise ValueError("a review needs what the stretch was for, and what was decided — nothing is a decision too")
-        review = CoachingReview(
-            id=uuid4(), user_id=user_id, first_day=first, last_day=last, intended=meant,
-            record=self._record_of(user_id, first, last, now=now), decision=decided, created_at=now,
-            experienced=_capped("experienced", experienced, _REVIEW_WORDS),
-            supports=_capped("supports", supports, _REVIEW_WORDS),
-            contradicts=_capped("contradicts", contradicts, _REVIEW_WORDS),
-            uncertain=_capped("uncertain", uncertain, _REVIEW_WORDS))
-        self._repo.save_review(review)
-        return review
-
-    def assessment_older_than_review(self, user_id: UUID) -> bool:
-        """Whether the latest review was kept after the assessment was last
-        revised — evidence has been read that the standing reading predates."""
-        made = self.assessment(user_id)
-        latest = self._repo.reviews(user_id, limit=1)
-        if not made or not latest:
-            return False
-        return date.fromisoformat(made["updated_on"]) < latest[0].created_at.astimezone(self._tz).date()
-
-    def _record_of(self, user_id: UUID, first: date, last: date, *, now: datetime) -> str:
-        """Planned beside recorded, day by day, for a stretch — computed, never written by the model."""
-        planned = self._planned_between(user_id, first, last)
-        book = self.logbook(user_id, now=now, first=first, last=last)
-        done_by_day: dict[str, list[RunLog]] = {}
-        for w in book.workouts:
-            done_by_day.setdefault(w.ran_on.isoformat(), []).append(w)
-        lines = []
-        day = first
-        while day <= last:
-            key = day.isoformat()
-            plan = planned.get(key)
-            done = done_by_day.get(key, [])
-            if plan or done:
-                meant = f"planned {plan.get('type', 'session')}" + (f" ({plan.get('detail')})" if plan and plan.get("detail") else "") if plan else "nothing planned"
-                did = "; ".join(
-                    (w.activity_type or "activity") + (f" {w.distance_km:g}km" if w.distance_km is not None else "")
-                    + (f" {w.duration_min:g}min" if w.duration_min is not None else "")
-                    + (f" HR {w.avg_hr}" if w.avg_hr is not None else "")
-                    + (f" — their words: {w.user_note}" if w.user_note else "") for w in done) or "nothing recorded"
-                lines.append(f"{day.strftime('%a %-d %b')}: {meant}; {did}")
-            day += timedelta(days=1)
-        totals = "; ".join(f"{t.sport}: {t.sessions} session(s)" + (f", {t.distance_km:g}km" if t.distance_km is not None else "")
-                           + (f", {t.minutes:g}min" if t.minutes is not None else "") for t in book.totals)
-        return "\n".join(lines + [f"Totals {first.isoformat()} to {last.isoformat()}: {totals or 'nothing recorded'}"])
-
-    def _finished_week_unreviewed(self, user_id: UUID, today: date, *, proposed: list[str]) -> tuple[date, date] | None:
-        """The stored week's span when it has wholly passed, the proposal lies
-        beyond it, and no review covers it. None otherwise."""
-        stored = sorted(str(x.get("date")) for x in self.week_sessions(user_id) if x.get("date"))
-        if not stored:
-            return None
-        first, last = date.fromisoformat(stored[0]), date.fromisoformat(stored[-1])
-        if last >= today or proposed[0] <= last.isoformat():
-            return None                                   # still running, or a change inside it
-        for review in self._repo.reviews(user_id, limit=_DECISIONS_SHOWN * 4):
-            if review.first_day <= first and review.last_day >= last:
-                return None
-        return first, last
-
-    def _planned_between(self, user_id: UUID, first: date, last: date) -> dict[str, dict]:
-        """What was PLANNED for each day of a stretch: the latest agreed version
-        of that day across every approved week (revisions included), so a week
-        replaced since is still the week that was agreed for those days. Days no
-        approval covers fall back to the stored week (a seeded plan)."""
-        planned: dict[str, dict] = {}
-        for agreed in self._repo.agreed_proposals(user_id, limit=_AGREED_WEEKS_READ):
-            if agreed.kind != "week":
-                continue
-            for session in agreed.plan.get("week") or []:
-                day = str(session.get("date") if isinstance(session, dict) else "")
-                if day and first.isoformat() <= day <= last.isoformat() and day not in planned:
-                    planned[day] = session
-        for session in self.week_sessions(user_id):
-            day = str(session.get("date") or "")
-            if day and first.isoformat() <= day <= last.isoformat() and day not in planned:
-                planned[day] = session
-        return planned
-
-    def reviews(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> list[CoachingReview]:
-        return self._repo.reviews(user_id, limit=limit)
-
-    def decisions(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> tuple[list[PlanProposal], list[PlanProposal], list[CoachingReview]]:
-        """What they agreed and what was concluded: agreed weeks with their
-        reasoning, agreed directions, reviews — newest first, each to a limit."""
+    def decisions(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> tuple[list[PlanProposal], list[PlanProposal]]:
+        """What they agreed: weeks with their reasoning, directions — newest
+        first, each to a limit."""
         agreed = self._repo.agreed_proposals(user_id, limit=limit * 2)
         weeks = [p for p in agreed if p.kind == "week"][:limit]
         directions = [p for p in agreed if p.kind == "direction"][:limit]
-        return weeks, directions, self._repo.reviews(user_id, limit=limit)
-
-    # -- what the coach still needs to know -------------------------------------
-
-    @staticmethod
-    def question_text(need: str, why: str) -> tuple[str, str]:
-        """What a question may be held as — checked without writing, so a batch
-        can be refused whole before any of it is kept."""
-        need_text, why_text = _capped("need", need, _QUESTION_WORDS), _capped("why", why, _QUESTION_WORDS)
-        if need_text is None or why_text is None:
-            raise ValueError("a question needs what is needed, and why it matters")
-        return need_text, why_text
-
-    def hold_question(self, user_id: UUID, *, need: str, why: str, now: datetime,
-                      asked: bool = False) -> CoachQuestion:
-        need_text, why_text = self.question_text(need, why)
-        today = now.astimezone(self._tz).date()
-        return self._repo.save_question(CoachQuestion(
-            id=uuid4(), user_id=user_id, need=need_text, why=why_text, status="asked" if asked else "open",
-            created_at=now, updated_at=now, asked_on=today if asked else None))
-
-    def question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None:
-        return self._repo.get_question(user_id, question_id)
-
-    def questions(self, user_id: UUID, *, live_only: bool = True) -> list[CoachQuestion]:
-        return self._repo.questions(user_id, live_only=live_only)
-
-    def move_question(self, user_id: UUID, question_id: UUID, *, status: str, now: datetime,
-                      resolution: str | None = None, until: date | None = None,
-                      topic: str | None = None, basis: str = "said",
-                      source: str | None = None) -> tuple[CoachQuestion, AthleteEntry | None]:
-        """asked / answered / deferred / dropped / open. An answer is their
-        words read by the coach — a 'said' entry — or, when the record settled
-        it rather than they did, a 'read' entry with its source: the provenance
-        is never their words when it wasn't. Linked, and the question resolved,
-        in ONE transaction. The same answer again changes nothing (a retry). A
-        different answer supersedes the earlier one, with why: never two live."""
-        found = self._repo.get_question(user_id, question_id)
-        if found is None:
-            raise NoSuchQuestion(str(question_id))
-        if status not in ("open", "asked", "answered", "deferred", "dropped"):
-            raise ValueError("status must be open, asked, answered, deferred or dropped")
-        today = now.astimezone(self._tz).date()
-        said = _capped("resolution", resolution, _ENTRY_WORDS)
-        if status == "deferred" and until is None:
-            raise ValueError("deferred needs until — the day to raise it again")
-        if status != "answered":
-            moved = CoachQuestion(
-                id=found.id, user_id=user_id, need=found.need, why=found.why, status=status,
-                created_at=found.created_at, updated_at=now,
-                asked_on=today if status == "asked" else found.asked_on,
-                until=until if status == "deferred" else None,
-                resolution=said if status in ("deferred", "dropped") else None,
-                entry_id=found.entry_id)
-            return self._repo.save_question(moved), None
-        if said is None:
-            raise ValueError("answered needs resolution — their answer, as you read it")
-        if basis not in ("said", "read"):
-            raise ValueError("an answer is said (their words) or read (settled by a record, with source)")
-        evidence = None
-        if basis == "read":
-            if not str(source or "").strip():
-                raise BadSource("an answer settled by the record names it: source=activity:<id>, health:<date>, entry:<id>")
-            evidence = self._evidence_for(user_id, str(source))
-        previous = self._repo.get_entry(user_id, found.entry_id) if found.entry_id else None
-        if found.status == "answered" and previous is not None and previous.status == "live" and previous.text == said:
-            return found, previous                                  # the same answer again: nothing to do
-        # No topic given: the question's need, cut to a label. The whole need stays on the question.
-        label = _capped("topic", topic, _TOPIC_WORDS) or " ".join(found.need.split()[:_TOPIC_WORDS])
-        replaces = previous.id if previous is not None and previous.status == "live" else None
-        entry = AthleteEntry(
-            id=uuid4(), user_id=user_id, basis=basis, topic=label, text=said, noted_on=today, created_at=now,
-            source=str(source).strip() if basis == "read" else None, evidence=evidence,
-            supersedes=replaces, because="they answered again" if replaces else None)
-        moved = CoachQuestion(
-            id=found.id, user_id=user_id, need=found.need, why=found.why, status="answered",
-            created_at=found.created_at, updated_at=now, asked_on=found.asked_on, until=None,
-            resolution=said, entry_id=entry.id)
-        self._repo.answer_question(moved, entry)
-        self._project_plan(user_id)
-        return moved, self._repo.get_entry(user_id, entry.id) or entry
+        return weeks, directions
 
     # -- completed runs (the coach plans the next from the last) ---------------
 

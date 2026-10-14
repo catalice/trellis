@@ -256,10 +256,15 @@ Health and wellbeing tracking — the monitoring house (Mind).
 ## The Move house
 
 The running coach — a lean module (Claude + tools; coaching happens in the turn).
+What the coach is FOR, and the test for every line of machinery here, is
+`docs/COACHING.md` (14 Oct 2026): the coach drives, the plan exists ahead of
+time, their life is the constraint, the trend is told kindly. *How little
+machinery does Trellis need to understand you, coach you, and remember what it
+learns?*
 
 **What it owns:**
 - Weekly training plans and sessions (`move_update`, `move_get`)
-- The athlete record, the questions, the assessment and the reviews (`move_update what=athlete|question|assessment|review`, `move_get athlete|decisions`)
+- The athlete record and the assessment (`move_update what=athlete|assessment`, `move_get athlete|decisions`)
 - Garmin activities: push workouts to watch, read recent workouts, on-demand sync
 - Coaching judgment: what kind of week, how much load — Claude's, never hardcoded
 
@@ -267,8 +272,8 @@ The running coach — a lean module (Claude + tools; coaching happens in the tur
 separate runs table — `garmin_activities` holds every sport, and the user's words
 live in its `user_note` column (`move_update what='workout'` appends there). Sync's upsert
 never names that column, so a resync structurally cannot touch their words. Runs
-are a filtered view (`recent_runs`) for baseline math; reviews read every sport
-(`recent_workouts`).
+are a filtered view (`recent_runs`) for baseline math; every sport is read for
+the background (`recent_workouts`).
 
 **Reading the logbook**
 - By date, as far back as the record goes. "The latest N" never reaches a date.
@@ -276,6 +281,7 @@ are a filtered view (`recent_runs`) for baseline math; reviews read every sport
 - One lookup finds a workout by date: `MoveService._workout_on`. Never guessed.
 - A field a read doesn't take is refused by name.
 - Days are cut on the user's clock, in the repository.
+- Every workout line and run_detail ends with `[activity:<id>]`, so evidence can be cited from a read.
 
 **Figures**
 - Python does the sums: per sport, per week, over every workout in the stretch.
@@ -285,6 +291,9 @@ are a filtered view (`recent_runs`) for baseline math; reviews read every sport
 - Whole session = recorded time. Walks in, paused time out.
 - Every recorded type is shown, however short.
 - Nothing says which figure to judge by.
+- Capability marks (longest run, longest lately, biggest week, the last four weeks) ride the Background,
+  and a proposed week carries "Against the record: …" on its card. A week well below the record is
+  visible as one; whether it is right is the coach's to say in the reasoning.
 
 **A change to the week is their decision (migration 032).** Nothing is read
 from their words — two attempts at that were each broken in review. Every
@@ -294,16 +303,19 @@ with Store this / Change it buttons (`PlanDecisions` — the seam any front end
 uses: `waiting`, `delivered`, `decide`). Only their press stores it: that record,
 that revision, once — the plan write and the proposal's resolution are ONE
 transaction — on the action log like any change; when nothing ran, the buttons
-stay. In a turn that proposes, the model's prose is NOT sent
-(`core_actions.OnlyVersion`): prose beside a proposal can't be checked against
-it, so they get a fixed line, what else was done (from the record), and the
-proposal. A filter on wording was tried first and ordinary phrasing beat it. An unanswered proposal stays in
-Move context and the snapshot. Cost, accepted for the trial: a change they
-dictate also takes one press.
+stay. The reply is sent beside the card, as written, with a fixed line saying
+where the record is (`core_actions.Beside`). The card is what is approved; the
+prose beside it is not checked against it (a filter on wording was tried and
+ordinary phrasing beat it; silencing the prose was tried and read as a form —
+`docs/COACHING.md`). An unanswered proposal stays in Move context and the
+snapshot. Cost, accepted: a change they dictate also takes one press — the week
+is what lands on the watch, so they see it first.
 
 **What it reads cross-cutting (never owns):**
 - Goals — from Focus's goals table, filtered by training label
 - Health/readiness — from Sense, to factor into planning
+- Who they are and how their life runs — the brain (profile, life context, preferences). Move reads
+  the brain; it never grows a second one. An athlete entry that affects the rest of them belongs there.
 
 Garmin sync runs two ways: automatically in the background daily, and via the `sync_garmin` tool when Claude judges data is stale for the question at hand.
 
@@ -312,14 +324,27 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Attached when ONE activity fits: that day, that sport if named, started before they spoke.
 - Several fit: it waits, and they are asked. Never guessed.
 
-**What was agreed**
-- A `direction`: what, why, when to look again. Sent the turn they settle, unasked.
-- Its own record and its own buttons (migration 034). A week waiting is not touched by it.
-- Only their press makes it agreed. The day is Python's.
-- The reply is sent beside it (`core_actions.Beside`). A week still replaces the reply.
-- The card is what is approved. The prose beside it is not checked against it.
-- Agreed, proposed and said are told apart in context.
-- It rides every turn, not only Move's.
+**The block: what was agreed (migration 034)**
+- A `direction` is the skeleton to the goal: the approach, why it fits them and the goal, what the
+  weeks stress, what would change it, its `progression`, when to look again. Sent the turn they
+  settle, unasked. Only their press makes it agreed. The day is Python's.
+- Its own record and its own buttons. A week waiting is not touched by it. The reply is sent beside it.
+- A strategy's numbers are Python's to count: the time left to each dated goal rides Move context; a
+  `progression` (from, to, step per week, the goal it is for, rebuild weeks before growth, taper weeks at
+  the end) is counted against the growth window of THAT goal — named, or the only dated one — and refused
+  if it doesn't fit. Rebuild or taper not stated, or the goal unclear: the count rides the card as a
+  count, never as a fit.
+- A goal without a date gets one from the coach: achievable, provisional, re-proposed when the record
+  says. Guidance, not machinery.
+- An agreed revisit date is a scheduled look-again: their press sets a `check_in` reminder that morning
+  (09:00 their clock) through the reminder machinery; a new direction cancels the old one. No machinery
+  wired, or the date past: nothing is set and the record says so. The card says what the press will do.
+- The press stores first; the check-in is cancelled and re-set only after the store commits, and the
+  stored direction is then told its id. A failed store leaves the old strategy and its check-in as they
+  were; a failed reschedule leaves the direction knowing no check-in, and the record says so.
+- A source cited on a direction counts only if `web_search read=` returned its text this turn — the
+  action log is the witness, and its summary of how much was reached rides the card.
+- Agreed, proposed and said are told apart in context. It rides every turn, not only Move's.
 - Not guaranteed: a model can still promise and record nothing. Measured in the evaluations.
 
 **The athlete record (migration 035)**
@@ -327,104 +352,43 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   `read` (names a held record — activity / health day / goal — checked, or refused),
   `hypothesis` (the coach's reading; stays one), `unknown` (the old baseline, carried over).
 - The model cannot label something `recorded`. A read without a record is refused and named a hypothesis.
+- An entry's `source` (read: required; hypothesis: welcome) is summarised by Python into `evidence` —
+  what the record said at the time, beside the text. Existence is checked; support is for the reader.
 - Never edited in place. A correction is a new entry that supersedes, with why. Retired with why.
 - A press on a week or a direction changes nothing here. Tested.
 - Live entries ride Move context (a cut of 20); `move_get athlete` is the whole record, chain and all.
 - Projected to Training/Plan.md under "Athlete".
+- No word caps: what the coach writes here is the coach's. Only always-loaded slots are shaped by Python.
 
-**What the coach still needs to know**
-- `coach_questions`: need, why it would change a decision, open / asked / answered / deferred / dropped.
-- The model decides the questions and reads the answers. Python remembers where each stands,
-  so a gap is not re-opened once the conversation window closes.
-- Answering creates the `said` entry in the same call. Deferred needs a day; due ones resurface.
-- Not a questionnaire: coaching does not wait on every gap.
+**The assessment (migration 036)**
+- The coach's current reading: capability, what limits progress, why the approach fits, what is
+  unknown. `move_update what=assessment`; lives at `plan["assessment"]`, dated by Python, revisable
+  without a press (it is a reading, not an agreement). Its evidence is named and Python keeps what each
+  record said beside it.
+- "Unknown" is where a question lives when it must outlive the conversation window. There is no
+  question table: the coach decides rather than asks, and asks in prose when it must.
 
 **Why, on the card**
-- A week proposal needs its reasoning (under 80 words); refused without. It is rendered on the card
-  above the sessions and stored with the week on their press.
+- A week proposal needs its reasoning; refused without. It is rendered on the card above the sessions
+  and stored with the week on their press.
 - The sessions are the prescription; the reasoning is why. Nothing checks one against the other.
-  A reasoning that names a figure the sessions don't carry is the shape of a contradiction —
-  measured in the evaluations, not enforced.
-- A direction is a strategy: what, why it fits them and the goal, emphasis, reconsider-if, revisit.
-- A strategy's numbers are Python's to count (13 Oct): the time left to each dated goal rides Move
-  context; a direction may carry a `progression` (from, to, step per week, the goal it is for,
-  rebuild weeks before growth, taper weeks at the end). Python counts its weeks against the growth
-  window of THAT goal — named, or the only dated one — and refuses one that doesn't fit. Rebuild or
-  taper not stated, or the goal unclear: the count rides the card as a count, never as a fit.
+- Last week's reading belongs in the why. The stored week beside the watch record is the data; the why
+  is the coach's reading of it. There is no review table.
 - `assessment` is a session type. Whether one is needed, what it would show: the model's call.
 - What a press stores is what its card showed: a direction card stores the direction alone.
-- Answering a question and resolving it is one transaction; the same answer again is a no-op;
-  a different answer supersedes the first, with why.
-
-**The assessment, the review, the decisions (migration 036)**
-- The assessment is the coach's current reading: capability, what limits progress, why the approach
-  fits, what is unknown. `move_update what=assessment`; lives at `plan["assessment"]`, dated by Python,
-  revisable without a press (it is a reading, not an agreement). Its evidence is named and Python keeps
-  what each record said beside it — existence is checked, support is for the reader to see.
-- An athlete entry's `source` (read: required; hypothesis: welcome) is summarised by Python into `evidence`.
-- A review (`move_update what=review`, table `coaching_reviews`): what a stretch was for, how they found
-  it, what it supports / contradicts / leaves open, what was decided. What HAPPENED is Python's record —
-  planned beside recorded, every sport, their words — attached at write time. Nothing changing is a decision.
-- `move_get decisions`: agreed weeks with their reasoning, agreed directions, reviews — newest first.
+- `move_get decisions`: agreed weeks with their reasoning, agreed directions — newest first.
   Proposed = unanswered, in context. Agreed = their press. Planned = the stored week. Done = history.
-- An agreed revisit date is a scheduled review: their press sets a `check_in` reminder that morning
-  (09:00 their clock) through the reminder machinery; a new direction cancels the old one. No machinery
-  wired, or the date past: nothing is set and the record says so. The card says what the press will do.
-- A source cited on a direction was read this turn (`web_search read=`), or it is refused — the action
-  log is the witness. Only what was read is cited.
-- What was kept, held or scheduled is said by the record: a `done(..., confirm=)` line is sent beside
-  the reply as `✓ …` (`core_actions.confirmed_lines`). Beside a decision the record already speaks.
-- A claim the record does not hold is DENIED (review of 2ab22d8): `core_actions.unbacked_claims` matches
-  the model's own claims of its own actions — a week/direction proposed, a question held, a check-in set,
-  something saved — against this turn's succeeded actions, kind for kind (a saved note does not back
-  "I proposed the week"). An unbacked claim is treated like a failed action: the draft goes back once to
-  be rewritten and "⚠️ Not done: no week or direction was proposed … this turn." is stated last. This is a
-  check on the model's words about ITSELF, not a reading of theirs — the law about their words stands.
-- A direction's press stores first; the review check-in is cancelled and re-set only after the store
-  commits, and the stored direction is then told its id. A failed store leaves the old strategy and its
-  review as they were; a failed reschedule leaves the direction knowing no check-in, and the record says so.
-- A review's planned sessions come from the approved history: the latest agreed version of each day across
-  every approved week (revisions included); a week replaced since is still the week agreed for those days.
-- A cited source counts only if `web_search read=` returned its text: the log's own summary says how much
-  was reached (full text, abstract only, page text) and that rides the card; NOT READ, a listing, or a
-  missing part is not a reached source, whatever the call's status.
 
-**A record is part of the operation (13 Oct, the record-first design)**
-- A week beyond a FINISHED stored week is not held until that week is reviewed (`ReviewFirst`): the
-  refusal names the exact since/until. A change inside the running week needs none. Missing data and
-  uncertainty are honest review entries — a review never requires inventing outcomes.
-- A direction is not held until an assessment is kept (`AssessFirst`).
-- THE REPLY CONTRACT (14 Oct): a coaching turn's reply comes through the record. When Move is routed
-  the turn is not complete until `move_update what=reply` has been called with the explanation and the
-  consequential questions (`[]` is valid). The handler holds each question through the question
-  service (a standing one is not held twice), and the oracle ships the explanation and the questions
-  rendered from their rows ("❓ need / It decides: why"); nothing the model writes before or after is
-  sent. A turn that ends in plain text is asked ONCE to come back through the record; if it still
-  does not, that text ships with "⚠️ This reply bypassed the record" last — never a silent success.
-  `core_actions.ReplyContract`, wired per house in `core_main` (`contracts={"move": …}`). Beside a week
-  proposal the explanation is still not sent (the card speaks); the questions are. No phrase detection,
-  no forced question, no conversion of assessment unknowns. `what=question asked=true` remains for a
-  question asked outside a reply.
-- A prerequisite refusal (`refused(..., prerequisite=True)`) is resolved by the same operation
-  succeeding later in the turn, whatever else changed in it (the reasoning should change after a
-  review); unresolved, it reaches them as "⚠️ Not done" — the coach that does not recover leaves an
-  honest turn. Tested through the loop as deployed (`tests/test_continuity_conversations.py`).
-
-**Read from the transcripts as coaching (14 Oct) — what fell short, and what changed**
-- The prescription anchored on the latest fortnight, not on what they have done. Python's capability
-  marks (longest run, longest lately, biggest week, the last four weeks) now ride the Background, and a
-  proposed week carries "Against the record: this week N runs; …" on its card and in the result. A week
-  well below the record is visible as one; whether it is right is the coach's to say in the reasoning.
-- A review contradicted the assessment and the assessment stood. The review result now names the
-  standing reading and asks for it to be revised or defended; context marks an assessment older than the
-  latest review. Nothing is revised by Python.
-- An answer settled by the record was filed as their words. `move_update what=question status=answered`
-  takes `basis=read` + `source`; the entry is `read` with its evidence. Their words stay `said`.
-- Evidence could not be cited from a history read: every workout line and run_detail now ends with
-  `[activity:<id>]`.
-- A refused plan / assessment / review / reply corrected in the same turn no longer reaches them as
-  "Not done": one of those per turn, so the later success IS the correction (`core_actions._ONE_PER_TURN`).
-  Entries and questions keep the strict rule — a different note saving does not make this one saved.
+**What the record says, beside the reply**
+- What was kept or scheduled is said by the record: a `done(..., confirm=)` line is sent beside the
+  reply as `✓ …` (`core_actions.confirmed_lines`). Every immediate save confirms this way.
+- A refused plan or assessment corrected in the same turn does not reach them as "Not done": one of
+  those per turn, so the later success IS the correction (`core_actions._ONE_PER_TURN`). Entries keep
+  the strict rule — a different note saving does not make this one saved.
+- Retired on this branch, each born from one bad run and together the robotic feel: the reply form
+  (`what=reply`), the held-questions table, the review table and the review-before-next-week and
+  assess-before-direction refusals, the claim regex, prose silenced beside a week, word-cap refusals.
+  The record in context and the ✓ lines are the defence that stays. Measured, not assumed.
 
 **Garmin detail**
 - Asked for only when Trellis doesn't hold it. Decided in `infra_tracking.detail_is_due`.
@@ -511,7 +475,7 @@ logs, propose the global fold.** If the middle rung misbehaves instead, fix or
 regress it first. Candidate riding the same review: `update_current_context` +
 `save_preferences` → one meta pair.
 
-**The tool count must not grow — ideally shrink.** The ceiling is 30; we hold at 18 (13 Oct: the athlete record and held questions rode `move_update what=athlete|question` + `move_get athlete`, zero added, the baseline door closed. move folded 15 Sep — save_training_plan + update_workout → `move_update what=plan|baseline|workout`, the user's call; push_to_watch keeps its name as the act with its own risk. sense_get added 5 Sep — months of cycle history were invisible to the fast mind, which now borrows the Watcher's eyes on demand. Learn born 30 Aug at exactly its funnel-law budget of two. dispatch writes collapsed Focus 30 Aug: create/update x task/goal/reminder/effort folded into focus_add/focus_update. cleanup_session retired 30 Aug — its inbox was focus_get's, its suggestions were the oracle's own judgment wearing a June-era sub-brain, its assign folded into save_to_effort. update_run added 9 Aug, renamed update_workout 30 Aug with the one-logbook restructure — their account of any workout lands on its activity; pattern_response added 9 Aug with the Watcher — the user's verdicts on patterns must persist. Both flagged, both the user's call. complete_task folded into update_task status='done' 12 Aug — the user's call, the shrink direction working). A restructure ADDS ZERO tools — it redistributes. If a change tempts a new tool, flag it and default to NOT adding it. Less is more.
+**The tool count must not grow — ideally shrink.** The ceiling is 30; we hold at 18 (13 Oct: the athlete record and the assessment rode `move_update what=athlete|assessment` + `move_get athlete`, zero added, the baseline door closed. move folded 15 Sep — save_training_plan + update_workout → `move_update what=plan|baseline|workout`, the user's call; push_to_watch keeps its name as the act with its own risk. sense_get added 5 Sep — months of cycle history were invisible to the fast mind, which now borrows the Watcher's eyes on demand. Learn born 30 Aug at exactly its funnel-law budget of two. dispatch writes collapsed Focus 30 Aug: create/update x task/goal/reminder/effort folded into focus_add/focus_update. cleanup_session retired 30 Aug — its inbox was focus_get's, its suggestions were the oracle's own judgment wearing a June-era sub-brain, its assign folded into save_to_effort. update_run added 9 Aug, renamed update_workout 30 Aug with the one-logbook restructure — their account of any workout lands on its activity; pattern_response added 9 Aug with the Watcher — the user's verdicts on patterns must persist. Both flagged, both the user's call. complete_task folded into update_task status='done' 12 Aug — the user's call, the shrink direction working). A restructure ADDS ZERO tools — it redistributes. If a change tempts a new tool, flag it and default to NOT adding it. Less is more.
 
 ---
 

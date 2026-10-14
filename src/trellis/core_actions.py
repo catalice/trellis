@@ -16,8 +16,6 @@ response that is interrupted, wrong or silent cannot erase it.
 """
 from __future__ import annotations
 
-import re
-
 import json
 import logging
 from dataclasses import dataclass, field
@@ -41,36 +39,20 @@ class ActionResult(str):
     that treats tool results as text keeps working."""
     status: Status
     correctable: bool
-    only_version: "OnlyVersion | None"      # see done()
     beside: "Beside | None"                 # see done()
     confirm: str | None                     # see done(): a line the PERSON gets, from the record
     prerequisite: bool                      # see refused(): refused until another record exists
-    reply: "Reply | None"                   # see done(): THE reply, taken at the boundary
 
     def __new__(cls, text: str, status: Status = Status.SUCCEEDED, correctable: bool = False,
-                only_version: "OnlyVersion | None" = None, beside: "Beside | None" = None,
-                confirm: str | None = None, prerequisite: bool = False,
-                reply: "Reply | None" = None) -> "ActionResult":
+                beside: "Beside | None" = None, confirm: str | None = None,
+                prerequisite: bool = False) -> "ActionResult":
         result = super().__new__(cls, text)
         result.status = status
         result.correctable = correctable
-        result.only_version = only_version
         result.beside = beside
         result.confirm = confirm
         result.prerequisite = prerequisite
-        result.reply = reply
         return result
-
-
-@dataclass(frozen=True)
-class OnlyVersion:
-    """The person is about to DECIDE on something that reaches them separately,
-    rendered from its record. Free prose beside it cannot be checked for a
-    competing version — "thirty minutes", "half an hour", "take Friday off" — so
-    in that turn the model's prose is not sent at all. They get `introduction`,
-    then what else was done this turn, from the record. Structure, not a list of
-    phrasings: a filter on wording was tried and ordinary variations walked past it."""
-    introduction: str
 
 
 @dataclass(frozen=True)
@@ -145,32 +127,6 @@ NOT_ON_RECORD = Pressed("I couldn't put that on record, so I haven't done it. No
 
 
 @dataclass(frozen=True)
-class Reply:
-    """The reply itself, taken through a tool at the boundary of the turn:
-    what the model wrote to them (`text`) and what Python rendered from the
-    records that same call (`closing` — the questions held, from their rows).
-    What the model writes AFTER this is not sent."""
-    text: str
-    closing: str = ""
-
-
-@dataclass(frozen=True)
-class ReplyContract:
-    """A house whose replies go through the record: the turn is not complete
-    until a succeeded action carries a Reply. One bounded retry asks for it;
-    a turn that still ends in plain text ships that text, flagged by the
-    record — never as a silent success."""
-    tool: str
-    what: str
-    instruction: str          # the one retry
-    bypassed: str             # the record's line when the retry did not help
-
-    def satisfied_by(self, action: "ActionRecord") -> bool:
-        return (action.status in (Status.SUCCEEDED, Status.PARTIAL) and action.reply is not None
-                and action.tool == self.tool and action.input.get("what") == self.what)
-
-
-@dataclass(frozen=True)
 class Beside:
     """Something for them to decide reaches them separately, and the reply is
     sent WITH it. `closing` follows the reply, word for word. What they press
@@ -179,13 +135,12 @@ class Beside:
     closing: str
 
 
-def done(text: str, only_version: OnlyVersion | None = None, beside: Beside | None = None,
-         confirm: str | None = None, reply: "Reply | None" = None) -> ActionResult:
+def done(text: str, beside: Beside | None = None, confirm: str | None = None) -> ActionResult:
     """It happened. A tool that changes something must say so explicitly.
     `confirm`: one short line the person is sent beside the reply, from the
     record — so what was kept, held or scheduled is stated by Python, whatever
     the model wrote, and a claim with no such line beside it is visible as one."""
-    return ActionResult(text, Status.SUCCEEDED, only_version=only_version, beside=beside, confirm=confirm, reply=reply)
+    return ActionResult(text, Status.SUCCEEDED, beside=beside, confirm=confirm)
 
 
 def confirmed_lines(actions: list["ActionRecord"]) -> str:
@@ -199,52 +154,6 @@ def confirmed_lines(actions: list["ActionRecord"]) -> str:
     return "\n".join(f"✓ {line}" for line in lines)
 
 
-# A reply that says something was done, and the action that must stand behind
-# it this turn. Not a filter on agreement from THEIR words (tried, beaten) — a
-# check on the model's own claims of its own actions, against the record. A
-# claim with nothing behind it is not shipped as written: the draft goes back
-# once to be rewritten, and the record's denial is stated, last.
-# Only a claim that it HAS happened: "I've put the week to you", "that's logged".
-# A promise or a condition — "I'll put a week together", "once it's stored" —
-# is not a claim and is left alone.
-_NOT_YET = r"(?<!\bonce )(?<!\bwhen )(?<!\bif )(?<!\buntil )(?<!\bafter )(?<!\bbefore )(?<!\bsoon as )"
-_HAS = r"\b(I've|I have|that's|that is|it's|it is|this is|now|both|all)\s+(been\s+)?"
-_CLAIMS = (
-    ("no week or direction was proposed — nothing is waiting for your press",
-     re.compile(_NOT_YET + _HAS + r"(proposed|put (the|a|this|that|your|it)? ?(week|change|direction|plan)( together)?)\b"
-                r"|\bit('ll| will)? land(s|ing)? as its own message|\bwith (the usual|its) buttons\b"
-                r"|\b(logged|saved|recorded|proposed) (this|that|it)? ?as (the|an?) (agreed )?direction\b", re.I),
-     lambda a: a.tool == "move_update" and a.input.get("what") == "plan"),
-    ("no question was held",
-     re.compile(r"\b(I've|I have) held (that|the|this|a|your)? ?question\b|\bquestion (is )?held\b", re.I),
-     lambda a: a.tool == "move_update" and a.input.get("what") == "question"),
-    ("no check-in or reminder was set",
-     re.compile(_NOT_YET + _HAS + r"(set|scheduled|booked) (a |the |your )?(check-in|review|reminder)\b|\bcheck-in (is )?set\b", re.I),
-     lambda a: a.tool == "focus_add" and a.input.get("what") == "reminder"),
-    ("nothing was saved, logged or recorded",
-     re.compile(_NOT_YET + _HAS + r"(logged|saved|stored|recorded|noted|kept|on (the|your) record)\b"
-                r"|\b(logged|noted|saved) (that|it|this)\b", re.I),
-     lambda a: a.changes_things),
-)
-
-
-def unbacked_claims(text: str, actions: list["ActionRecord"]) -> list[str]:
-    """Every kind of claim in the text that has no succeeded action of its
-    kind behind it this turn, as the record's denial. Specific kinds first;
-    a backed claim is spent before the general one is looked for."""
-    succeeded = [a for a in actions if a.status is Status.SUCCEEDED]
-    rest, denials = text or "", []
-    for denial, pattern, backs in _CLAIMS:
-        claim = pattern.search(rest)
-        if not claim:
-            continue
-        if any(backs(a) for a in succeeded):
-            rest = rest[:claim.start()] + rest[claim.end():]
-        else:
-            denials.append(denial)
-    return denials
-
-
 def closing_lines(actions: list["ActionRecord"]) -> str:
     """The fixed lines that follow a reply sent beside a decision, each once."""
     lines: list[str] = []
@@ -255,14 +164,6 @@ def closing_lines(actions: list["ActionRecord"]) -> str:
     return "\n".join(lines)
 
 
-def in_place_of_the_reply(rule: OnlyVersion, actions: list["ActionRecord"]) -> str:
-    """What is sent when the model's prose is not: the fixed introduction, and
-    every OTHER change made this turn, in the record's own words."""
-    also = [a.summary for a in actions
-            if a.only_version is None and a.reply is None and a.changes_things and a.status is Status.SUCCEEDED and a.summary]
-    return rule.introduction + ("\n\nAlso done:\n" + "\n".join(f"- {line}" for line in also) if also else "")
-
-
 def failed(text: str) -> ActionResult:
     """Nothing changed."""
     return ActionResult(text, Status.FAILED)
@@ -271,16 +172,14 @@ def failed(text: str) -> ActionResult:
 def refused(text: str, *, prerequisite: bool = False) -> ActionResult:
     """Nothing changed because the REQUEST wasn't acceptable as sent (too long,
     a missing field). The same request, corrected, may follow and resolve it.
-    `prerequisite`: refused because another record must exist first (a review
-    before the next week, an assessment before a strategy) — resolved by the
-    same operation succeeding later this turn, whatever else changed in it."""
+    `prerequisite`: refused because another record must exist first — resolved
+    by the same operation succeeding later this turn, whatever else changed in it."""
     return ActionResult(text, Status.FAILED, correctable=True, prerequisite=prerequisite)
 
 
-def partial(text: str, reply: "Reply | None" = None) -> ActionResult:
-    """Some of it happened — say what didn't. A reply taken partly (its
-    questions not all held) still carries the reply: the record says the rest."""
-    return ActionResult(text, Status.PARTIAL, reply=reply)
+def partial(text: str) -> ActionResult:
+    """Some of it happened — say what didn't."""
+    return ActionResult(text, Status.PARTIAL)
 
 
 def unknown(text: str) -> ActionResult:
@@ -304,11 +203,9 @@ class ActionRecord:
     status: Status = Status.UNKNOWN          # until closed: an attempt nobody finished is unknown
     correctable: bool = False                 # a refusal of the request as sent (see refused())
     summary: str = ""                         # first line of what the handler said
-    only_version: "OnlyVersion | None" = None   # this turn only; not stored
     beside: "Beside | None" = None              # this turn only; not stored
     confirm: str | None = None                  # this turn only; not stored
     prerequisite: bool = False                  # a refusal awaiting another record (this turn only)
-    reply: "Reply | None" = None                # this turn only; not stored
     changes_things: bool = True                 # False for a read-only tool (this turn only; not stored)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished_at: datetime | None = None
@@ -348,9 +245,9 @@ class Erased:
     uncertain: tuple[str, ...] = ()
 
 
-# Operations of which a turn holds one: a refused plan proposal, assessment,
-# review or reply, followed by a succeeded one, was corrected — whatever changed.
-_ONE_PER_TURN = frozenset({"plan", "assessment", "review", "reply"})
+# Operations of which a turn holds one: a refused plan proposal or assessment,
+# followed by a succeeded one, was corrected — whatever changed.
+_ONE_PER_TURN = frozenset({"plan", "assessment"})
 
 
 def _resolves(refusal: ActionRecord, later: ActionRecord) -> bool:

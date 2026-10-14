@@ -51,7 +51,7 @@ class TestTheModelCannotMakeARule:
         rules, _, user, _ = app
         result = _send(rules, user, **sent)
         assert result.status is Status.SUCCEEDED and result.startswith("PROPOSED — NOT ACTIVE")
-        assert result.only_version is None and result.beside is not None         # their reply is sent
+        assert result.beside is not None                                         # their reply is sent
         assert _held(rules, user) == []
         assert rules.get(user, sent.get("domain", "global")) is None             # nothing a conversation reads
 

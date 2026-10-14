@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 from trellis.core_actions import (
-    ActionLog, ActionRecord, InMemoryActionLog, ReplyContract, Status, closing_lines, confirmed_lines, failed,
-    in_place_of_the_reply, receipt, unbacked_claims,
-    status_of, unknown,
+    ActionLog, ActionRecord, InMemoryActionLog, Status, closing_lines, confirmed_lines, failed,
+    receipt, status_of, unknown,
 )
 from trellis.core_model import ModelConnector, ModelReply, SystemPrompt, ToolOutcome, Turn
 
@@ -59,11 +58,9 @@ class Oracle:
         handlers: dict[str, Callable[[dict], str]],
         actions: ActionLog | None = None,       # where attempts are recorded; in memory if none given
         read_only: frozenset[str] | set[str] = frozenset(),   # tools that change nothing
-        contract: ReplyContract | None = None,  # the reply must come through the record (a coaching turn)
     ) -> OracleResult:
         log = actions or InMemoryActionLog()
         self._read_only = frozenset(read_only)
-        self._contract = contract
         self._session = session = None
         done: list[ActionRecord] = []
         last = messages[-1]["content"] if messages else ""
@@ -74,28 +71,15 @@ class Oracle:
         spoken: list[str] = []   # text from every step, in order — all of it ships
         reply: ModelReply | None = None
         nudged = False
-        asked_for_the_contract = False
         for _ in range(_MAX_TOOL_ITERATIONS):
             reply = session.next()
 
             if reply.finished:
-                # THE CONTRACT: a coaching turn's reply comes through the record
-                # (explanation + the questions to ask, held as it is taken). A
-                # turn ending in plain text is asked ONCE to come back through
-                # it; what it then does is shipped — flagged if still plain.
-                if contract is not None and not any(contract.satisfied_by(a) for a in done) and not asked_for_the_contract:
-                    asked_for_the_contract = True
-                    if reply.text:
-                        spoken.append(reply.text)
-                    _log.warning("oracle: a coaching turn ended in plain text — asking for the reply through the record")
-                    session.say(contract.instruction)
-                    continue
                 # The NUDGE: a silent end after tool calls means the model
                 # decided the results speak for themselves — they don't (tool
                 # results never reach the user). ONE follow-up asks it to
                 # speak; the deterministic fallback in _finish stays as backstop.
-                taken = any(a.status in (Status.SUCCEEDED, Status.PARTIAL) and a.reply is not None for a in done)
-                if calls and not nudged and not spoken and not reply.text and not taken:
+                if calls and not nudged and not spoken and not reply.text:
                     nudged = True
                     _log.warning("oracle: silent end_turn after tools — nudging")
                     session.say(
@@ -128,13 +112,6 @@ class Oracle:
                 # LAST thing it read. Prevention: their message is the last
                 # thing read before writing. (The answer-check gate this
                 # backstopped was retired 2 Sep - it began degrading replies.)
-                # The reply was taken this round: the turn is complete. Nothing
-                # the model would say next is sent, so it is not asked — one
-                # call fewer, every coaching turn.
-                if any(a.status in (Status.SUCCEEDED, Status.PARTIAL) and a.reply is not None for a in done):
-                    _log.info("oracle: the reply was taken through the record — ending the turn without another call")
-                    session.give_tool_results(outcomes, None)        # the exchange stays whole; no call is made
-                    return self._finish(ModelReply(text="", tool_requests=(), finished=True), calls, spoken, done)
                 note = None
                 if user_message:
                     note = (
@@ -162,19 +139,11 @@ class Oracle:
         ends with no text at all after tool calls (deciding the results speak
         for themselves); the tools DID run, so that must never surface as a
         failure. Fall back to the tool results — handlers return confirmations."""
-        contract = getattr(self, "_contract", None)
-        # A reply taken through a tool is the reply, contract or not.
-        taken = next((a.reply for a in (done or []) if a.status in (Status.SUCCEEDED, Status.PARTIAL) and a.reply is not None), None)
-        if taken is not None:
-            # The reply IS the record's: what was written to them at the
-            # boundary, nothing the model said before or after it.
-            text = taken.text
-        else:
-            parts: list[str] = list(spoken or [])
-            final = reply.text if reply else ""
-            if final and final not in parts:
-                parts.append(final)
-            text = "\n\n".join(parts)
+        parts: list[str] = list(spoken or [])
+        final = reply.text if reply else ""
+        if final and final not in parts:
+            parts.append(final)
+        text = "\n\n".join(parts)
         if not text and calls:
             text = " ".join(c.result_summary for c in calls if c.result_summary)
             _log.warning(
@@ -196,40 +165,16 @@ class Oracle:
         # followed by "Not done". Python cannot judge prose; it can only make
         # sure the truth is stated, and stated last.
         correction = receipt(done or [])
-        # Not a silent success: the record says the reply bypassed it. Stated
-        # last, like any outcome — the one retry has already been spent, so
-        # this does not go back to the model again.
-        bypassed = f"⚠️ {contract.bypassed}" if contract is not None and taken is None else ""
-        # Something they are about to DECIDE on reaches them separately, rendered
-        # from its record. Prose beside it can't be checked for a second version
-        # of it, so this turn's prose is not sent: a fixed introduction and the
-        # record of what else was done take its place.
-        deciding = [a.only_version for a in (done or []) if a.only_version is not None]
-        if deciding:
-            _log.info("oracle: a decision is going out separately — the model's prose is not sent this turn")
-            text = in_place_of_the_reply(deciding[-1], done or [])
-        else:
-            # A claim of an action the record does not hold is treated like a
-            # failed action: the draft goes back once, and the record's denial
-            # is stated, last. The person never has to infer a claim is false.
-            denied = unbacked_claims(text, done or [])
-            if denied:
-                _log.info("oracle: the draft claims what the record does not hold: %s", denied)
-                correction = "\n".join(part for part in (correction, *(f"⚠️ Not done: {d} this turn." for d in denied)) if part)
-            if correction and taken is None:
-                text = self._rewritten(text, correction)
-            # A reply taken through the record is sent as written; the record's
-            # lines follow it. No call is spent rewriting what the record holds.
-        # A decision that goes out BESIDE the reply: the reply is sent, and a
-        # fixed line says where the record they will press under is.
-        beside = "" if deciding else closing_lines(done or [])
-        # The questions held as the reply was taken: rendered from their rows,
-        # sent whether or not a decision replaced the prose.
-        asked = taken.closing if taken is not None else ""
-        # What was kept, held or scheduled, said by the record — beside the
-        # reply, not in place of it. Beside a decision the record already speaks.
-        confirmed = "" if deciding else confirmed_lines(done or [])
-        text = "\n\n".join(part for part in (text, beside, asked, confirmed, correction, bypassed) if part)
+        if correction:
+            text = self._rewritten(text, correction)
+        # Something for them to DECIDE on goes out BESIDE the reply, rendered
+        # from its record: the reply is sent as written, and a fixed line says
+        # where the record they will press under is.
+        beside = closing_lines(done or [])
+        # What was kept or scheduled, said by the record — beside the reply,
+        # not in place of it.
+        confirmed = confirmed_lines(done or [])
+        text = "\n\n".join(part for part in (text, beside, confirmed, correction) if part)
         return OracleResult(text, tuple(calls), tuple(done or ()))
 
     def _rewritten(self, draft: str, correction: str) -> str:
@@ -280,8 +225,6 @@ class Oracle:
         record.status, record.summary = status, summary
         record.correctable = bool(getattr(result, "correctable", False))
         record.prerequisite = bool(getattr(result, "prerequisite", False))
-        record.reply = getattr(result, "reply", None) if status in (Status.SUCCEEDED, Status.PARTIAL) else None
-        record.only_version = getattr(result, "only_version", None) if status is Status.SUCCEEDED else None
         record.beside = getattr(result, "beside", None) if status is Status.SUCCEEDED else None
         record.confirm = getattr(result, "confirm", None) if status is Status.SUCCEEDED else None
         record.changes_things = changes_things

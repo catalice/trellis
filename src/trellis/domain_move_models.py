@@ -58,42 +58,6 @@ class AthleteEntry:
 
 
 @dataclass(frozen=True)
-class CoachingReview:
-    """A stretch of training reviewed: meant, happened (Python's record),
-    experienced, what that supports or contradicts, and what was decided."""
-    id: UUID
-    user_id: UUID
-    first_day: date
-    last_day: date
-    intended: str
-    record: str
-    decision: str
-    created_at: datetime
-    experienced: str | None = None
-    supports: str | None = None
-    contradicts: str | None = None
-    uncertain: str | None = None
-
-
-@dataclass(frozen=True)
-class CoachQuestion:
-    """Something the coach needs to know and why it would change a decision.
-    The model decides what to ask and reads the answer; this remembers where
-    the question stands so it isn't re-opened after the conversation expires."""
-    id: UUID
-    user_id: UUID
-    need: str
-    why: str
-    status: str                           # open | asked | answered | deferred | dropped
-    created_at: datetime
-    updated_at: datetime
-    asked_on: date | None = None
-    until: date | None = None
-    resolution: str | None = None
-    entry_id: UUID | None = None
-
-
-@dataclass(frozen=True)
 class RunLog:
     """A logbook view over a recorded activity (since migration 017 these are
     garmin_activities rows — the watch's record IS the record). note composes

@@ -229,13 +229,12 @@ class TestOnlyTheirPressStoresIt:
         assert any("They pressed Store this" in c and "Stored, exactly as shown" in c for c in said)
 
 
-class TestTheProposalIsTheOnlyPlanTheyAreShown:
-    """Held 90 minutes; the reply said 30. A filter on wording was tried, and
-    'thirty minutes', 'half an hour' and 'take Friday off' walked past it — and
-    the evaluation checked the reply with the filter's own pattern, so it agreed.
-    Prose beside a proposal can't be checked, so in that turn it isn't sent."""
+class TestTheReplyGoesBesideTheProposal:
+    """The card is what they press under, rendered from the record. The reply
+    is sent beside it, as written, with a fixed line saying where the record
+    is. (Prose was once silenced beside a week — docs/COACHING.md.)"""
 
-    INTRO = "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it."
+    CLOSING = "The week is in the next message, with why and its buttons. That record is what gets stored."
 
     def _reply(self, user, move, said: str, also=()) -> str:
         handlers = {"move_update": lambda inp: handle_move_update(user, inp, T1, move_service=move),
@@ -246,21 +245,14 @@ class TestTheProposalIsTheOnlyPlanTheyAreShown:
             SystemPrompt(stable="", volatile=""), [{"role": "user", "content": "Plan my week?"}],
             [MOVE_UPDATE_TOOL], handlers).text
 
-    @pytest.mark.parametrize("said", [
-        "30 minutes. Shall I store that?",
-        "I'd keep Sunday's run to thirty minutes.",
-        "I'd take Friday off and keep Sunday to half an hour.",
-        "The long run is 30-minute easy running.",
-        "- Mon: easy\n- **Fri** — rest day\n- Sun: a shorter long run than usual",
-    ])
-    def test_nothing_the_model_wrote_reaches_them_beside_a_proposal(self, app, said):
+    def test_the_reply_is_sent_as_written_then_the_fixed_line(self, app):
         move, _, user, _ = app
-        assert self._reply(user, move, said) == self.INTRO
+        assert self._reply(user, move, "Easy week, long run trimmed.") == "Easy week, long run trimmed.\n\n" + self.CLOSING
 
-    def test_what_else_was_done_this_turn_is_kept_from_the_record(self, app):
+    def test_the_fixed_line_is_said_once_whatever_else_was_done(self, app):
         move, _, user, _ = app
-        reply = self._reply(user, move, "All sorted, and Sunday is thirty minutes.", also=(("save_note", {"text": "x"}),))
-        assert reply == self.INTRO + "\n\nAlso done:\n- Done: Email the landlord about the boiler"
+        reply = self._reply(user, move, "All sorted.", also=(("save_note", {"text": "x"}),))
+        assert reply == "All sorted.\n\n" + self.CLOSING
 
     def test_a_turn_that_proposed_nothing_is_left_alone(self, app):
         model = ScriptedModel([Step(text="Your long run on Sunday was 80 minutes at 149 bpm.")])
@@ -309,7 +301,6 @@ class TestWhatWasAgreedOutlivesTheConversation:
         move, decisions, user, _ = app
         result = handle_move_update(user, {"what": "plan", "plan": EASIER}, T1, move_service=move)
         assert result.startswith("PROPOSED — NOT AGREED")
-        assert result.only_version is None                          # their reply is sent this turn ...
         assert result.beside.closing == ("What we'd be agreeing is in the next message, with its buttons. "
                                          "That record is what gets stored.")
         (decision,) = decisions.waiting(user)
@@ -422,7 +413,7 @@ class TestWhatWasAgreedOutlivesTheConversation:
         """Approving an approach must never approve a schedule with it."""
         move, decisions, user, _ = app
         result = handle_move_update(user, {"what": "plan", "plan": {**WEEK, **EASIER}, "reasoning": WHY}, T1, move_service=move)
-        assert result.only_version is not None                                   # a week: prose is not sent
+        assert result.beside is not None                                         # the reply goes beside the card
         assert "SEPARATE message" in result
         week, agreement = move.open_proposals(user)
         assert (week.kind, "direction" in week.plan) == ("week", False)

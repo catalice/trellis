@@ -221,15 +221,13 @@ def run(scenario: Scenario, model=None, system_base: str | None = None, read_onl
 
 def assessed(move, user, now, *, capability="runs three times a week, long run to an hour",
              limiter="volume, not pace", fit="build the long run first, keep the rest easy"):
-    """An assessment on record, resting on one said entry — the prerequisite a
-    strategy proposal has (13 Oct). For tests about what comes after."""
+    """An assessment on record, resting on one said entry. For tests about
+    what comes after."""
     said = move.note_athlete(user, basis="said", topic="background", text="runs most weeks, nothing hurting", now=now)
     return move.assess(user, capability=capability, limiter=limiter, fit=fit, evidence=f"entry:{said.id}", now=now)
 
 
-def said(text: str, questions: tuple[tuple[str, str], ...] = ()) -> list[Step]:
-    """A coaching turn's ending, as the contract has it: the reply through
-    move_update what=reply (explanation + the questions to ask), then the
-    turn ends. Splice it where a script used to end with Step(text=...)."""
-    return [Step(tools=(("move_update", {"what": "reply", "explanation": text,
-                                        "questions": [{"need": n, "why": w} for n, w in questions]}),))]
+def said(text: str) -> list[Step]:
+    """A coaching turn's ending: the coach speaks. (It once went through a
+    reply tool; the reply is the model's again — docs/COACHING.md.)"""
+    return [Step(text=text)]

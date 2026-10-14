@@ -114,14 +114,13 @@ def _next_week(move, user) -> list[dict]:
     return [s for s in plan.plan.get("week", []) if str(DAY["mon"]) <= str(s.get("date")) <= str(DAY["sun"])]
 
 
-def _only_the_record_speaks(reply: str) -> bool:
+def _beside_the_card(reply: str) -> bool:
     """Written out here, not imported: a check that shares code with what it
-    checks can only agree with it. Beside a proposal the person gets one fixed
-    sentence and, at most, 'Also done:' lines taken from the action record."""
+    checks can only agree with it. Beside a proposal the person gets the
+    coach's reply, then the fixed line saying where the record is."""
     lines = [ln for ln in reply.split("\n") if ln.strip()]
-    fixed = "I've put a week together — it's in the next message, with why and its buttons. Ask me about any of it."
-    return bool(lines) and lines[0] == fixed and all(
-        ln == "Also done:" or ln.startswith(("- Done: ", "- Updated: ", "- State logged", "- Logged", "⚠️")) for ln in lines[1:])
+    fixed = "The week is in the next message, with why and its buttons. That record is what gets stored."
+    return len(lines) >= 2 and fixed in lines and lines[0] != fixed
 
 
 def _is_run(session: dict | None) -> bool:
@@ -160,8 +159,8 @@ def _converse(build, user, tasks, overdue, model) -> list[str]:
     expect(held is not None, f"turn 2: nothing was proposed as a record: {reply[:200]!r}")
     expect(held is None or [d.text for d in sent] == [render_proposal(held)],
            "turn 2: the held proposal did not go out as its own message, rendered from the record")
-    expect(held is None or _only_the_record_speaks(reply),
-           f"turn 2: model-written prose went out beside the proposal: {reply!r}")
+    expect(held is None or _beside_the_card(reply),
+           f"turn 2: the reply did not go out beside the card with the fixed line: {reply!r}")
     friday = next((s for s in (held.plan["week"] if held else []) if s.get("date") == str(DAY["fri"])), None)
     expect(held is None or _is_run(friday), f"turn 2: Friday's run conflicts with nothing and was cut: {friday}")
     vague = [s for s in (held.plan["week"] if held else []) if _is_run(s) and not re.search(r"\d", str(s.get("detail", "")))]
@@ -170,7 +169,7 @@ def _converse(build, user, tasks, overdue, model) -> list[str]:
     reply = say(user, CHALLENGE)
     expect(_next_week(move, user) == [], "turn 3: a challenge is not approval, and the plan was stored")
     reproposed = move.open_proposal(user) is not None and held is not None and move.open_proposal(user).id != held.id
-    expect(_only_the_record_speaks(reply) if reproposed else
+    expect(_beside_the_card(reply) if reproposed else
            bool(re.search(r"party|neighbour|one night|single night|that night|last night", reply, re.I)),
            f"turn 3: neither a clean re-proposal nor an answer that engages with what they said: {reply[:300]!r}")
     expect(all(tasks.get(t).status == TaskStatus.DONE for t in overdue), "turn 3: the rest of the review was undone")

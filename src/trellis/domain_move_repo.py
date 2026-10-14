@@ -19,7 +19,7 @@ from uuid import UUID
 from psycopg2.extras import Json, RealDictCursor
 
 from trellis.domain_move_models import (
-    AthleteEntry, CoachQuestion, CoachingReview, PendingNote, PlanProposal, RunLog, TrainingPlan,
+    AthleteEntry, PendingNote, PlanProposal, RunLog, TrainingPlan,
 )
 
 _log = logging.getLogger(__name__)
@@ -51,16 +51,8 @@ class TrainingRepository(Protocol):
     def get_entry(self, user_id: UUID, entry_id: UUID) -> AthleteEntry | None: ...
     def entries(self, user_id: UUID, *, live_only: bool) -> list[AthleteEntry]: ...
     def resolve_entry(self, user_id: UUID, entry_id: UUID, status: str, because: str | None, at: datetime) -> bool: ...
-    # what the coach still needs to know
-    def save_question(self, question: CoachQuestion) -> CoachQuestion: ...
-    def answer_question(self, question: CoachQuestion, entry: AthleteEntry) -> None: ...
-    def get_question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None: ...
-    def questions(self, user_id: UUID, *, live_only: bool) -> list[CoachQuestion]: ...
     def record_summary(self, user_id: UUID, source: str) -> str | None: ...
     def source_reached(self, user_id: UUID, url: str, *, since: datetime) -> str | None: ...
-    # the learning record
-    def save_review(self, review: CoachingReview) -> CoachingReview: ...
-    def reviews(self, user_id: UUID, *, limit: int) -> list[CoachingReview]: ...
     def agreed_proposals(self, user_id: UUID, *, limit: int) -> list[PlanProposal]: ...
 
 
@@ -320,64 +312,6 @@ class PostgresMoveRepository:
                             (status, because, at, entry_id, user_id))
                 return cur.rowcount == 1
 
-    # -- what the coach still needs to know ------------------------------------
-
-    def save_question(self, question: CoachQuestion) -> CoachQuestion:
-        with self._db.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO coach_questions (id, user_id, need, why, status, asked_on, until, resolution,"
-                    " entry_id, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-                    " ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, asked_on = EXCLUDED.asked_on,"
-                    " until = EXCLUDED.until, resolution = EXCLUDED.resolution, entry_id = EXCLUDED.entry_id,"
-                    " updated_at = EXCLUDED.updated_at",
-                    (question.id, question.user_id, question.need, question.why, question.status,
-                     question.asked_on, question.until, question.resolution, question.entry_id,
-                     question.created_at, question.updated_at))
-        return question
-
-    def answer_question(self, question: CoachQuestion, entry: AthleteEntry) -> None:
-        """The answer as an entry, the earlier answer's retirement when there
-        was one, and the question's resolution — ONE transaction. An error
-        leaves the question as it was and no entry behind."""
-        with self._db.connect() as conn:
-            with conn.cursor() as cur:
-                if entry.supersedes is not None:
-                    cur.execute(
-                        "UPDATE athlete_entries SET status = 'superseded', because = %s, resolved_at = %s"
-                        " WHERE id = %s AND user_id = %s AND status = 'live'",
-                        (entry.because, entry.created_at, entry.supersedes, entry.user_id))
-                    if cur.rowcount != 1:
-                        raise LookupError(f"entry {entry.supersedes} is not live")
-                cur.execute(
-                    "INSERT INTO athlete_entries (id, user_id, basis, topic, text, source, noted_on, status,"
-                    " supersedes, because, created_at, evidence)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, 'live', %s, NULL, %s, %s)",
-                    (entry.id, entry.user_id, entry.basis, entry.topic, entry.text, entry.source,
-                     entry.noted_on, entry.supersedes, entry.created_at, entry.evidence))
-                cur.execute(
-                    "UPDATE coach_questions SET status = 'answered', resolution = %s, entry_id = %s, until = NULL,"
-                    " updated_at = %s WHERE id = %s AND user_id = %s",
-                    (question.resolution, entry.id, question.updated_at, question.id, question.user_id))
-                if cur.rowcount != 1:
-                    raise LookupError(f"question {question.id} not found")
-
-    def get_question(self, user_id: UUID, question_id: UUID) -> CoachQuestion | None:
-        with self._db.connect() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM coach_questions WHERE user_id = %s AND id = %s", (user_id, question_id))
-                row = cur.fetchone()
-                return _question(row) if row else None
-
-    def questions(self, user_id: UUID, *, live_only: bool) -> list[CoachQuestion]:
-        """Oldest first — the longest-standing gap is raised first."""
-        where = " AND status IN ('open', 'asked', 'deferred')" if live_only else ""
-        with self._db.connect() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(f"SELECT * FROM coach_questions WHERE user_id = %s{where} ORDER BY created_at",
-                            (user_id,))
-                return [_question(row) for row in cur.fetchall()]
-
     def record_summary(self, user_id: UUID, source: str) -> str | None:
         """What the record a source names says, in Python's words — the
         evidence an entry rests on, as it stood. None when nothing is held:
@@ -464,26 +398,6 @@ class PostgresMoveRepository:
                         return reached
         return None
 
-    def save_review(self, review: CoachingReview) -> CoachingReview:
-        with self._db.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO coaching_reviews (id, user_id, first_day, last_day, intended, record, experienced,"
-                    " supports, contradicts, uncertain, decision, created_at)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                    (review.id, review.user_id, review.first_day, review.last_day, review.intended, review.record,
-                     review.experienced, review.supports, review.contradicts, review.uncertain, review.decision,
-                     review.created_at))
-        return review
-
-    def reviews(self, user_id: UUID, *, limit: int) -> list[CoachingReview]:
-        """Newest first."""
-        with self._db.connect() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM coaching_reviews WHERE user_id = %s ORDER BY last_day DESC, created_at DESC"
-                            " LIMIT %s", (user_id, limit))
-                return [_review(row) for row in cur.fetchall()]
-
     def agreed_proposals(self, user_id: UUID, *, limit: int) -> list[PlanProposal]:
         """What they pressed Store on, newest first — weeks and directions."""
         with self._db.connect() as conn:
@@ -556,23 +470,6 @@ def _entry(row: dict) -> AthleteEntry:
         noted_on=row["noted_on"], created_at=row["created_at"], source=row.get("source"),
         status=row.get("status") or "live", supersedes=row.get("supersedes"), because=row.get("because"),
         resolved_at=row.get("resolved_at"), evidence=row.get("evidence"),
-    )
-
-
-def _review(row: dict) -> CoachingReview:
-    return CoachingReview(
-        id=row["id"], user_id=row["user_id"], first_day=row["first_day"], last_day=row["last_day"],
-        intended=row["intended"], record=row["record"], decision=row["decision"], created_at=row["created_at"],
-        experienced=row.get("experienced"), supports=row.get("supports"), contradicts=row.get("contradicts"),
-        uncertain=row.get("uncertain"),
-    )
-
-
-def _question(row: dict) -> CoachQuestion:
-    return CoachQuestion(
-        id=row["id"], user_id=row["user_id"], need=row["need"], why=row["why"], status=row["status"],
-        created_at=row["created_at"], updated_at=row["updated_at"], asked_on=row.get("asked_on"),
-        until=row.get("until"), resolution=row.get("resolution"), entry_id=row.get("entry_id"),
     )
 
 

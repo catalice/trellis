@@ -20,13 +20,13 @@ from typing import Any, Callable
 from uuid import UUID
 
 from trellis.core_actions import (
-    NOT_ON_RECORD, Beside, Decision, OnlyVersion, Pressed, Reply, ReplyContract, done, failed, partial,
+    NOT_ON_RECORD, Beside, Decision, Pressed, done, failed, partial,
     press_on_record, refused, unknown,
 )
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
 from trellis.domain_move_service import (
-    AmbiguousWorkout, AssessFirst, BadSource, MalformedProposal, NoSuchEntry, NoSuchProposal, NoSuchQuestion,
-    NoSuchWorkout, ProposalNotOpen, ReviewFirst, TooLongText, whole_session_pace,
+    AmbiguousWorkout, BadSource, MalformedProposal, NoSuchEntry, NoSuchProposal,
+    NoSuchWorkout, ProposalNotOpen, whole_session_pace,
 )
 
 _log = logging.getLogger(__name__)
@@ -56,9 +56,8 @@ MOVE_GET_TOOL: dict = {
                     "today: today's stored session. "
                     "athlete: everything held about them — each entry with how it is known (said / read / "
                     "hypothesis / unknown), its date, id and the evidence it rests on; corrections under what "
-                    "replaced them; every question. The whole record; context carries a cut. "
-                    "decisions: what they agreed and what was concluded — agreed weeks with their reasoning, agreed "
-                    "directions, reviews (meant / happened / decided). Read before continuing or changing an approach. "
+                    "replaced them. The whole record; context carries a cut. "
+                    "decisions: what they agreed — weeks with their reasoning, directions. Read before changing an approach. "
                     "history: a stretch of days — sums per sport and per week, then each workout with its [activity:<id>] to cite. Recorded time: walks in, paused time out. "
                     "run_detail: one workout — the latest, or the one on date. Whole session, moving, phases, laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
@@ -89,30 +88,17 @@ MOVE_GET_TOOL: dict = {
 MOVE_UPDATE_TOOL: dict = {
     "name": "move_update",
     "description": (
-        "Write to the training record. what=reply: HOW A COACHING TURN ENDS — your explanation to them plus the "
-        "consequential questions to ask (empty list if none). The questions are held on the record and put to them "
-        "beneath your explanation, from their records. Call it last; nothing you write after it is sent. "
-        "what=plan: ANY change to the week — yours or one they asked for — "
-        "is HELD as a proposal; nothing is stored. Trellis sends them the week itself as its own message, "
-        "built from the record, with your reasoning on it and Store this / Change it buttons. Only their press "
-        "stores it; you cannot. The plan you send is the prescription — exact sessions, durations, distances. "
-        "In a turn where you propose a WEEK, your written reply is NOT sent (prose beside a week can't be checked "
-        "against it): the card carries the why. Owe them an answer? Give it in a turn where you don't propose a week. "
-        "A DIRECTION alone is different: your reply IS sent and the agreement follows it, so answer them and "
-        "put the agreement to them in the same turn. Once stored, days MERGE by date (days not sent survive; "
-        "nothing is removed unless replace_week=true). "
+        "Write to the training record. "
+        "what=plan: ANY change to the week or the direction — yours or one they asked for — "
+        "is HELD as a proposal; nothing is stored. Trellis sends it to them as its own message, built from the "
+        "record, with your reasoning on it and Store this / Change it buttons. Only their press stores it; you "
+        "cannot. Your reply IS sent beside it: answer what they said, and don't call it settled. The plan you send "
+        "is the prescription — exact sessions, durations, distances. Once stored, days MERGE by date (days not "
+        "sent survive; nothing is removed unless replace_week=true). "
         "what=athlete: one thing you now hold about them, with how you know it. A correction is a new entry "
         "that replaces the old one — nothing is edited in place. "
-        "what=question: HOW YOU ASK them something whose answer would change a decision. With asked=true it is "
-        "saved and put to them in one act — Trellis appends the question to your reply from the record, so write "
-        "the reasoning in your reply, not the question. It survives if they never answer; an answer becomes an "
-        "athlete entry in the same call. "
         "what=assessment: your current reading of them — capability, what limits progress, why the approach "
         "fits, what is unknown — with the evidence it rests on, named. Replaces the last; dated by Python. "
-        "A direction is not held without one. "
-        "what=review: a stretch of training reviewed — what it was for, how they found it, what it supports "
-        "or contradicts, what you decided (nothing is a decision). What happened is Python's record, attached. "
-        "A week beyond a finished stored week is not held until that week is reviewed; missing data is an honest entry. "
         "what=workout: their words on a recorded workout, any sport — how it felt, what the watch can't see; "
         "appends, never erases. The activity is never guessed: a day with several needs sport. Not synced yet: "
         "their words are kept, awaiting it. Result reports what's now stored — read it."
@@ -122,21 +108,7 @@ MOVE_UPDATE_TOOL: dict = {
         "properties": {
             "what": {
                 "type": "string",
-                "enum": ["reply", "plan", "athlete", "question", "assessment", "review", "workout"],
-            },
-            "explanation": {
-                "type": "string",
-                "description": "reply: what you say to them — the whole reply, in your words. It is sent as written.",
-            },
-            "questions": {
-                "type": "array",
-                "description": (
-                    "reply: the consequential questions to ask them now, each {\"need\": what you need to know, "
-                    "\"why\": the decision its answer changes}. Empty when nothing would change a decision. "
-                    "Each is held on the record and put to them after the explanation — don't also write it in the explanation."
-                ),
-                "items": {"type": "object", "properties": {"need": {"type": "string"}, "why": {"type": "string"}},
-                          "required": ["need", "why"]},
+                "enum": ["plan", "athlete", "assessment", "workout"],
             },
             "plan": {
                 "type": "object",
@@ -167,7 +139,7 @@ MOVE_UPDATE_TOOL: dict = {
                 "type": "string",
                 "description": (
                     "plan, with a week: why THIS week for THEM — what in their record and words shaped it. "
-                    "Shown on the card above the sessions. Under 80 words. No durations or distances here: "
+                    "Shown on the card above the sessions. No durations or distances here: "
                     "the sessions are the prescription, and two figures for one thing can't both be right."
                 ),
             },
@@ -182,17 +154,16 @@ MOVE_UPDATE_TOOL: dict = {
                 "description": (
                     "athlete: how you know it. said = their words, this conversation. "
                     "read = a record you read this turn — give source, it is checked. "
-                    "hypothesis = your reading of the evidence; stays one until they confirm or evidence replaces it. "
-                    "question, answered: said (default) when THEY answered; read (+ source) when the record settled it."
+                    "hypothesis = your reading of the evidence; stays one until they confirm or evidence replaces it."
                 ),
             },
             "topic": {
                 "type": "string",
-                "description": "athlete: a label of a few words — 'injury history', 'heat', 'weekly capacity'. question with answered: the topic of the entry it becomes (default: the need).",
+                "description": "athlete: a label of a few words — 'injury history', 'heat', 'weekly capacity'.",
             },
             "text": {
                 "type": "string",
-                "description": "athlete: the entry, under 30 words. One thing per entry.",
+                "description": "athlete: the entry. One thing per entry.",
             },
             "source": {
                 "type": "string",
@@ -202,19 +173,14 @@ MOVE_UPDATE_TOOL: dict = {
                     "Python keeps what each said beside the entry."
                 ),
             },
-            "capability": {"type": "string", "description": "assessment: what they can do now, under 60 words."},
-            "limiter": {"type": "string", "description": "assessment: what limits progress, under 60 words."},
+            "capability": {"type": "string", "description": "assessment: what they can do now."},
+            "limiter": {"type": "string", "description": "assessment: what limits progress."},
             "fit": {"type": "string", "description": "assessment: why the approach fits them and the goal."},
-            "uncertain": {"type": "string", "description": "assessment / review: what is still unknown."},
+            "uncertain": {"type": "string", "description": "assessment: what is still unknown — a question that must outlive the conversation lives here."},
             "evidence": {
                 "type": "string",
                 "description": "assessment: the records it rests on, comma-separated — entry:<id>, activity:<id>, health:<date>, goal:<id>. Required.",
             },
-            "intended": {"type": "string", "description": "review: what the stretch (since..until) was meant to achieve."},
-            "experienced": {"type": "string", "description": "review: how they found it and recovered, as they said."},
-            "supports": {"type": "string", "description": "review: what the stretch supports."},
-            "contradicts": {"type": "string", "description": "review: what it contradicts."},
-            "decision": {"type": "string", "description": "review: what changes — assessment, strategy, next week — or nothing, and why. Required."},
             "replaces": {
                 "type": "string",
                 "description": "athlete: id of the live entry this corrects or supersedes; it is marked superseded, because says why.",
@@ -227,36 +193,6 @@ MOVE_UPDATE_TOOL: dict = {
                 "type": "string",
                 "description": "athlete, with replaces or retire: why, in a line.",
             },
-            "need": {
-                "type": "string",
-                "description": "question: what you need to know, under 30 words. New question: need + why; asked=true if you ask it this turn.",
-            },
-            "why": {
-                "type": "string",
-                "description": "question: the decision it would change.",
-            },
-            "asked": {
-                "type": "boolean",
-                "description": "question, new: true = ask it now. Trellis puts it to them after your reply; it is saved first.",
-            },
-            "id": {
-                "type": "string",
-                "description": "question: an existing question's id (from context or move_get athlete) to move with status.",
-            },
-            "status": {
-                "type": "string",
-                "enum": ["asked", "answered", "deferred", "dropped", "open"],
-                "description": "question, with id: asked (you put it to them) · answered (+ resolution) · deferred (+ until) · dropped.",
-            },
-            "resolution": {
-                "type": "string",
-                "description": "question, answered: the answer, under 30 words. Their words -> a 'said' entry; settled by the record instead -> basis=read with source.",
-            },
-            "until": {
-                "type": "string",
-                "description": "question, deferred: YYYY-MM-DD, when to raise it again. review: last day of the stretch.",
-            },
-            "since": {"type": "string", "description": "review: YYYY-MM-DD, first day of the stretch."},
             "date": {
                 "type": "string",
                 "description": "workout: YYYY-MM-DD (move_get history if unsure).",
@@ -399,13 +335,11 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         return "\n".join(lines)
 
     if what == "athlete":
-        return _fmt_athlete(move_service.athlete(user_id, live_only=False),
-                            move_service.questions(user_id, live_only=False),
-                            now.astimezone(move_service.timezone).date())
+        return _fmt_athlete(move_service.athlete(user_id, live_only=False))
 
     if what == "decisions":
-        weeks, directions, reviews = move_service.decisions(user_id)
-        return _fmt_decisions(weeks, directions, reviews, move_service.timezone)
+        weeks, directions = move_service.decisions(user_id)
+        return _fmt_decisions(weeks, directions, move_service.timezone)
 
     if what == "history":
         if since is not None and until is not None and until < since:
@@ -466,21 +400,15 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
     """One write door for the training record (the user's call, 15 Sep 2026 — the fold
     that took Move from five tools to four). The proven handlers stay behind it."""
     what = str(input_dict.get("what", "")).strip().lower()
-    if what == "reply":
-        return _reply(user_id, input_dict, now, move_service=move_service)
     if what == "plan":
         return _plan_change(user_id, input_dict, now, move_service=move_service)
     if what == "athlete":
         return _update_athlete(user_id, input_dict, now, move_service=move_service)
-    if what == "question":
-        return _update_question(user_id, input_dict, now, move_service=move_service)
     if what == "assessment":
         return _update_assessment(user_id, input_dict, now, move_service=move_service)
-    if what == "review":
-        return _update_review(user_id, input_dict, now, move_service=move_service)
     if what == "workout":
         return _update_workout(user_id, input_dict, now, move_service=move_service)
-    return refused("Unknown request. Use what: reply, plan, athlete, question, assessment, review, or workout.")
+    return refused("Unknown request. Use what: plan, athlete, assessment, or workout.")
 
 
 def _direction_lines(direction: dict | None) -> list[str]:
@@ -525,8 +453,8 @@ def _week_lines(plan: dict) -> str:
                      + ["  " + _fmt_session(s) for s in plan.get("week", []) if isinstance(s, dict) and s.get("date")])
 
 
-_ONLY_THE_PROPOSAL = OnlyVersion(introduction="I've put a week together — it's in the next message, with why and its buttons. "
-                                              "Ask me about any of it.")
+_BESIDE_A_WEEK = Beside(closing="The week is in the next message, with why and its buttons. "
+                                "That record is what gets stored.")
 _BESIDE_AN_AGREEMENT = Beside(closing="What we'd be agreeing is in the next message, with its buttons. "
                                       "That record is what gets stored.")
 
@@ -547,12 +475,6 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
             reasoning=str(input_dict.get("reasoning") or ""))
     except MalformedProposal as problem:
         return refused(f"Can't hold that as a proposal: {problem}. It has to be storable exactly as shown.")
-    except ReviewFirst as problem:
-        return refused(f"Not held — {problem}.", prerequisite=True)
-    except AssessFirst as problem:
-        return refused(f"Not held — {problem}.", prerequisite=True)
-    except TooLongText as problem:
-        return refused(f"Can't hold that: {problem}. Shorter — the sessions carry the detail.")
     except Exception:
         _log.warning("move_update propose failed", exc_info=True)
         return unknown("Holding the proposal hit an error — it may or may not be held. Nothing was stored in the plan.")
@@ -570,12 +492,12 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
         + (f"On the card, from the record: {against}. A week well below what they have done is visible as one — "
            "if that is right, the reasoning says why; if not, propose again.\n" if against else "")
         + "Trellis sends them the week itself as the next message, built from the record, with Store this / "
-        "Change it buttons — only their press stores it. Whatever you write this turn is NOT sent: they get a "
-        "fixed line, what else you did this turn (from the record), and the proposal. So say nothing that "
-        "matters here. If they want it different, propose again with the full prescription — this one is replaced."
+        "Change it buttons — only their press stores it. Your reply IS sent beside it: answer what they said; "
+        "don't restate the sessions and don't call it stored. If they want it different, propose again with the "
+        "full prescription — this one is replaced."
         + ("\nThe direction you sent goes to them as a SEPARATE message, with its own buttons."
            if len(held) > 1 else ""),
-        only_version=_ONLY_THE_PROPOSAL,
+        beside=_BESIDE_A_WEEK,
     )
 
 
@@ -732,8 +654,6 @@ def _update_athlete(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
             gone = move_service.retire_entry(user_id, retire, because=because, now=now)
         except NoSuchEntry:
             return refused("No live entry has that id — nothing retired. Read move_get athlete for the ids.")
-        except TooLongText as problem:
-            return refused(f"Not retired — {problem}.")
         except Exception:
             _log.warning("move_update athlete retire failed", exc_info=True)
             return unknown("Retiring that entry hit an error part-way — read move_get athlete before saying which.")
@@ -751,8 +671,6 @@ def _update_athlete(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
                        "what you worked out from one is a hypothesis.")
     except NoSuchEntry:
         return refused("replaces names no live entry — nothing kept. Read move_get athlete for the ids.")
-    except TooLongText as problem:
-        return refused(f"Not kept — {problem}. One thing per entry.")
     except ValueError as problem:
         return refused(f"Not kept — {problem}.")
     except Exception:
@@ -769,128 +687,6 @@ def _update_athlete(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
                              + (" (replaces an earlier entry)" if entry.supersedes else ""))
 
 
-def _update_question(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
-    try:
-        question_id = _an_id(input_dict, "id")
-    except ValueError:
-        return refused("id takes a question's id, from context or move_get athlete.")
-    if question_id is None:
-        try:
-            held = move_service.hold_question(
-                user_id, need=str(input_dict.get("need") or ""), why=str(input_dict.get("why") or ""), now=now,
-                asked=bool(input_dict.get("asked", False)))
-        except TooLongText as problem:
-            return refused(f"Not held — {problem}.")
-        except ValueError as problem:
-            return refused(f"Not held — {problem}.")
-        except Exception:
-            _log.warning("move_update question failed", exc_info=True)
-            return unknown("Holding that question hit an error part-way — read move_get athlete before saying which.")
-        if held.status == "asked":
-            # Asking IS this: the question is saved and put to them by Trellis, in
-            # one act — after the reply, in the record's own words. Don't write it again.
-            return done(f"Held and PUT TO THEM (id {held.id}): {held.need}. Why: {held.why}\n"
-                        "Trellis appends the question to your reply, from the record — don't repeat it.",
-                        beside=Beside(closing=f"❓ {held.need}\n(It decides: {held.why})"))
-        return done(f"Held (not asked yet — ask when it matters): {held.need} (id {held.id}). Why: {held.why}",
-                    confirm=f"Question held (to ask): {held.need}")
-    status = str(input_dict.get("status") or "").strip().lower()
-    if not status:
-        return refused("With id, status is required: asked, answered, deferred, dropped or open.")
-    try:
-        until = _read_date(input_dict, "until")
-    except ValueError as exc:
-        return refused(str(exc))
-    try:
-        moved, entry = move_service.move_question(
-            user_id, question_id, status=status, now=now, resolution=str(input_dict.get("resolution") or "") or None,
-            until=until, topic=str(input_dict.get("topic") or "") or None,
-            basis=str(input_dict.get("basis") or "said").strip().lower() or "said",
-            source=str(input_dict.get("source") or "") or None)
-    except BadSource as problem:
-        return refused(f"Not changed — {problem}.")
-    except NoSuchQuestion:
-        return refused("No question has that id — nothing changed. Read move_get athlete for the ids.")
-    except TooLongText as problem:
-        return refused(f"Not changed — {problem}.")
-    except ValueError as problem:
-        return refused(f"Not changed — {problem}.")
-    except Exception:
-        _log.warning("move_update question failed", exc_info=True)
-        return unknown("Moving that question hit an error part-way — read move_get athlete before saying which.")
-    if entry is not None:
-        return done(f"Answered: {moved.need}\nKept [{entry.basis}] {entry.topic}: {entry.text} (id {entry.id})"
-                    + (f"\nEvidence: {entry.evidence}" if entry.evidence else ""),
-                    confirm=(f"Answered and on your record: {moved.need} — {entry.text}" if entry.basis == "said"
-                             else f"Settled by the record ({entry.source}): {moved.need} — {entry.text}"))
-    if moved.status == "deferred":
-        return done(f"Deferred until {moved.until.isoformat()}: {moved.need}",
-                    confirm=f"Question deferred to {moved.until.strftime('%-d %b')}: {moved.need}")
-    return done(f"Now {moved.status}: {moved.need}", confirm=f"Question {moved.status}: {moved.need}")
-
-
-MOVE_REPLY_CONTRACT = ReplyContract(
-    tool="move_update", what="reply",
-    instruction=("[Trellis internal — your reply has NOT been sent. A coaching turn ends through the record: call "
-                 "move_update what=reply with explanation (the whole reply, as you'd say it) and questions (the "
-                 "consequential ones, each with the decision its answer changes; [] if none). Then end the turn.]"),
-    bypassed="This reply bypassed the record: no questions were held from it.",
-)
-
-
-def _render_question(question) -> str:
-    return f"❓ {question.need}\n(It decides: {question.why})"
-
-
-def _reply(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
-    """The reply, taken at the boundary: the explanation is what they get; the
-    questions are held through the question service first and rendered from
-    their rows beneath it. A question already standing (same need, live) is
-    not held twice — it is put to them again from its row."""
-    explanation = str(input_dict.get("explanation") or "").strip()
-    if not explanation:
-        return refused("reply needs explanation — the whole reply to them, in your words.")
-    raw = input_dict.get("questions")
-    if raw in (None, ""):
-        raw = []
-    if not isinstance(raw, list) or not all(isinstance(q, dict) for q in raw):
-        return refused('questions is a list: [{"need": ..., "why": ...}] — [] when nothing would change a decision.')
-    # Every question is checked before any is held: a refusal refuses the whole
-    # reply, with nothing half-written behind it.
-    checked = []
-    try:
-        for q in raw:
-            checked.append(move_service.question_text(str(q.get("need") or ""), str(q.get("why") or "")))
-    except TooLongText as problem:
-        return refused(f"Not sent — {problem}. Shorter, then send the reply again.")
-    except ValueError:
-        return refused("every question needs need and why — nothing was sent; send the reply again.")
-    standing = {q.need.strip().lower(): q for q in move_service.questions(user_id) if q.status in ("open", "asked")}
-    held, not_held = [], []
-    for need, why in checked:
-        try:
-            if need.lower() in standing:
-                again = standing[need.lower()]
-                if again.status == "open":
-                    again, _ = move_service.move_question(user_id, again.id, status="asked", now=now)
-                held.append(again)
-            else:
-                held.append(move_service.hold_question(user_id, need=need, why=why, now=now, asked=True))
-        except Exception:
-            _log.warning("move_update reply: holding a question failed", exc_info=True)
-            not_held.append(need)
-    if not_held:
-        # The reply still goes, with what WAS held beneath it; the record says what was not.
-        closing = "\n\n".join(_render_question(q) for q in held)
-        return partial("Sent, as written. NOT held (an error): " + "; ".join(not_held)
-                       + ". They are told. Ask again next turn.", reply=Reply(text=explanation, closing=closing))
-    closing = "\n\n".join(_render_question(q) for q in held)
-    return done("Sent, as written" + (", with the question(s) held and put to them:\n"
-                                      + "\n".join(f"  {q.need} (id {q.id})" for q in held) if held else "")
-                + "\nEnd the turn: anything you write now is not sent.",
-                reply=Reply(text=explanation, closing=closing))
-
-
 def _update_assessment(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
     try:
         made = move_service.assess(
@@ -898,8 +694,6 @@ def _update_assessment(user_id: UUID, input_dict: dict, now: datetime, *, move_s
             fit=str(input_dict.get("fit") or ""), uncertain=str(input_dict.get("uncertain") or "") or None,
             evidence=str(input_dict.get("evidence") or "") or None, now=now)
     except BadSource as problem:
-        return refused(f"Not kept — {problem}.")
-    except TooLongText as problem:
         return refused(f"Not kept — {problem}.")
     except ValueError as problem:
         return refused(f"Not kept — {problem}.")
@@ -909,38 +703,6 @@ def _update_assessment(user_id: UUID, input_dict: dict, now: datetime, *, move_s
     return done("Assessment kept (replaces the last), dated " + made["updated_on"] + ":\n" + _fmt_assessment(made),
                 confirm=f"Assessment updated {date.fromisoformat(made['updated_on']).strftime('%-d %b')}: "
                         f"{made['capability'][:80]}")
-
-
-def _update_review(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
-    try:
-        first, last = _read_date(input_dict, "since"), _read_date(input_dict, "until")
-    except ValueError as exc:
-        return refused(str(exc))
-    if first is None or last is None:
-        return refused("A review takes since and until — the stretch's first and last day.")
-    try:
-        review = move_service.review(
-            user_id, first=first, last=last, intended=str(input_dict.get("intended") or ""),
-            decision=str(input_dict.get("decision") or ""), now=now,
-            experienced=str(input_dict.get("experienced") or "") or None,
-            supports=str(input_dict.get("supports") or "") or None,
-            contradicts=str(input_dict.get("contradicts") or "") or None,
-            uncertain=str(input_dict.get("uncertain") or "") or None)
-    except TooLongText as problem:
-        return refused(f"Not kept — {problem}.")
-    except ValueError as problem:
-        return refused(f"Not kept — {problem}.")
-    except Exception:
-        _log.warning("move_update review failed", exc_info=True)
-        return unknown("Keeping the review hit an error part-way — read move_get decisions before saying which.")
-    made = move_service.assessment(user_id)
-    bears = ""
-    if made:
-        bears = (f"\nThe assessment ({date.fromisoformat(made['updated_on']).strftime('%-d %b')}) says — capability: {made['capability']} "
-                 f"| limits progress: {made['limiter']}. If this review changes that reading, revise it now (what=assessment); "
-                 "if it stands, say so in your reply.")
-    return done("Review kept:\n" + _fmt_review(review) + "\nThe record above is Python's: speak from it." + bears,
-                confirm=f"Review kept for {_span(review.first_day, review.last_day)} — decided: {review.decision[:80]}")
 
 
 def _update_workout(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
@@ -1276,7 +1038,6 @@ def _fmt_agreed(direction: dict | None, today: date) -> str | None:
 
 
 _ENTRIES_IN_CONTEXT = 20   # live athlete entries that ride the coach's context; the rest are a count
-_QUESTIONS_IN_CONTEXT = 6
 _BASIS_KEY = "said: their words · read: a record · hypothesis: yours, unconfirmed · unknown: how it was known was not recorded"
 
 
@@ -1289,25 +1050,6 @@ def _fmt_entry(entry, *, with_id: bool) -> str:
     return line
 
 
-def _fmt_question(question, today: date, *, with_id: bool) -> str:
-    if question.status == "open":
-        state = "not asked yet"
-    elif question.status == "asked":
-        state = f"asked {question.asked_on.strftime('%-d %b')}, unanswered" if question.asked_on else "asked, unanswered"
-    elif question.status == "deferred":
-        due = question.until
-        state = ("deferred, due now" if due and due <= today else
-                 f"deferred until {due.strftime('%-d %b')}" if due else "deferred")
-    else:
-        state = question.status
-    line = f"{state}: {question.need} — why: {question.why}"
-    if question.resolution and question.status != "open":
-        line += f" — {question.resolution}"
-    if with_id:
-        line += f" (id {question.id})"
-    return line
-
-
 def _fmt_assessment(made: dict) -> str:
     lines = [f"Capability: {made['capability']}", f"Limits progress: {made['limiter']}", f"Why the approach fits: {made['fit']}"]
     if made.get("uncertain"):
@@ -1317,19 +1059,7 @@ def _fmt_assessment(made: dict) -> str:
     return "\n".join(lines)
 
 
-def _fmt_review(review) -> str:
-    lines = [f"Review {_span(review.first_day, review.last_day)}:", f"  Meant: {review.intended}",
-             "  Happened (Python's record):"]
-    lines.extend("    " + line for line in review.record.splitlines())
-    for label, value in (("Experienced", review.experienced), ("Supports", review.supports),
-                         ("Contradicts", review.contradicts), ("Uncertain", review.uncertain)):
-        if value:
-            lines.append(f"  {label}: {value}")
-    lines.append(f"  Decided: {review.decision}")
-    return "\n".join(lines)
-
-
-def _fmt_decisions(weeks: list, directions: list, reviews: list, tz) -> str:
+def _fmt_decisions(weeks: list, directions: list, tz) -> str:
     lines = ["Agreed directions (their press), newest first:"]
     if not directions:
         lines.append("  none yet")
@@ -1344,17 +1074,12 @@ def _fmt_decisions(weeks: list, directions: list, reviews: list, tz) -> str:
         when = (p.resolved_at or p.created_at).astimezone(tz).strftime("%-d %b")
         lines.append(f"  agreed {when}" + (f" — why: {p.reasoning}" if p.reasoning else "") + ":")
         lines.extend("    " + _fmt_session(x) for x in p.plan.get("week", []) if isinstance(x, dict) and x.get("date"))
-    lines.append("Reviews, newest first:")
-    if not reviews:
-        lines.append("  none yet")
-    for r in reviews:
-        lines.extend("  " + line for line in _fmt_review(r).splitlines())
     lines.append("Proposed = yours, unanswered (in context). Agreed = their press. Planned = the stored week. "
                  "Done = what the watch recorded (history).")
     return "\n".join(lines)
 
 
-def _fmt_athlete(entries: list, questions: list, today: date) -> str:
+def _fmt_athlete(entries: list) -> str:
     """The whole record: live entries, each with what it replaced beneath it;
     retired entries after, with their chains too; anything superseded that
     neither chain reaches, last. Every entry appears once."""
@@ -1391,16 +1116,11 @@ def _fmt_athlete(entries: list, questions: list, today: date) -> str:
     if left:
         lines.append("Superseded, replacement gone:")
         lines.extend("  " + _fmt_entry(e, with_id=False) + (f" — because {e.because}" if e.because else "") for e in left)
-    lines.append("Questions:")
-    if not questions:
-        lines.append("  None held.")
-    lines.extend("  " + _fmt_question(q, today, with_id=True) for q in questions)
     return "\n".join(lines)
 
 
-def _fmt_athlete_context(entries: list, questions: list, today: date) -> str:
-    """The cut that rides every Move turn: live entries, newest first, to a
-    ceiling; the questions still standing, with ids so an answer is one call."""
+def _fmt_athlete_context(entries: list) -> str:
+    """The cut that rides every Move turn: live entries, newest first, to a ceiling."""
     lines = [f"Athlete record ({_BASIS_KEY}):"]
     if not entries:
         lines.append("  Nothing held yet. Read the record; what you work out is a hypothesis; what they tell you is said.")
@@ -1408,15 +1128,6 @@ def _fmt_athlete_context(entries: list, questions: list, today: date) -> str:
     if len(entries) > _ENTRIES_IN_CONTEXT:
         lines.append(f"  +{len(entries) - _ENTRIES_IN_CONTEXT} more — move_get athlete")
     lines.append("  To correct or retire one: move_get athlete for its id.")
-    standing = [q for q in questions if q.status in ("open", "asked")
-                or (q.status == "deferred" and q.until is not None and q.until <= today)]
-    if not standing:
-        lines.append("  No question held. Asking one whose answer would change a decision: hold it (what=question, asked=true).")
-    if standing:
-        lines.append("Questions you hold (ask when it would change a decision; record the answer with its id):")
-        lines.extend("  " + _fmt_question(q, today, with_id=True) for q in standing[:_QUESTIONS_IN_CONTEXT])
-        if len(standing) > _QUESTIONS_IN_CONTEXT:
-            lines.append(f"  +{len(standing) - _QUESTIONS_IN_CONTEXT} more — move_get athlete")
     return "\n".join(lines)
 
 
@@ -1572,9 +1283,7 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
                     parts.append("Why the stored week: " + str(plan.plan["reasoning"]))
                 if plan.plan.get("assessment"):
                     made = plan.plan["assessment"]
-                    stale = " — A REVIEW HAS BEEN KEPT SINCE: revise this, or say in your reply why it stands" \
-                        if move_service.assessment_older_than_review(user_id) else " — revise it when the evidence does"
-                    parts.append(f"Assessment (yours, {date.fromisoformat(made['updated_on']).strftime('%-d %b')}{stale}):\n"
+                    parts.append(f"Assessment (yours, {date.fromisoformat(made['updated_on']).strftime('%-d %b')} — revise it when the evidence does):\n"
                                  + "\n".join("  " + line for line in _fmt_assessment(made).splitlines()
                                               if not line.startswith("Evidence:")))
                 else:
@@ -1585,9 +1294,7 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
         # What is held about them, and how each thing is known. Their press on a
         # week never changes this; only a new entry does.
         try:
-            parts.append(_fmt_athlete_context(
-                move_service.athlete(user_id), move_service.questions(user_id),
-                now.astimezone(move_service.timezone).date()))
+            parts.append(_fmt_athlete_context(move_service.athlete(user_id)))
         except Exception:
             _log.warning("training_context: athlete record failed", exc_info=True)
 
