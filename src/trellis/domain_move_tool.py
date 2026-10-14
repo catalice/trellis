@@ -843,27 +843,35 @@ def _reply(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> s
         raw = []
     if not isinstance(raw, list) or not all(isinstance(q, dict) for q in raw):
         return refused('questions is a list: [{"need": ..., "why": ...}] — [] when nothing would change a decision.')
-    standing = {q.need.strip().lower(): q for q in move_service.questions(user_id) if q.status in ("open", "asked")}
-    held = []
+    # Every question is checked before any is held: a refusal refuses the whole
+    # reply, with nothing half-written behind it.
+    checked = []
     try:
         for q in raw:
-            need, why = str(q.get("need") or "").strip(), str(q.get("why") or "").strip()
-            if not need or not why:
-                return refused("every question needs need and why — nothing was sent; send the reply again.")
+            checked.append(move_service.question_text(str(q.get("need") or ""), str(q.get("why") or "")))
+    except TooLongText as problem:
+        return refused(f"Not sent — {problem}. Shorter, then send the reply again.")
+    except ValueError:
+        return refused("every question needs need and why — nothing was sent; send the reply again.")
+    standing = {q.need.strip().lower(): q for q in move_service.questions(user_id) if q.status in ("open", "asked")}
+    held, not_held = [], []
+    for need, why in checked:
+        try:
             if need.lower() in standing:
                 again = standing[need.lower()]
                 if again.status == "open":
                     again, _ = move_service.move_question(user_id, again.id, status="asked", now=now)
                 held.append(again)
-                continue
-            held.append(move_service.hold_question(user_id, need=need, why=why, now=now, asked=True))
-    except TooLongText as problem:
-        return refused(f"Not sent — {problem}. Shorter, then send the reply again.")
-    except ValueError as problem:
-        return refused(f"Not sent — {problem}.")
-    except Exception:
-        _log.warning("move_update reply: holding a question failed", exc_info=True)
-        return unknown("Holding a question hit an error part-way — nothing was sent. Read move_get athlete, then reply again.")
+            else:
+                held.append(move_service.hold_question(user_id, need=need, why=why, now=now, asked=True))
+        except Exception:
+            _log.warning("move_update reply: holding a question failed", exc_info=True)
+            not_held.append(need)
+    if not_held:
+        # The reply still goes, with what WAS held beneath it; the record says what was not.
+        closing = "\n\n".join(_render_question(q) for q in held)
+        return partial("Sent, as written. NOT held (an error): " + "; ".join(not_held)
+                       + ". They are told. Ask again next turn.", reply=Reply(text=explanation, closing=closing))
     closing = "\n\n".join(_render_question(q) for q in held)
     return done("Sent, as written" + (", with the question(s) held and put to them:\n"
                                       + "\n".join(f"  {q.need} (id {q.id})" for q in held) if held else "")

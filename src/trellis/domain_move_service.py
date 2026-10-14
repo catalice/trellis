@@ -815,11 +815,18 @@ class MoveService:
 
     # -- what the coach still needs to know -------------------------------------
 
-    def hold_question(self, user_id: UUID, *, need: str, why: str, now: datetime,
-                      asked: bool = False) -> CoachQuestion:
+    @staticmethod
+    def question_text(need: str, why: str) -> tuple[str, str]:
+        """What a question may be held as — checked without writing, so a batch
+        can be refused whole before any of it is kept."""
         need_text, why_text = _capped("need", need, _QUESTION_WORDS), _capped("why", why, _QUESTION_WORDS)
         if need_text is None or why_text is None:
             raise ValueError("a question needs what is needed, and why it matters")
+        return need_text, why_text
+
+    def hold_question(self, user_id: UUID, *, need: str, why: str, now: datetime,
+                      asked: bool = False) -> CoachQuestion:
+        need_text, why_text = self.question_text(need, why)
         today = now.astimezone(self._tz).date()
         return self._repo.save_question(CoachQuestion(
             id=uuid4(), user_id=user_id, need=need_text, why=why_text, status="asked" if asked else "open",

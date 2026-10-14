@@ -452,7 +452,6 @@ class TestTheReplyContract:
                                                         "Nothing in sleep or HRV explains it.",
                                          "questions": [{"need": "why the running halved in mid-February",
                                                         "why": "an injury means a rebuild; life means picking up where they were"}]}),)),
-            Step(text=""),
             # day 4 — they say something else; the coach answers it and asks nothing new
             *said("Noted — a short easy run this evening is fine. The question from Monday is still open when you get to it."),
             # day 6 — they finally answer: the coach resolves THAT question by its id, then replies
@@ -522,3 +521,55 @@ class TestTheReplyContract:
         wiring = build(ScriptedModel([*said("All good — carry on as agreed.")]))
         reply = self._turn(wiring, user, clock, DAY_1, "Anything to change this week?")
         assert reply == "All good — carry on as agreed." and wiring.move_service.questions(user) == []
+
+
+class TestAfterTheReplyIsTaken:
+    """Two defects of the first contract cut: the model was asked once more
+    after its reply was taken (a paid call for nothing), and a reply whose
+    second question failed left the first one half-written behind a refusal."""
+
+    def test_no_further_call_is_made_once_the_reply_is_taken(self, app):
+        build, user, clock, _, _ = app
+        model = ScriptedModel([Step(tools=(("move_get", {"what": "week"}),)),
+                               *said("Carry on as agreed.", questions=(("sore after Sunday?", "decides the long run"),)),
+                               Step(text="THIS WOULD BE A WASTED CALL")])
+        wiring = build(model)
+        clock["now"] = DAY_1
+        reply = wiring.assembler.handle_turn(user, "Anything to change?")
+        assert model.steps_left == 1                                  # the step after the reply was never asked for
+        assert reply == "Carry on as agreed.\n\n❓ sore after Sunday?\n(It decides: decides the long run)"
+        assert len(model.results_given) == 2                          # the reply round's results were still given
+
+    def test_a_reply_whose_questions_cannot_all_be_held_is_refused_whole(self, app):
+        build, user, clock, _, _ = app
+        too_long = " ".join(["word"] * 31)
+        model = ScriptedModel([
+            Step(tools=(("move_update", {"what": "reply", "explanation": "Two things to settle.",
+                                         "questions": [{"need": "fine question", "why": "decides the week"},
+                                                       {"need": too_long, "why": "decides nothing"}]}),)),
+            *said("Two things to settle.", questions=(("fine question", "decides the week"),))])
+        wiring = build(model)
+        clock["now"] = DAY_1
+        reply = wiring.assembler.handle_turn(user, "Thoughts?")
+        held = wiring.move_service.questions(user, live_only=False)
+        assert [q.need for q in held] == ["fine question"]            # held once, on the retry — not before the refusal
+        assert reply == "Two things to settle.\n\n❓ fine question\n(It decides: decides the week)"
+
+    def test_a_question_that_fails_to_hold_mid_way_is_told_and_the_reply_still_goes(self, app, monkeypatch):
+        build, user, clock, _, _ = app
+        model = ScriptedModel([*said("Two things.", questions=(("first", "decides a"), ("second", "decides b")))])
+        wiring = build(model)
+        real = wiring.move_service.hold_question
+        calls = {"n": 0}
+
+        def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("the lights went out")
+            return real(*args, **kwargs)
+        monkeypatch.setattr(wiring.move_service, "hold_question", flaky)
+        clock["now"] = DAY_1
+        reply = wiring.assembler.handle_turn(user, "Thoughts?")
+        assert reply.startswith("Two things.\n\n❓ first\n(It decides: decides a)")
+        assert "⚠️ Partly done: Sent, as written. NOT held (an error): second" in reply
+        assert [q.need for q in wiring.move_service.questions(user)] == ["first"]

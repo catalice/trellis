@@ -166,7 +166,7 @@ class ReplyContract:
     bypassed: str             # the record's line when the retry did not help
 
     def satisfied_by(self, action: "ActionRecord") -> bool:
-        return (action.status is Status.SUCCEEDED and action.reply is not None
+        return (action.status in (Status.SUCCEEDED, Status.PARTIAL) and action.reply is not None
                 and action.tool == self.tool and action.input.get("what") == self.what)
 
 
@@ -277,9 +277,10 @@ def refused(text: str, *, prerequisite: bool = False) -> ActionResult:
     return ActionResult(text, Status.FAILED, correctable=True, prerequisite=prerequisite)
 
 
-def partial(text: str) -> ActionResult:
-    """Some of it happened — say what didn't."""
-    return ActionResult(text, Status.PARTIAL)
+def partial(text: str, reply: "Reply | None" = None) -> ActionResult:
+    """Some of it happened — say what didn't. A reply taken partly (its
+    questions not all held) still carries the reply: the record says the rest."""
+    return ActionResult(text, Status.PARTIAL, reply=reply)
 
 
 def unknown(text: str) -> ActionResult:

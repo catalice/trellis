@@ -232,5 +232,4 @@ def said(text: str, questions: tuple[tuple[str, str], ...] = ()) -> list[Step]:
     move_update what=reply (explanation + the questions to ask), then the
     turn ends. Splice it where a script used to end with Step(text=...)."""
     return [Step(tools=(("move_update", {"what": "reply", "explanation": text,
-                                        "questions": [{"need": n, "why": w} for n, w in questions]}),)),
-            Step(text="")]
+                                        "questions": [{"need": n, "why": w} for n, w in questions]}),))]

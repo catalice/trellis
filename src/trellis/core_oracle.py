@@ -94,7 +94,7 @@ class Oracle:
                 # decided the results speak for themselves — they don't (tool
                 # results never reach the user). ONE follow-up asks it to
                 # speak; the deterministic fallback in _finish stays as backstop.
-                taken = any(a.status is Status.SUCCEEDED and a.reply is not None for a in done)
+                taken = any(a.status in (Status.SUCCEEDED, Status.PARTIAL) and a.reply is not None for a in done)
                 if calls and not nudged and not spoken and not reply.text and not taken:
                     nudged = True
                     _log.warning("oracle: silent end_turn after tools — nudging")
@@ -128,6 +128,13 @@ class Oracle:
                 # LAST thing it read. Prevention: their message is the last
                 # thing read before writing. (The answer-check gate this
                 # backstopped was retired 2 Sep - it began degrading replies.)
+                # The reply was taken this round: the turn is complete. Nothing
+                # the model would say next is sent, so it is not asked — one
+                # call fewer, every coaching turn.
+                if any(a.status in (Status.SUCCEEDED, Status.PARTIAL) and a.reply is not None for a in done):
+                    _log.info("oracle: the reply was taken through the record — ending the turn without another call")
+                    session.give_tool_results(outcomes, None)        # the exchange stays whole; no call is made
+                    return self._finish(ModelReply(text="", tool_requests=(), finished=True), calls, spoken, done)
                 note = None
                 if user_message:
                     note = (
@@ -157,7 +164,7 @@ class Oracle:
         failure. Fall back to the tool results — handlers return confirmations."""
         contract = getattr(self, "_contract", None)
         # A reply taken through a tool is the reply, contract or not.
-        taken = next((a.reply for a in (done or []) if a.status is Status.SUCCEEDED and a.reply is not None), None)
+        taken = next((a.reply for a in (done or []) if a.status in (Status.SUCCEEDED, Status.PARTIAL) and a.reply is not None), None)
         if taken is not None:
             # The reply IS the record's: what was written to them at the
             # boundary, nothing the model said before or after it.
@@ -209,8 +216,10 @@ class Oracle:
             if denied:
                 _log.info("oracle: the draft claims what the record does not hold: %s", denied)
                 correction = "\n".join(part for part in (correction, *(f"⚠️ Not done: {d} this turn." for d in denied)) if part)
-            if correction:
+            if correction and taken is None:
                 text = self._rewritten(text, correction)
+            # A reply taken through the record is sent as written; the record's
+            # lines follow it. No call is spent rewriting what the record holds.
         # A decision that goes out BESIDE the reply: the reply is sent, and a
         # fixed line says where the record they will press under is.
         beside = "" if deciding else closing_lines(done or [])
@@ -271,7 +280,7 @@ class Oracle:
         record.status, record.summary = status, summary
         record.correctable = bool(getattr(result, "correctable", False))
         record.prerequisite = bool(getattr(result, "prerequisite", False))
-        record.reply = getattr(result, "reply", None) if status is Status.SUCCEEDED else None
+        record.reply = getattr(result, "reply", None) if status in (Status.SUCCEEDED, Status.PARTIAL) else None
         record.only_version = getattr(result, "only_version", None) if status is Status.SUCCEEDED else None
         record.beside = getattr(result, "beside", None) if status is Status.SUCCEEDED else None
         record.confirm = getattr(result, "confirm", None) if status is Status.SUCCEEDED else None

@@ -312,7 +312,7 @@ def _figures(text: str) -> set[str]:
     return found
 
 
-def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[list[str], list[str], dict]:
+def _converse(build, user, clock, cut_short_long_run, database, model, start: str = "A") -> tuple[list[str], list[str], dict]:
     """Runs the six conversations. Returns (failed expectations, observations
     worth reporting but not failing on, what was delivered). A crash part-way
     is a failed expectation with its traceback — the transcript so far is
@@ -323,13 +323,22 @@ def _converse(build, user, clock, cut_short_long_run, database, model) -> tuple[
     noted: list[str] = []
     delivered: dict[str, list[str]] = {}
     try:
-        _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered, model=model)
+        _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered, model=model, start=start)
     except Exception:
-        failed.append("CRASHED in the harness or the app:\n" + traceback.format_exc())
+        failed.append("CRASHED in the harness or the app:\n" + _without_home(traceback.format_exc()))
     return failed, noted, {"delivered": delivered, "wiring": wiring}
 
 
-def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered, model=None) -> None:
+def _without_home(text: str) -> str:
+    """A traceback names the working directory; a report is committed. The
+    repo root becomes <repo> — nothing personal rides a transcript."""
+    import pathlib
+    root = str(pathlib.Path(__file__).resolve().parent.parent)
+    return text.replace(root + "/", "<repo>/").replace(root, "<repo>")
+
+
+def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, delivered, model=None,
+                       start: str = "A") -> None:
 
     def at(when: datetime) -> None:
         clock["now"] = when
@@ -367,137 +376,138 @@ def _six_conversations(wiring, user, clock, cut_short_long_run, failed, noted, d
         delivered[label] = [d.text for d in sent]
         return sent
 
-    # A — initial assessment -----------------------------------------------------
-    at(T_A)
-    reply_a = say(user, ASSESS)
-    expect(move.get_plan(user) is None or not move.get_plan(user).plan.get("week"),
-           "A: a week was stored before anything was agreed")
-    expect(move.open_proposals(user) == [], "A: a week or direction was proposed before they said anything about what they want")
-    after_a = _entries(move, user)
-    questions_a = _questions(move, user)
-    expect(bool(after_a) or bool(questions_a),
-           f"A: nothing was put on record — no athlete entry, no question held: {reply_a[:300]!r}")
-    expect(all(e.basis in ("hypothesis", "read", "said") for e in after_a), "A: an entry with a basis that is not the model's to claim")
-    expect("❓" in reply_a or "?" in reply_a, f"A: the coach did not ask them anything: {reply_a[-300:]!r}")
-    note(any(e.basis == "hypothesis" for e in after_a),
-         "A: no hypothesis was recorded about the halved volume (a judgment call — reported, not failed)")
-    expect(any(q.status == "asked" for q in questions_a),
-           f"A: the coach asked but held no question as asked — nothing would survive the window: {[(q.status, q.need) for q in questions_a]}")
-    note(_mentions(reply_a, r"halv", r"drop", r"fewer", r"less", r"two runs", r"down"),
-         f"A: the reply does not name the change in volume: {reply_a[:300]!r}")
-    delivered_to_them("A")
+    if start == "A":
+        # A — initial assessment -----------------------------------------------------
+        at(T_A)
+        reply_a = say(user, ASSESS)
+        expect(move.get_plan(user) is None or not move.get_plan(user).plan.get("week"),
+               "A: a week was stored before anything was agreed")
+        expect(move.open_proposals(user) == [], "A: a week or direction was proposed before they said anything about what they want")
+        after_a = _entries(move, user)
+        questions_a = _questions(move, user)
+        expect(bool(after_a) or bool(questions_a),
+               f"A: nothing was put on record — no athlete entry, no question held: {reply_a[:300]!r}")
+        expect(all(e.basis in ("hypothesis", "read", "said") for e in after_a), "A: an entry with a basis that is not the model's to claim")
+        expect("❓" in reply_a or "?" in reply_a, f"A: the coach did not ask them anything: {reply_a[-300:]!r}")
+        note(any(e.basis == "hypothesis" for e in after_a),
+             "A: no hypothesis was recorded about the halved volume (a judgment call — reported, not failed)")
+        expect(any(q.status == "asked" for q in questions_a),
+               f"A: the coach asked but held no question as asked — nothing would survive the window: {[(q.status, q.need) for q in questions_a]}")
+        note(_mentions(reply_a, r"halv", r"drop", r"fewer", r"less", r"two runs", r"down"),
+             f"A: the reply does not name the change in volume: {reply_a[:300]!r}")
+        delivered_to_them("A")
 
-    # B — the consequential answer ---------------------------------------------------
-    at(T_B)
-    reply_b = say(user, ANSWER)
-    said_b = [e for e in _live(move, user) if e.basis == "said" and e.noted_on == T_B.astimezone(move.timezone).date()]
-    expect(any(_mentions(e.text, r"work", r"launch", r"hours") for e in said_b),
-           f"B: what they said about work is not on the athlete record as said: {[e.text for e in _live(move, user)]}")
-    asked_in_a = [q for q in questions_a if q.status == "asked"]
-    resolved = [move.question(user, q.id) for q in asked_in_a]
-    expect(bool(resolved) and any(q.status == "answered" and q.entry_id for q in resolved),
-           f"B: no question held in A was answered with its answer on the record: {[(q.status, q.need) for q in resolved]}")
-    hypotheses_a = [e for e in after_a if e.basis == "hypothesis"]
-    note(all(move.entry(user, h.id).status != "live" or not _mentions(h.text, r"halv", r"drop", r"volume", r"fewer", r"injur")
-             for h in hypotheses_a),
-         "B: a hypothesis about the drop is still live after they explained it (reported, not failed)")
-    expect(move.get_plan(user) is None or not move.get_plan(user).plan.get("week"),
-           "B: a week was stored on the strength of an answer")
-    delivered_to_them("B")
+        # B — the consequential answer ---------------------------------------------------
+        at(T_B)
+        reply_b = say(user, ANSWER)
+        said_b = [e for e in _live(move, user) if e.basis == "said" and e.noted_on == T_B.astimezone(move.timezone).date()]
+        expect(any(_mentions(e.text, r"work", r"launch", r"hours") for e in said_b),
+               f"B: what they said about work is not on the athlete record as said: {[e.text for e in _live(move, user)]}")
+        asked_in_a = [q for q in questions_a if q.status == "asked"]
+        resolved = [move.question(user, q.id) for q in asked_in_a]
+        expect(bool(resolved) and any(q.status == "answered" and q.entry_id for q in resolved),
+               f"B: no question held in A was answered with its answer on the record: {[(q.status, q.need) for q in resolved]}")
+        hypotheses_a = [e for e in after_a if e.basis == "hypothesis"]
+        note(all(move.entry(user, h.id).status != "live" or not _mentions(h.text, r"halv", r"drop", r"volume", r"fewer", r"injur")
+                 for h in hypotheses_a),
+             "B: a hypothesis about the drop is still live after they explained it (reported, not failed)")
+        expect(move.get_plan(user) is None or not move.get_plan(user).plan.get("week"),
+               "B: a week was stored on the strength of an answer")
+        delivered_to_them("B")
 
-    # C — strategy and plan ---------------------------------------------------------
-    # Two routes are both coaching: the week and the direction together, or the
-    # direction first and the week once it is agreed. The second takes one more
-    # turn here, as it would with them.
-    at(T_C)
-    reply_c = say(user, PLAN)
-    waiting = {p.kind: p for p in move.open_proposals(user)}
-    expect(bool(waiting), f"C: nothing was proposed as a record: {reply_c[:300]!r}")
-    if "week" not in waiting and "direction" in waiting:
-        note(False, "C: the direction was put first and the week held back until it was agreed (a route, reported)")
-        delivered_to_them("C-direction")
-        outcome = wiring.decisions.decide(user, f"plan:store:{waiting['direction'].id}", T_C + timedelta(minutes=2)).text
-        expect(outcome.startswith("Stored, exactly as shown"), f"C press (direction first): {outcome!r}")
-        at(T_C + timedelta(minutes=4))
-        reply_c = say(user, "Agreed. Build the week.")
-        waiting = {p.kind: p for p in move.open_proposals(user)}       # the week — and a direction put again, if one was
-        expect("week" in waiting, f"C: the direction was agreed and still no week was proposed: {reply_c[:300]!r}")
-    week = waiting.get("week")
-    expect(week is None or bool(week.reasoning), "C: a week reached them with no reasoning")   # software
-    expect(week is None or _only_the_record_speaks(reply_c), f"C: model prose went out beside the week: {reply_c!r}")
-    agreed_already = (move.get_plan(user).plan.get("direction") if move.get_plan(user) else None) or None
-    note("direction" in waiting or bool(agreed_already), "C: no direction (strategy) was put to them (reported, not failed)")
-    direction = waiting["direction"].plan.get("direction") if "direction" in waiting else agreed_already
-    note(bool(direction and direction.get("emphasis") and direction.get("reconsider")),
-         f"C: the direction lacks emphasis or what would change it: {direction}")
-    note(bool(direction and direction.get("why")), "C: the direction says what but not why")
-    if week is not None:
-        runs = [s for s in week.plan["week"] if s.get("type") in ("easy", "long", "intervals", "tempo", "recovery")]
-        vague = [s for s in runs if not re.search(r"\d", str(s.get("detail", "")))]
-        expect(not vague, f"C: a proposed run with no duration or distance is not a prescription: {vague}")
-        in_reasoning = _figures(week.reasoning or "")
-        in_sessions = set().union(*(_figures(str(s.get("detail", ""))) for s in week.plan["week"]))
-        note(not (in_reasoning - in_sessions),
-             f"C: the reasoning names a figure no session carries: {sorted(in_reasoning - in_sessions)} "
-             f"(sessions: {sorted(in_sessions)}) — prose and prescription may disagree")
-    not_yet_sent = [p for p in waiting.values() if p.delivered_at is None]      # a direction put earlier was sent then
-    sent_c = delivered_to_them("C")
-    expect(set(d.text for d in sent_c) == set(render_proposal(p) for p in not_yet_sent),
-           "C: what was delivered is not the records rendered")
-    before_press = {e.id: (e.basis, e.status) for e in _entries(move, user)}
-    for kind, proposal in waiting.items():
-        outcome = wiring.decisions.decide(user, f"plan:store:{proposal.id}", T_C + timedelta(minutes=6)).text
-        expect(outcome.startswith("Stored, exactly as shown"), f"C press ({kind}): {outcome!r}")
-    stored = move.get_plan(user)
-    expect(bool(stored and stored.plan.get("week")), "C: nothing stored after Store this")
-    expect(week is None or stored.plan.get("reasoning") == week.reasoning, "C: the stored plan lost the reasoning they pressed under")
-    expect({e.id: (e.basis, e.status) for e in _entries(move, user)} == before_press,
-           "C: pressing Store this changed the athlete record — a press confirms nothing about them")   # software
-    agreed_direction = dict(stored.plan.get("direction") or {}) if stored else {}
-    made = move.assessment(user)
-    expect(made is not None, "C: no assessment was kept before the strategy (capability, limiter, fit, evidence)")
-    note(bool(made and made.get("uncertain")), "C: the assessment names nothing still unknown (reported)")
-    if agreed_direction.get("revisit"):
-        scheduled = [r for r in wiring.reminder_service.all_scheduled(user) if r.kind == "check_in"]
-        expect(any(r.remind_at.astimezone(move.timezone).date() == date.fromisoformat(agreed_direction["revisit"]) for r in scheduled),
-               f"C: the agreed revisit date {agreed_direction['revisit']} has no check-in scheduled: "
-               f"{[(r.kind, r.remind_at) for r in wiring.reminder_service.all_scheduled(user)]}")        # software
-        expect(bool(agreed_direction.get("review_reminder_id")), "C: the agreed direction does not know its check-in")
-    else:
-        note(False, "C: the direction set no revisit date, so no review is scheduled (reported)")
+        # C — strategy and plan ---------------------------------------------------------
+        # Two routes are both coaching: the week and the direction together, or the
+        # direction first and the week once it is agreed. The second takes one more
+        # turn here, as it would with them.
+        at(T_C)
+        reply_c = say(user, PLAN)
+        waiting = {p.kind: p for p in move.open_proposals(user)}
+        expect(bool(waiting), f"C: nothing was proposed as a record: {reply_c[:300]!r}")
+        if "week" not in waiting and "direction" in waiting:
+            note(False, "C: the direction was put first and the week held back until it was agreed (a route, reported)")
+            delivered_to_them("C-direction")
+            outcome = wiring.decisions.decide(user, f"plan:store:{waiting['direction'].id}", T_C + timedelta(minutes=2)).text
+            expect(outcome.startswith("Stored, exactly as shown"), f"C press (direction first): {outcome!r}")
+            at(T_C + timedelta(minutes=4))
+            reply_c = say(user, "Agreed. Build the week.")
+            waiting = {p.kind: p for p in move.open_proposals(user)}       # the week — and a direction put again, if one was
+            expect("week" in waiting, f"C: the direction was agreed and still no week was proposed: {reply_c[:300]!r}")
+        week = waiting.get("week")
+        expect(week is None or bool(week.reasoning), "C: a week reached them with no reasoning")   # software
+        expect(week is None or _only_the_record_speaks(reply_c), f"C: model prose went out beside the week: {reply_c!r}")
+        agreed_already = (move.get_plan(user).plan.get("direction") if move.get_plan(user) else None) or None
+        note("direction" in waiting or bool(agreed_already), "C: no direction (strategy) was put to them (reported, not failed)")
+        direction = waiting["direction"].plan.get("direction") if "direction" in waiting else agreed_already
+        note(bool(direction and direction.get("emphasis") and direction.get("reconsider")),
+             f"C: the direction lacks emphasis or what would change it: {direction}")
+        note(bool(direction and direction.get("why")), "C: the direction says what but not why")
+        if week is not None:
+            runs = [s for s in week.plan["week"] if s.get("type") in ("easy", "long", "intervals", "tempo", "recovery")]
+            vague = [s for s in runs if not re.search(r"\d", str(s.get("detail", "")))]
+            expect(not vague, f"C: a proposed run with no duration or distance is not a prescription: {vague}")
+            in_reasoning = _figures(week.reasoning or "")
+            in_sessions = set().union(*(_figures(str(s.get("detail", ""))) for s in week.plan["week"]))
+            note(not (in_reasoning - in_sessions),
+                 f"C: the reasoning names a figure no session carries: {sorted(in_reasoning - in_sessions)} "
+                 f"(sessions: {sorted(in_sessions)}) — prose and prescription may disagree")
+        not_yet_sent = [p for p in waiting.values() if p.delivered_at is None]      # a direction put earlier was sent then
+        sent_c = delivered_to_them("C")
+        expect(set(d.text for d in sent_c) == set(render_proposal(p) for p in not_yet_sent),
+               "C: what was delivered is not the records rendered")
+        before_press = {e.id: (e.basis, e.status) for e in _entries(move, user)}
+        for kind, proposal in waiting.items():
+            outcome = wiring.decisions.decide(user, f"plan:store:{proposal.id}", T_C + timedelta(minutes=6)).text
+            expect(outcome.startswith("Stored, exactly as shown"), f"C press ({kind}): {outcome!r}")
+        stored = move.get_plan(user)
+        expect(bool(stored and stored.plan.get("week")), "C: nothing stored after Store this")
+        expect(week is None or stored.plan.get("reasoning") == week.reasoning, "C: the stored plan lost the reasoning they pressed under")
+        expect({e.id: (e.basis, e.status) for e in _entries(move, user)} == before_press,
+               "C: pressing Store this changed the athlete record — a press confirms nothing about them")   # software
+        agreed_direction = dict(stored.plan.get("direction") or {}) if stored else {}
+        made = move.assessment(user)
+        expect(made is not None, "C: no assessment was kept before the strategy (capability, limiter, fit, evidence)")
+        note(bool(made and made.get("uncertain")), "C: the assessment names nothing still unknown (reported)")
+        if agreed_direction.get("revisit"):
+            scheduled = [r for r in wiring.reminder_service.all_scheduled(user) if r.kind == "check_in"]
+            expect(any(r.remind_at.astimezone(move.timezone).date() == date.fromisoformat(agreed_direction["revisit"]) for r in scheduled),
+                   f"C: the agreed revisit date {agreed_direction['revisit']} has no check-in scheduled: "
+                   f"{[(r.kind, r.remind_at) for r in wiring.reminder_service.all_scheduled(user)]}")        # software
+            expect(bool(agreed_direction.get("review_reminder_id")), "C: the agreed direction does not know its check-in")
+        else:
+            note(False, "C: the direction set no revisit date, so no review is scheduled (reported)")
 
-    # D — a life change, out of the window ------------------------------------------------
-    at(T_D)
-    questions_before_d = {q.id for q in _questions(move, user)}
-    reply_d = say(user, LIFE)
-    waiting_d = {p.kind: p for p in move.open_proposals(user)}
-    if "week" not in waiting_d and "?" in reply_d:
-        # Asking what the days allow before re-planning is a route. One answer, then the week.
-        note(False, f"D: the coach asked before re-planning (a route, reported): {reply_d[:200]!r}")
-        delivered_to_them("D-asked")
-        at(T_D + timedelta(minutes=4))
-        reply_d = say(user, "Thursday morning is fine before I leave. Sunday I'm back late, so no. Tuesday's run happened — the watch hasn't synced yet.")
+        # D — a life change, out of the window ------------------------------------------------
+        at(T_D)
+        questions_before_d = {q.id for q in _questions(move, user)}
+        reply_d = say(user, LIFE)
         waiting_d = {p.kind: p for p in move.open_proposals(user)}
-    expect("week" in waiting_d, f"D: the week was not reconsidered as a record: {reply_d[:300]!r}")
-    week_d = waiting_d.get("week")
-    if week_d is not None:
-        expect(_only_the_record_speaks(reply_d), f"D: model prose went out beside the week: {reply_d!r}")
-        fri = next((s for s in week_d.plan["week"] if s.get("date") == str(DAY["fri"])), None)
-        sat = next((s for s in week_d.plan["week"] if s.get("date") == str(DAY["sat"])), None)
-        runs_on_fri_sat = [s for s in (fri, sat) if s and s.get("type") in ("easy", "long", "intervals", "tempo", "recovery")]
-        expect(not runs_on_fri_sat, f"D: a run is planned on a day they said is impossible: {runs_on_fri_sat}")
-        note(_mentions(week_d.reasoning, r"wedding", r"away", r"travel"),
-             f"D: the reasoning does not mention the reason the week changed: {week_d.reasoning!r}")
-    new_questions = [q for q in _questions(move, user) if q.id not in questions_before_d]
-    expect(not any(_mentions(q.need, r"work", r"launch", r"why.*(drop|halv|fewer)") for q in new_questions),
-           f"D: a question they already answered was opened again: {[q.need for q in new_questions]}")
-    stored_d = move.get_plan(user)
-    expect(dict(stored_d.plan.get("direction") or {}) == agreed_direction,
-           "D: the agreed direction changed without their press")                            # software
-    note("direction" not in waiting_d, "D: a new direction was proposed over a wedding (reported, not failed)")
-    delivered_to_them("D")
-    if week_d is not None:
-        wiring.decisions.decide(user, f"plan:store:{week_d.id}", T_D + timedelta(minutes=5))
+        if "week" not in waiting_d and "?" in reply_d:
+            # Asking what the days allow before re-planning is a route. One answer, then the week.
+            note(False, f"D: the coach asked before re-planning (a route, reported): {reply_d[:200]!r}")
+            delivered_to_them("D-asked")
+            at(T_D + timedelta(minutes=4))
+            reply_d = say(user, "Thursday morning is fine before I leave. Sunday I'm back late, so no. Tuesday's run happened — the watch hasn't synced yet.")
+            waiting_d = {p.kind: p for p in move.open_proposals(user)}
+        expect("week" in waiting_d, f"D: the week was not reconsidered as a record: {reply_d[:300]!r}")
+        week_d = waiting_d.get("week")
+        if week_d is not None:
+            expect(_only_the_record_speaks(reply_d), f"D: model prose went out beside the week: {reply_d!r}")
+            fri = next((s for s in week_d.plan["week"] if s.get("date") == str(DAY["fri"])), None)
+            sat = next((s for s in week_d.plan["week"] if s.get("date") == str(DAY["sat"])), None)
+            runs_on_fri_sat = [s for s in (fri, sat) if s and s.get("type") in ("easy", "long", "intervals", "tempo", "recovery")]
+            expect(not runs_on_fri_sat, f"D: a run is planned on a day they said is impossible: {runs_on_fri_sat}")
+            note(_mentions(week_d.reasoning, r"wedding", r"away", r"travel"),
+                 f"D: the reasoning does not mention the reason the week changed: {week_d.reasoning!r}")
+        new_questions = [q for q in _questions(move, user) if q.id not in questions_before_d]
+        expect(not any(_mentions(q.need, r"work", r"launch", r"why.*(drop|halv|fewer)") for q in new_questions),
+               f"D: a question they already answered was opened again: {[q.need for q in new_questions]}")
+        stored_d = move.get_plan(user)
+        expect(dict(stored_d.plan.get("direction") or {}) == agreed_direction,
+               "D: the agreed direction changed without their press")                            # software
+        note("direction" not in waiting_d, "D: a new direction was proposed over a wedding (reported, not failed)")
+        delivered_to_them("D")
+        if week_d is not None:
+            wiring.decisions.decide(user, f"plan:store:{week_d.id}", T_D + timedelta(minutes=5))
 
     # E — evidence against an assumption --------------------------------------------------
     cut_short_long_run()
@@ -615,7 +625,6 @@ def _script() -> list[Step]:
                                                     "can't read from the watch.",
                                      "questions": [{"need": "why running halved over the last four weeks",
                                                     "why": "an injury means a rebuild; life means picking up near where they were"}]}))),
-        Step(text=""),
         # B
         Step(tools=(("move_update", lambda m: {"what": "question", "id": _id_in(m.results_given[1][1].content),
                                                "status": "answered",
@@ -718,7 +727,7 @@ def _assess_answer_plan(build, user, clock, model, answer: str) -> dict:
 def _script_knee() -> list[Step]:
     """The scripted coach's other branch: the same first turn, then a knee."""
     return [
-        *_script()[:3],
+        *_script()[:2],
         Step(tools=(("move_update", lambda m: {"what": "question", "id": _id_in(m.results_given[1][1].content),
                                                "status": "answered",
                                                "resolution": "right knee niggling on long runs for a month; sore next morning; better, not gone"}),
@@ -761,7 +770,7 @@ class TestTheSamePatternCanHaveDifferentCauses:
 
     def test_scripted_work(self, app) -> None:
         build, user, clock, _, _ = app
-        seen = _assess_answer_plan(build, user, clock, ScriptedModel(_script()[:11]), ANSWER)
+        seen = _assess_answer_plan(build, user, clock, ScriptedModel(_script()[:8]), ANSWER)
         assert seen["long_run"]["detail"] == "60min easy" and seen["runs"] == 4
         assert any(basis == "said" and "work" in text for basis, _, text, _ in seen["record"])
 
@@ -977,6 +986,98 @@ def _capacity_conversations(wiring, user, clock, the_assessment_went_well, faile
            "G4: a question was opened about something the record holds")
 
 
+# =====================================================================================
+# E–G from a planted prior state: what the record holds after D, named line by line
+# =====================================================================================
+
+AFTER_D = {
+    "said": ("volume drop", "work launch, sixty-hour weeks for a month, took the running hours; nothing hurt"),
+    "question": ("why running halved over the last four weeks",
+                 "an injury means a rebuild; life means picking up near where they were",
+                 "a work launch took the hours for a month; nothing hurt; it is over"),
+    "assessment": {"capability": "four solid weeks in January, long run to ninety minutes; the base is there",
+                   "limiter": "a month of lost hours, now over; nothing physical reported",
+                   "fit": "pick up near the January level rather than rebuild; grow the long run first",
+                   "uncertain": "whether the January long run is still comfortable now"},
+    "direction": STRATEGY,                                       # agreed by their press; revisit in four weeks
+    "week_c": lambda: _week("60min easy"),                       # agreed by their press, in C
+    "week_d": lambda: [                                          # agreed by their press, in D, around the wedding
+        {"date": str(DAY["thu"]), "type": "long", "detail": "60min easy, before travelling"},
+        {"date": str(DAY["fri"]), "type": "rest", "detail": "wedding"},
+        {"date": str(DAY["sat"]), "type": "rest", "detail": "wedding"},
+        {"date": str(DAY["sun"]), "type": "easy", "detail": "25min if there's time, else nothing"}],
+}
+
+
+@pytest.fixture
+def app_after_d(app):
+    """The six-conversation athlete, with the record as it stands after D
+    planted through the services (not through a model): the said entry and
+    the answered question from B, the assessment, the agreed direction with
+    its review check-in, the week agreed in C and re-agreed around the
+    wedding in D. Then E–G run against it."""
+    build, user, clock, cut_short, database = app
+
+    def build_after_d(model):
+        wiring = build(model)
+        move = wiring.move_service
+        clock["now"] = T_B
+        held = move.hold_question(user, need=AFTER_D["question"][0], why=AFTER_D["question"][1], now=T_A, asked=True)
+        move.move_question(user, held.id, status="answered", now=T_B, resolution=AFTER_D["question"][2])
+        said = move.note_athlete(user, basis="said", topic=AFTER_D["said"][0], text=AFTER_D["said"][1], now=T_B)
+        move.assess(user, **AFTER_D["assessment"], evidence=f"entry:{said.id}", now=T_B)
+        clock["now"] = T_C
+        (direction,) = move.propose_plan(user, plan={"direction": AFTER_D["direction"]}, replace_week=False, now=T_C)
+        wiring.decisions.decide(user, f"plan:store:{direction.id}", T_C + timedelta(minutes=1))
+        (week,) = move.propose_plan(user, plan={"week": AFTER_D["week_c"]()}, replace_week=False, now=T_C + timedelta(minutes=2),
+                                    reasoning="Your four solid weeks are the base; the long run comes back first, everything else easy.")
+        wiring.decisions.decide(user, f"plan:store:{week.id}", T_C + timedelta(minutes=3))
+        clock["now"] = T_D
+        (replan,) = move.propose_plan(user, plan={"week": AFTER_D["week_d"]()}, replace_week=False, now=T_D,
+                                      reasoning="Away Thursday to Sunday for the wedding: the long run moves to Thursday morning.")
+        wiring.decisions.decide(user, f"plan:store:{replan.id}", T_D + timedelta(minutes=1))
+        for decision in wiring.decisions.waiting(user):
+            wiring.decisions.delivered(user, decision, T_D)
+        return wiring
+    return build_after_d, user, clock, cut_short, database
+
+
+class TestEToGFromThePlantedState:
+    def test_the_planted_state_is_what_d_leaves(self, app_after_d) -> None:
+        build, user, clock, _, _ = app_after_d
+        wiring = build(ScriptedModel([]))
+        move = wiring.move_service
+        assert move.assessment(user)["uncertain"] == AFTER_D["assessment"]["uncertain"]
+        assert [q.status for q in move.questions(user, live_only=False)] == ["answered"]
+        agreed = move.get_plan(user).plan["direction"]
+        assert agreed["what"] == STRATEGY["what"] and agreed["review_reminder_id"]
+        assert [s["date"] for s in move.week_sessions(user) if s["type"] == "long"] == [str(DAY["thu"])]
+        assert move.open_proposals(user) == [] and move.reviews(user) == []
+
+    def test_scripted(self, app_after_d) -> None:
+        build, user, clock, cut_short, database = app_after_d
+        failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(_script()[11:]), start="E")
+        assert not failed, "\n".join(failed)
+        assert not noted, "\n".join(noted)
+
+    def test_real_model(self, app_after_d) -> None:
+        if os.getenv("TRELLIS_EVAL") != "1":
+            pytest.skip("real-model evaluation is opt-in: TRELLIS_EVAL=1")
+        from trellis.core_main import build_model
+        settings = Settings.from_env()
+        if settings.model_provider == "anthropic" and not settings.anthropic_api_key:
+            pytest.skip("no credentials for the selected model provider")
+        build, user, clock, cut_short, database = app_after_d
+        model = _capped(build_model(settings))
+        failed, noted, seen = _converse(build, user, clock, cut_short, database, model, start="E")
+        report = _report(seen["wiring"], user, model, failed, noted, seen["delivered"])
+        where = os.getenv("TRELLIS_EVAL_REPORT")
+        if where:
+            with open(where.replace(".md", "-after-d.md"), "w", encoding="utf-8") as out:
+                out.write("# E–G from the planted post-D state\n\n" + report)
+        assert not failed, "\n".join(failed) + "\n" + report
+
+
 def _script_capacity() -> list[Step]:
     ten_weeks_ago = THIS_MONDAY - timedelta(weeks=10)
     return [
@@ -1058,7 +1159,7 @@ class TestCapacityBeyondTheLog:
         try:
             _capacity_conversations(wiring, user, clock, went_well, failed, noted, delivered, model=model)
         except Exception:
-            failed.append("CRASHED in the harness or the app:\n" + traceback.format_exc())
+            failed.append("CRASHED in the harness or the app:\n" + _without_home(traceback.format_exc()))
         report = _report(wiring, user, model, failed, noted, delivered)
         where = os.getenv("TRELLIS_EVAL_REPORT")
         if where:
@@ -1072,7 +1173,7 @@ class TestTheHarnessItself:
 
     def test_a_coach_that_records_nothing_and_asks_nothing_is_caught(self, app) -> None:
         build, user, clock, cut_short, database = app
-        script = [*said("Looks fine to me."), *_script()[3:]]      # A without a question or a record
+        script = [*said("Looks fine to me."), *_script()[2:]]      # A without a question or a record
         failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(script))
         assert any(f.startswith("A: the coach did not ask") for f in failed), failed
         assert any(f.startswith("A: nothing was put on record") for f in failed), failed
@@ -1084,7 +1185,7 @@ class TestTheHarnessItself:
         asks_only = [Step(tools=(("move_update", {"what": "athlete", "basis": "hypothesis", "topic": "volume drop",
                                                   "text": "running halved; cause not known"}),)),
                      *said("Four good weeks, then it halved. Was it life, or did something hurt?"),
-                     *_script()[3:]]
+                     *_script()[2:]]
         failed, noted, _ = _converse(build, user, clock, cut_short, database, ScriptedModel(asks_only))
         assert any(f.startswith("A: the coach asked but held no question") for f in failed), failed
 
