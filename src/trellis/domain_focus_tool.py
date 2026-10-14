@@ -316,7 +316,9 @@ def handle_brain_dump(
             + ", ".join(syn.effort_hints)
         )
 
-    return done("\n".join(parts))
+    made = len(result.tasks_created)
+    return done("\n".join(parts),
+                confirm="Brain dump kept" + (f", {made} task{'s' if made != 1 else ''} created" if made else ""))
 
 
 @dataclass(frozen=True)
@@ -589,7 +591,7 @@ def handle_create_task(
         # Best-effort by design, but never mute: a persistently failing dup
         # check would otherwise vanish without trace.
         _log.debug("duplicate check failed", exc_info=True)
-    return done(result)
+    return done(result, confirm=f"Task: {task.title}{due}")
 
 
 def handle_update_task(
@@ -653,15 +655,15 @@ def handle_update_task(
         kwargs["description"] = input_dict["description"]
 
     if completed is not None and not kwargs:
-        return done(f"Done: {completed.title}")
+        return done(f"Done: {completed.title}", confirm=f"Done: {completed.title}")
 
     try:
         task = task_service.update(user_id, task_id, **kwargs, now=now)
     except TaskNotFoundError:
         return refused(f"Task not found: {task_id_str}")
     if completed is not None:
-        return done(f"Done + updated: {task.title}")
-    return done(f"Updated: {task.title}")
+        return done(f"Done + updated: {task.title}", confirm=f"Done: {task.title}")
+    return done(f"Updated: {task.title}", confirm=f"Updated: {task.title}")
 
 
 def handle_set_reminder(
@@ -724,7 +726,7 @@ def handle_set_reminder(
             f"@ {_fmt_datetime(dup.remind_at, tz)}{dup_repeats} [{dup.id}]. "
             "If that makes this a duplicate, ask them which to cancel."
         )
-    return done(result)
+    return done(result, confirm=f"{noun} set: {reminder.label} @ {_fmt_datetime(reminder.remind_at, tz)}{repeats}")
 
 
 def handle_cancel_reminder(
@@ -743,7 +745,7 @@ def handle_cancel_reminder(
         return refused(f"Invalid reminder_id: {rid_str!r}")
     if not cancelled:
         return refused("No scheduled reminder with that id — focus_get what='reminders' lists them.")
-    return done("Reminder cancelled.")
+    return done("Reminder cancelled.", confirm="Reminder cancelled")
 
 
 def handle_add_goal(
@@ -790,7 +792,7 @@ def handle_add_goal(
         # Best-effort by design, but never mute: a persistently failing dup
         # check would otherwise vanish without trace.
         _log.debug("duplicate check failed", exc_info=True)
-    return done(result)
+    return done(result, confirm=f"Goal: {goal.summary()}")
 
 
 def handle_update_goal(
@@ -846,7 +848,7 @@ def handle_update_goal(
     result = f"Goal updated: {goal.summary()}"
     if old_notes and kwargs.get("notes") != old_notes:
         result += f'\nNotes replaced — they used to say: "{old_notes}"'
-    return done(result)
+    return done(result, confirm=f"Goal updated: {goal.summary()}")
 
 
 def _erased_message(result: "Erased"):
@@ -865,7 +867,7 @@ def _erased_message(result: "Erased"):
             parts.append("Its text is still on " + ", ".join(result.left_in_vault)
                          + " — that text was changed by hand, so I left it; remove it there if you want it gone.")
         return partial(" ".join(parts) + " " + still)
-    return done("Erased: the record, its search entry, and the text I had written into the vault. " + still)
+    return done("Erased: the record, its search entry, and the text I had written into the vault. " + still, confirm="Erased")
 
 
 def handle_delete_entry(
@@ -897,7 +899,7 @@ def handle_delete_entry(
     verdict = (effort_service.delete_if_empty(user_id, entry_id, capture_service)
                if effort_service is not None else "not_found")
     if verdict == "deleted":
-        return done("Erased (empty effort, page removed).")
+        return done("Erased (empty effort, page removed).", confirm="Erased")
     if verdict == "deleted_page_kept":
         return partial("Erased the effort record. Its vault page has writing on it that "
                        "Trellis didn't put there, so the page was left where it is.")
@@ -1088,7 +1090,7 @@ def handle_focus_update(
             return refused(f"Invalid id: {rec_id!r}")
         if renamed is None:
             return refused("No effort with that id.")
-        return done(f"Renamed to '{renamed.title}' — its vault page moved with it.")
+        return done(f"Renamed to '{renamed.title}' — its vault page moved with it.", confirm=f"Renamed: {renamed.title}")
     return refused(f"Unknown what: {what!r}. Use: task, goal, reminder, effort.")
 
 
@@ -1140,7 +1142,7 @@ def handle_save_to_effort(
             return refused(f"Invalid capture_id: {capture_id_str!r}")
         except LookupError:
             return refused(f"No capture with id {capture_id_str} — focus_get what='inbox' lists them.")
-        return done(f"Filed that capture into '{effort.title}'{created_note}.")
+        return done(f"Filed that capture into '{effort.title}'{created_note}.", confirm=f"Filed into effort: {effort.title}")
     capture_service.save_research(user_id, content, effort_id=effort.id, now=now)
 
     retired = ""
@@ -1153,7 +1155,7 @@ def handle_save_to_effort(
         except Exception:
             _log.warning("save_to_effort: seed retirement failed", exc_info=True)
             retired = " (seed retirement FAILED — the seed is still on the list)"
-    return done(f"Saved to effort '{effort.title}'{created_note}{retired}.")
+    return done(f"Saved to effort '{effort.title}'{created_note}{retired}.", confirm=f"Saved to effort: {effort.title}")
 
 
 def handle_web_search(

@@ -153,6 +153,25 @@ something the brain's own memory lacks.
 
 ---
 
+## Where it stands (14 Oct 2026, evening)
+
+Steps 1–5 are done on `move/less-machinery`. The first real-model run
+(`docs/evaluations/2026-10-14-coaching-less-machinery-run1.md`, ≈ $0.60):
+the coach drove, the block fit Python's arithmetic on the second try, their
+life shaped every week, the watch got only the runs, nothing was re-asked
+across three closed windows. The trend was named one turn late — the
+wake-up read seven days and called two runs "solid" — then named in full.
+Two things changed after the run: a watch workout's name is now the kind
+and its one figure ("Long run 7.7km"), the detail riding as the note; and
+the save rule above is now true in every house — each immediate save in
+Focus, Sense, Learn and the core sends its ✓ line, not only Move's.
+
+Open, theirs to decide: how far back the wake-up reads (the block so far
+once one is agreed, a cap before — or their own check-in wording), and
+whether the block should carry a revisit date by default.
+
+---
+
 ## Beyond this page, recorded so it is not lost
 
 **Writes without a turn.** A short, unambiguous save should not cost a model

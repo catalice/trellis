@@ -271,20 +271,23 @@ _STRUCTURED = ("intervals", "tempo")      # the detail is a structure, not one f
 def run_spec(kind: str, detail: str) -> dict:
     """A session on an agreed week -> the simplest watch workout Python can
     stand behind: one run step, timed or measured when the detail names
-    exactly ONE figure, open (press lap) otherwise; the detail rides as the
-    note. No judgment here — structure is the coach's, through push_to_watch."""
+    exactly ONE figure, open (press lap) otherwise. The name is short — the
+    kind and that one figure ("Long run 10km", "Intervals run"); the whole
+    detail rides as the step's note, which the watch shows. No judgment here
+    — structure is the coach's, through push_to_watch."""
     kind = (kind or "run").strip().lower()
     text = " ".join(str(detail or "").split())
-    name = (f"{kind.capitalize()} run" + (f" — {text}" if text else ""))[:80]
     step: dict = {"kind": "run"}
+    figure = ""
     if kind not in _STRUCTURED:
         minutes, kms = _ONE_DURATION.findall(text), _ONE_DISTANCE.findall(text)
         if len(minutes) == 1 and not kms:
-            step["duration"] = f"{int(minutes[0])}min"
+            step["duration"] = figure = f"{int(minutes[0])}min"
         elif len(kms) == 1 and not minutes:
-            step["distance"] = f"{float(kms[0]):g}km"
+            step["distance"] = figure = f"{float(kms[0]):g}km"
     if text:
         step["note"] = text
+    name = f"{kind.capitalize()} run" + (f" {figure}" if figure else "")
     return {"name": name, "steps": [step]}
 
 

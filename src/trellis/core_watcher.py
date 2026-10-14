@@ -1019,7 +1019,10 @@ def handle_pattern_response(user_id: UUID, input_dict: dict, now: datetime, *,
     if row is None:
         return refused("No pattern with that id.")
     if verdict == "dismissed":
-        return done(f"Dismissed — it will never come up again: {row['hypothesis']}")
+        return done(f"Dismissed — it will never come up again: {row['hypothesis']}",
+                    confirm=f"Pattern dismissed: {row['hypothesis']}")
     if verdict == "watching":
-        return done(f"Kept under watch — it will keep testing quietly: {row['hypothesis']}")
-    return done(f"Adopted — this now quietly shapes suggestions: {row['hypothesis']}")
+        return done(f"Kept under watch — it will keep testing quietly: {row['hypothesis']}",
+                    confirm=f"Pattern kept under watch: {row['hypothesis']}")
+    return done(f"Adopted — this now quietly shapes suggestions: {row['hypothesis']}",
+                confirm=f"Pattern adopted: {row['hypothesis']}")

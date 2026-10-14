@@ -163,7 +163,7 @@ def handle_learn_add(user_id: UUID, input_dict: dict, now: datetime, *, learn_se
 
     if what == "thread":
         thread = learn_service.find_or_create_thread(user_id, title, now)
-        return done(f"Thread '{thread.title}' is open. Its map lives in the vault (Atlas/Maps).")
+        return done(f"Thread '{thread.title}' is open. Its map lives in the vault (Atlas/Maps).", confirm=f"Thread open: {thread.title}")
 
     thread = next(
         (t for t in learn_service.list_threads(user_id)
@@ -196,14 +196,14 @@ def handle_learn_add(user_id: UUID, input_dict: dict, now: datetime, *, learn_se
         if entry.kind == EntryKind.SOURCE:
             kept = (" The source could NOT be read — kept as an unread link; nothing in it has been checked."
                     if entry.source_basis == NOT_READ else f" Source reached: {entry.source_basis}.")
-        return done(f"Placed on '{thread.title}'{placed}.{kept}")
+        return done(f"Placed on '{thread.title}'{placed}.{kept}", confirm=f"On the map '{thread.title}'{placed}")
 
     if what == "position":
         position = str(input_dict.get("position", "")).strip()
         if not position:
             return refused("position is required.")
         learn_service.set_position(user_id, thread, position)
-        return done(f"'{thread.title}' — you are here: {position}")
+        return done(f"'{thread.title}' — you are here: {position}", confirm=f"'{thread.title}' — you are here: {position}")
 
     return refused("Unknown what. Use: thread, entry, position.")
 

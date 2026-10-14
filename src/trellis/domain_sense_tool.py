@@ -283,10 +283,11 @@ def handle_log_state(user_id: UUID, input_dict: dict, now: datetime, *, sense_se
     if not parts:
         return refused("Nothing to log — pass their words (note) and/or meds, sleep, or period.")
 
+    logged = " ".join(parts)
     summary = sense_service.today_summary(user_id, now)
     if summary:
         parts.append(summary)
-    return done(" ".join(parts))
+    return done(" ".join(parts), confirm=logged)
 
 
 # ---------------------------------------------------------------------------

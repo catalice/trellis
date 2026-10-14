@@ -475,9 +475,9 @@ class TestThePressSendsTheRunsToTheWatch:
         assert text.startswith("Stored, exactly as shown:")
         assert sorted(port.scheduled.values()) == [date(2026, 3, 9), date(2026, 3, 11), date(2026, 3, 13), date(2026, 3, 15)]
         assert {w["workoutName"] for w in port.library.values()} == {
-            "Easy run — 30min", "Intervals run — 4x4min", "Easy run — 35min", "Long run — 90min"}
-        assert ("On your watch: Mon 9 Mar Easy run — 30min · Wed 11 Mar Intervals run — 4x4min · "
-                "Fri 13 Mar Easy run — 35min · Sun 15 Mar Long run — 90min") in text
+            "Easy run 30min", "Intervals run", "Easy run 35min", "Long run 90min"}
+        assert ("On your watch: Mon 9 Mar Easy run 30min · Wed 11 Mar Intervals run · "
+                "Fri 13 Mar Easy run 35min · Sun 15 Mar Long run 90min") in text
         assert len(_stored(move, pg_user)) == 6
 
     def test_past_days_are_not_scheduled(self, pg_database, pg_user):
@@ -523,3 +523,12 @@ class TestThePressSendsTheRunsToTheWatch:
         spec = run_spec(kind, detail)
         assert spec["steps"] == [step]
         build_garmin_workout(spec)                                         # valid by construction
+
+    def test_the_name_is_short_and_the_detail_is_the_note(self):
+        from trellis.domain_move_service import run_spec
+        long_detail = "Long run, ~7.7km easy pace, HR under 155 — the step-up resumes after Christmas"
+        spec = run_spec("long", long_detail)
+        assert spec["name"] == "Long run 7.7km" and spec["steps"][0]["note"] == long_detail
+        assert run_spec("easy", "30min conversational")["name"] == "Easy run 30min"
+        assert run_spec("intervals", "4x4min hard")["name"] == "Intervals run"
+        assert run_spec("easy", "")["name"] == "Easy run"

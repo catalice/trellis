@@ -68,7 +68,7 @@ def handle_update_current_context(
                 live = context_service.live(user_id, today)
                 return refused("No single line matches that. Live lines:\n" + "\n".join(
                     f"  {e.text}" for e in live)) if live else failed("Nothing live to remove.")
-            return done(f"Removed: {gone.text}")
+            return done(f"Removed: {gone.text}", confirm=f"Out of your context: {gone.text}")
         until = None
         raw_until = str(input_dict.get("until") or "").strip()
         if raw_until:
@@ -80,7 +80,7 @@ def handle_update_current_context(
         out = f"Saved: {entry.text}"
         if similar:
             out += f"\nClose to a line already there: \"{similar}\" — remove that one if this replaces it."
-        return done(out)
+        return done(out, confirm=f"In your context: {entry.text}")
     except TooLong as exc:
         return _too_long(exc)
     except AtCap as exc:
