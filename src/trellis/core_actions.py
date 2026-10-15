@@ -144,14 +144,22 @@ def done(text: str, beside: Beside | None = None, confirm: str | None = None) ->
 
 
 def confirmed_lines(actions: list["ActionRecord"]) -> str:
-    """What was done this turn, stated by the record: one line per succeeded
-    action that carries a confirmation. Not every write confirms — the ones
-    that do are the ones a reply is likely to claim (kept, held, scheduled)."""
-    lines: list[str] = []
+    """What was done this turn, stated by the record: ONE line per kind of
+    save, naming each thing briefly. A confirm reads "<kind>: <label> — <detail>";
+    the kind groups the line, the label is what is shown, the detail is not
+    (15 Oct 2026: five full entries after one reply read like a receipt).
+    Not every write confirms — the ones that do are the ones a reply is
+    likely to claim (kept, held, scheduled)."""
+    kinds: dict[str, list[str]] = {}
     for a in actions:
-        if a.status is Status.SUCCEEDED and a.confirm and a.confirm not in lines:
-            lines.append(a.confirm)
-    return "\n".join(f"✓ {line}" for line in lines)
+        if a.status is not Status.SUCCEEDED or not a.confirm:
+            continue
+        kind, sep, rest = a.confirm.partition(": ")
+        label = (rest.split(" — ", 1)[0].strip() if sep else "") or None
+        shown = kinds.setdefault(kind if sep else a.confirm, [])
+        if label and label not in shown:
+            shown.append(label)
+    return "\n".join(f"✓ {kind}" + (f": {', '.join(labels)}" if labels else "") for kind, labels in kinds.items())
 
 
 def closing_lines(actions: list["ActionRecord"]) -> str:

@@ -727,8 +727,7 @@ def _update_assessment(user_id: UUID, input_dict: dict, now: datetime, *, move_s
         _log.warning("move_update assessment failed", exc_info=True)
         return unknown("Keeping the assessment hit an error part-way — read move_get plan before saying which.")
     return done("Assessment kept (replaces the last), dated " + made["updated_on"] + ":\n" + _fmt_assessment(made),
-                confirm=f"Assessment updated {date.fromisoformat(made['updated_on']).strftime('%-d %b')}: "
-                        f"{made['capability'][:80]}")
+                confirm=f"Assessment updated {date.fromisoformat(made['updated_on']).strftime('%-d %b')}")
 
 
 def _update_workout(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
