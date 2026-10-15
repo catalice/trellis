@@ -471,9 +471,12 @@ class MoveService:
                 replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
             )))
         if direction is not None:
-            # A direction card shows the direction. That is all its press may store.
+            # A direction card shows the direction — and the record it is set
+            # against, so a soft block is visible as one. The press stores the
+            # direction alone (_of_its_kind); the record line is the card's.
+            record = self.block_against_record(user_id, direction, now=now)
             made.append(self._repo.save_proposal(PlanProposal(
-                id=uuid4(), user_id=user_id, plan={"direction": direction},
+                id=uuid4(), user_id=user_id, plan={"direction": direction, **({"record": record} if record else {})},
                 replace_week=False, status="open", created_at=now, kind="direction",
             )))
         return made
@@ -822,17 +825,54 @@ class MoveService:
         if marks is None or marks.longest is None:
             return None
         runs = sum(1 for s in week if isinstance(s, dict) and str(s.get("type", "")).lower() in _RUN_TYPES)
-        parts = [f"this week {runs} run{'s' if runs != 1 else ''}",
-                 f"longest run on record {marks.longest.distance_km:g}km ({marks.longest.ran_on.strftime('%-d %b')})"]
+        return "; ".join([f"this week {runs} run{'s' if runs != 1 else ''}", *self._marks_parts(marks)])
+
+    def block_against_record(self, user_id: UUID, direction: dict, *, now: datetime) -> str | None:
+        """The same facts under a proposed block: the peak it names (the
+        progression's to_km), beside the longest run, the biggest week, the
+        biggest month and the last four weeks on record. The block was where
+        a soft peak hid (15 Oct 2026: 19km proposed over a 20km record, three
+        runs over a four-run habit) — the week carried the marks, the block
+        did not. None when there is no record."""
+        marks = self.marks(user_id, now=now)
+        if marks is None or marks.longest is None:
+            return None
+        claim = (direction or {}).get("progression") or {}
+        peak = f"peak long run proposed {float(claim['to_km']):g}km" if claim.get("to_km") else "no peak long run named"
+        parts = [peak, *self._marks_parts(marks)]
+        month = self._biggest_month(user_id, now=now)
+        if month is not None:
+            parts.insert(3, f"biggest month {month[1]:g}km ({month[0]})")
+        return "; ".join(parts)
+
+    @staticmethod
+    def _marks_parts(marks: Marks) -> list[str]:
+        parts = [f"longest run on record {marks.longest.distance_km:g}km ({marks.longest.ran_on.strftime('%-d %b %Y')})"]
         if marks.best_week is not None:
             t = next(t for t in marks.best_week.sports if t.distance_km is not None)
-            parts.append(f"biggest week {t.sessions} runs {t.distance_km:g}km (w/c {marks.best_week.monday.strftime('%-d %b')})")
+            parts.append(f"biggest week {t.sessions} runs {t.distance_km:g}km (w/c {marks.best_week.monday.strftime('%-d %b %Y')})")
         if marks.recent_weeks:
             counts = [next((t.sessions for t in wk.sports if "run" in t.sport.lower()), 0) for wk in marks.recent_weeks]
             parts.append("last four weeks " + ", ".join(str(c) for c in counts) + " runs")
         if marks.longest_recent is not None:
             parts.append(f"longest lately {marks.longest_recent.distance_km:g}km")
-        return "; ".join(parts)
+        return parts
+
+    def _biggest_month(self, user_id: UUID, *, now: datetime) -> tuple[str, float] | None:
+        """The calendar month with the most running distance on record: ('Nov 2025', 125.8)."""
+        begins = self._repo.first_workout_day(user_id)
+        if begins is None:
+            return None
+        today = now.astimezone(self._tz).date()
+        totals: dict[tuple[int, int], float] = {}
+        for w in self._repo.workouts_between(user_id, begins, today, limit=_LOGBOOK_CEILING):
+            if _is_sport(w, "run") and w.distance_km is not None:
+                key = (w.ran_on.year, w.ran_on.month)
+                totals[key] = totals.get(key, 0.0) + w.distance_km
+        if not totals:
+            return None
+        (year, month), km = max(totals.items(), key=lambda kv: kv[1])
+        return date(year, month, 1).strftime("%b %Y"), round(km, 1)
 
     def marks(self, user_id: UUID, *, now: datetime) -> Marks | None:
         """Capability marks from the whole record: the longest run, the longest

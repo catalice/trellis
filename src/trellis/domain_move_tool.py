@@ -481,10 +481,13 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
     except Exception:
         _log.warning("move_update propose failed", exc_info=True)
         return unknown("Holding the proposal hit an error — it may or may not be held. Nothing was stored in the plan.")
+    block = next((p.plan.get("record") for p in held if p.kind == "direction" and p.plan.get("record")), None)
+    block_line = (f"On the block's card, from the record: {block}. A block set below what they have done is visible "
+                  "as one — if that is right, the why says so; if not, propose again.\n" if block else "")
     if not any(p.kind == "week" for p in held):
         return done(
-            "PROPOSED — NOT AGREED. Nothing is stored.\n"
-            "Your reply IS sent this turn. The agreement follows it as its own message, built from the record, "
+            "PROPOSED — NOT AGREED. Nothing is stored.\n" + block_line
+            + "Your reply IS sent this turn. The agreement follows it as its own message, built from the record, "
             "with Store this / Change it buttons — only their press makes it agreed. Answer what they said; "
             "don't call it settled.",
             beside=_BESIDE_AN_AGREEMENT,
@@ -494,6 +497,7 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
         "PROPOSED — NOT STORED. The stored plan is unchanged.\n"
         + (f"On the card, from the record: {against}. A week well below what they have done is visible as one — "
            "if that is right, the reasoning says why; if not, propose again.\n" if against else "")
+        + block_line
         + "Trellis sends them the week itself as the next message, built from the record, with Store this / "
         "Change it buttons — only their press stores it. Your reply IS sent beside it: answer what they said; "
         "don't restate the sessions and don't call it stored. If they want it different, propose again with the "
@@ -510,6 +514,7 @@ def render_proposal(proposal, *, to_watch: bool = False) -> str:
     `to_watch`: a watch is wired, so the card says the press sends the runs."""
     if proposal.kind == "direction":
         return "\n".join(["Proposed — not agreed yet:", *_direction_lines(proposal.plan.get("direction")),
+                          *([f"Against the record: {proposal.plan['record']}"] if proposal.plan.get("record") else []),
                           "(Your training week is not changed by this.)"])
     lines = ["Proposed — not stored yet:"]
     if proposal.reasoning:

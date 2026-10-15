@@ -44,7 +44,7 @@ What is unknown and must outlive the conversation lives in the assessment.
 
 Strategy
 The latest run is what they did, not what they can do. The record's marks say what they have done.
-A first week set against those marks, not the latest fortnight; well below them, the reasoning says why.
+Block and first week are set against those marks, not the latest fortnight; below them, say why.
 Unsure of their capacity: set an assessment session and say what it would show.
 A direction says: the approach, why it fits them and the goal, what would change it.
 It also says the starting load, what the weeks stress, and how it progresses.

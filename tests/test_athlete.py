@@ -879,7 +879,7 @@ class TestThePrescriptionIsSetAgainstTheRecord:
         self._nine_weeks(pg_database, pg_user)
         (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
         against = held.plan["record"]
-        assert against.startswith("this week 2 runs; longest run on record 12.1km (1 Feb); biggest week 3 runs 23.6km (w/c 26 Jan); "
+        assert against.startswith("this week 2 runs; longest run on record 12.1km (1 Feb 2026); biggest week 3 runs 23.6km (w/c 26 Jan 2026); "
                                   "last four weeks 2, 2, 2, 2 runs; longest lately")
         card = render_proposal(held)
         assert card.splitlines()[2] == f"Against the record: {against}"
@@ -888,9 +888,36 @@ class TestThePrescriptionIsSetAgainstTheRecord:
         move.approve_proposal(pg_user, move.open_proposal(pg_user).id, goal_id=None, now=T2)
         assert "record" not in move.get_plan(pg_user).plan                      # a fact for the card, not the plan
 
+    def test_a_proposed_block_carries_the_record_beside_its_peak(self, move, pg_user, pg_database):
+        """15 Oct 2026: a 19km peak and three runs were proposed over a record holding
+        20km and four-run weeks, and nothing showed it. The block now carries the
+        marks like a week does; the press still stores the direction alone."""
+        self._nine_weeks(pg_database, pg_user)
+        plan = {"direction": {"what": "build the long run first",
+                              "progression": {"from_km": 5, "to_km": 10, "per_week_km": 1, "goal": "the half"}}}
+        (held,) = move.propose_plan(pg_user, plan=plan, replace_week=False, now=T1)
+        against = held.plan["record"]
+        assert against.startswith("peak long run proposed 10km; longest run on record 12.1km (1 Feb 2026); "
+                                  "biggest week 3 runs 23.6km (w/c 26 Jan 2026); biggest month ")
+        assert "last four weeks 2, 2, 2, 2 runs" in against
+        card = render_proposal(held)
+        assert f"Against the record: {against}" in card and card.splitlines()[-1] == "(Your training week is not changed by this.)"
+        result = handle_move_update(pg_user, {"what": "plan", "plan": plan}, T1, move_service=move)
+        assert "On the block's card, from the record: peak long run proposed 10km" in result
+        move.approve_proposal(pg_user, move.open_proposal(pg_user).id, goal_id=None, now=T2)
+        agreed = move.get_plan(pg_user).plan
+        assert "record" not in agreed and "record" not in agreed["direction"]          # the card's line, not the plan's
+
+    def test_a_block_without_a_progression_still_carries_the_record(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "easy running only"}}, replace_week=False, now=T1)
+        assert held.plan["record"].startswith("no peak long run named; longest run on record 12.1km")
+
     def test_no_record_means_no_line(self, move, pg_user):
         (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
         assert "record" not in held.plan and "Against the record" not in render_proposal(held)
+        (block,) = move.propose_plan(pg_user, plan={"direction": {"what": "x"}}, replace_week=False, now=T2)
+        assert "record" not in block.plan and "Against the record" not in render_proposal(block)
 
 
 class TestACorrectedProposalIsNotReportedAsNotDone:
