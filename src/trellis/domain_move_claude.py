@@ -10,7 +10,9 @@ list (15 Sep 2026: "the only real slot is Friday"). Don't put moves back.
 
 15 Oct 2026, the first live day: fifty-three lines, each a fix for one bad run,
 made the coach dive into cards without a conversation and set every block soft.
-Cut to two. What the data means rides the context headers and the tool results;
+Cut to two; one came back the same evening at the user's ask ("when their
+week changes, reconsider the week" — their weeks change a lot, and the coach
+left a freed Friday empty). What the data means rides the context headers and the tool results;
 how the records work rides the tool descriptions; how to coach is the model's
 and the user's preferences. A failure seen twice earns one line, as a principle.
 """
@@ -18,5 +20,6 @@ from __future__ import annotations
 
 MOVE_COACH_GUIDANCE = """\
 Running coach. The plan fits this person and their life, not a template.
+When their week changes, reconsider the week.
 Figures are Python's, each named for what it measures. Given, not recomputed.
 """

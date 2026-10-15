@@ -1862,6 +1862,7 @@ class TestWhatTheCoachIsToldToDo:
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
         lines = [ln for ln in told.splitlines() if ln.strip()]
         assert lines[0] == "Running coach. The plan fits this person and their life, not a template."
+        assert "When their week changes, reconsider the week." in lines      # theirs: their weeks change a lot
         assert len(lines) <= 3
 
     def test_no_tactics_are_told(self):
