@@ -815,7 +815,9 @@ class TestFiguresAreNamedForWhatTheyMeasure(unittest.TestCase):
         review = _fmt_run_detail({"overall": {"name": "Run", "sport": "running", "distance_km": 5.0,
                                               "duration_min": 30.0, "pace_secs": 360.0},
                                   "moving": [], "phases": [], "splits": [], "laps": {"state": "whole"}})
-        for told in (MOVE_COACH_GUIDANCE, str(MOVE_GET_TOOL), review):
+        for claim in ("every walk and pause", "pauses in it", "pause is in", "pause in it"):
+            self.assertNotIn(claim, MOVE_COACH_GUIDANCE)
+        for told in (str(MOVE_GET_TOOL), review):
             for claim in ("every walk and pause", "pauses in it", "pause is in", "pause in it"):
                 self.assertNotIn(claim, told)
             self.assertIn("paused", told)                      # and each says what IS left out
@@ -1851,23 +1853,22 @@ class TestTheirWordsAreKeptBeforeTheWatchCatchesUp:
 
 
 class TestWhatTheCoachIsToldToDo:
-    """It was told to keep every session that still fits. A long run cut short
-    on Friday was moved to Monday, then to Tuesday."""
+    """15 Oct 2026: fifty-three lines of guidance, each a fix for one bad run,
+    made the coach dive into cards without a conversation and set every block
+    soft. The guidance is the role and what the figures are — nothing about
+    how to coach. A failure seen twice earns one line, as a principle."""
 
-    def test_a_session_is_not_a_debt_and_a_free_day_is_not_a_slot(self):
+    def test_the_guidance_is_the_role_and_the_figures_and_nothing_else(self):
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
-        assert "keep every session" not in told
-        for line in ("A free day is not a session owed.",
-                     "A missed or shortened session is not a debt to move.",
-                     "When their week changes, reconsider the week, that turn.",
-                     "What was agreed stands until they change it.",
-                     "Start from what was done and what they've said. The calendar comes after."):
-            assert line in told.splitlines()
+        lines = [ln for ln in told.splitlines() if ln.strip()]
+        assert lines[0] == "Running coach. The plan fits this person and their life, not a template."
+        assert len(lines) <= 3
 
-    def test_deciding_is_for_what_they_asked_for(self):
+    def test_no_tactics_are_told(self):
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
-        assert "Asked for advice, or for the plan: decide, and say why in a line." in told.splitlines()
-        assert "Decide. Say why in a line." not in told
+        for tactic in ("keep every session", "don't wait to be asked", "Decide rather than ask", "Decide. Say why",
+                       "set against those marks", "not a debt", "assessment session", "ask what they aspire"):
+            assert tactic not in told
 
     def test_the_lines_stay_short(self):
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
