@@ -172,6 +172,31 @@ Monday when that is further, cut at sixteen. The coach cannot read less and
 call it the story. Still open, theirs: whether the block should carry a
 revisit date by default.
 
+## The first live day (15 Oct 2026) — less is more, one layer down
+
+Three years of Garmin history were imported (a Runalyze export under the
+same Garmin ids); the marks went from 9km and 23km weeks to 20km, 45km
+weeks and a 178km month, and the coach's first words changed accordingly.
+Then the real finding: with fifty-three lines of guidance — each a sensible
+fix for one bad run — the coach dove into two cards without a conversation,
+asked about a blank week instead of what they wanted, and set every block
+soft (three runs, a 16km peak) with the record line showing 20km right
+under it. "You drive, don't wait to be asked" beat the intake lines below it.
+
+Cut to two lines — the role, and that figures are Python's — the coach read
+the record, said what it saw, asked the four things it could not know (the
+gap and health, the aim, real capacity and days, whether strength stays),
+noted readiness, and built nothing. What fifty-three lines could not
+instruct, two lines and the record produced.
+
+Kept from the day: the record line on the block card as well as the week;
+weeks in context reaching back eight or to the block; ✓ lines one per kind;
+the "one question, never a menu" preference removed. Open: how turns are
+assembled and how the person can see it (before any archive state for
+efforts); the "athlete record" wants a plainer name; the profile cannot be
+edited after onboarding. A failure seen twice earns one guidance line, as a
+principle — never a tactic.
+
 ---
 
 ## Beyond this page, recorded so it is not lost
