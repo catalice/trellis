@@ -33,7 +33,9 @@ class OverBudget(RuntimeError):
 # Dollars per token. Cache reads a tenth of input, cache writes 1.25x. Unknown
 # model: the dearest tier, so an estimate errs high.
 _PRICES = {
+    "claude-sonnet-5-5": {"input": 2e-6, "output": 10e-6, "cache_read": 0.2e-6, "cache_write": 2.5e-6},
     "claude-sonnet-5": {"input": 2e-6, "output": 10e-6, "cache_read": 0.2e-6, "cache_write": 2.5e-6},
+    "claude-opus-5-5": {"input": 4e-6, "output": 20e-6, "cache_read": 0.2e-6, "cache_write": 5e-6},
     "claude-opus-5": {"input": 5e-6, "output": 25e-6, "cache_read": 0.5e-6, "cache_write": 6.25e-6},
     "claude-haiku-4-5": {"input": 1e-6, "output": 5e-6, "cache_read": 0.1e-6, "cache_write": 1.25e-6},
     "claude-haiku-4-5-20251001": {"input": 1e-6, "output": 5e-6, "cache_read": 0.1e-6, "cache_write": 1.25e-6},

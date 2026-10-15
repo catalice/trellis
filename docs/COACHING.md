@@ -183,6 +183,13 @@ that needs reading stay with the model. Precedent: a button press is already
 decided in Python with no turn. Its own small change, after this one, with a
 line in CLAUDE.md on when a message gets a model and when it does not.
 
+**Switching the model, and the provider.** The model boundary exists
+(`core_model.ModelConnector`; `core_main.build_model` chooses by
+`TRELLIS_MODEL_PROVIDER`) and only the Anthropic connector is behind it. To
+do: a second connector so the actual provider can be switched, not only the
+Claude model id; and a way to change either from the app rather than `.env`.
+Model moved to Sonnet 5.5 on 15 Oct 2026 (same price as Sonnet 5).
+
 **The Learn house, reviewed.** Apps like Deepstash and Kinnu already do the
 deliberate-understanding shape well. Two options on the table (14 Oct 2026):
 pause Learn, or recycle it toward a news-onto-scaffolding learning thing.
