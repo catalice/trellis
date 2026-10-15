@@ -118,7 +118,7 @@ MOVE_UPDATE_TOOL: dict = {
                     '"week": [{"date": "YYYY-MM-DD", '
                     '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
                     '"detail": "the session"}, ...], '
-                    '"direction": {"what": "<the approach you both settled on>", "why": "<why it fits them and the goal>", '
+                    '"direction": {"what": "<the approach you both settled on>", "why": "<why it fits them and the goal — written to them, as you\'d say it>", '
                     '"emphasis": "<what the coming weeks stress>", "reconsider": "<the evidence that would change it>", '
                     '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10 or "per_week_km": 1, '
                     '"goal": "<a few words of the goal it is for>", "rebuild_weeks": 2, "taper_weeks": 2}, '
@@ -140,7 +140,8 @@ MOVE_UPDATE_TOOL: dict = {
                 "type": "string",
                 "description": (
                     "plan, with a week: why THIS week for THEM — what in their record and words shaped it. "
-                    "Shown on the card above the sessions. No durations or distances here: "
+                    "Written to them, as you'd say it ('you ran…', never 'she ran…'): it is on their card. "
+                    "No durations or distances here: "
                     "the sessions are the prescription, and two figures for one thing can't both be right."
                 ),
             },
