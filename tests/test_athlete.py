@@ -231,12 +231,14 @@ class TestAWeekCarriesItsReasoning:
         assert result.status is Status.FAILED and result.correctable and "reasoning" in result
         assert move.open_proposals(pg_user) == []
 
-    def test_the_reasoning_is_on_the_card_above_the_sessions(self, move, pg_user):
+    def test_the_card_is_the_plan_first_then_the_why(self, move, pg_user):
+        """18 Oct 2026: a 90-word why over the sessions was unreadable. The plan
+        they press under leads, one bullet a session; the why follows."""
         (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
         card = render_proposal(held).splitlines()
-        assert card[0] == "Proposed — not stored yet:"
-        assert card[1] == f"Why: {WHY}"
-        assert card[2].startswith("Mon 9 Mar — easy: 30min")
+        assert card[0] == "Proposed — not stored yet"
+        assert card[1].startswith("• Mon 9 Mar — easy: 30min")
+        assert card[card.index("") + 1] == f"Why: {WHY}"
 
     def test_what_was_stored_carries_the_reasoning_they_pressed_under(self, move, pg_user):
         (held,) = move.propose_plan(pg_user, plan=WEEK, replace_week=False, now=T1, reasoning=WHY)
@@ -882,7 +884,8 @@ class TestThePrescriptionIsSetAgainstTheRecord:
         assert against.startswith("this week 2 runs; longest run on record 12.1km (1 Feb 2026); biggest week 3 runs 23.6km (w/c 26 Jan 2026); "
                                   "last four weeks 2, 2, 2, 2 runs; longest lately")
         card = render_proposal(held)
-        assert card.splitlines()[2] == f"Against the record: {against}"
+        assert "Record: longest 12.1km · best week 23.6km in 3 runs · best month " in card    # the glance, for them
+        assert "Against the record" not in card                                                  # the full line is the coach's
         result = handle_move_update(pg_user, {"what": "plan", "plan": WEEK, "reasoning": WHY}, T1, move_service=move)
         assert "On the card, from the record: this week 2 runs; longest run on record 12.1km" in result
         move.approve_proposal(pg_user, move.open_proposal(pg_user).id, goal_id=None, now=T2)
@@ -901,7 +904,8 @@ class TestThePrescriptionIsSetAgainstTheRecord:
                                   "biggest week 3 runs 23.6km (w/c 26 Jan 2026); biggest month ")
         assert "last four weeks 2, 2, 2, 2 runs" in against
         card = render_proposal(held)
-        assert f"Against the record: {against}" in card and card.splitlines()[-1] == "(Your training week is not changed by this.)"
+        assert "Record: longest 12.1km · best week 23.6km in 3 runs" in card and "Against the record" not in card
+        assert card.splitlines()[-1] == "(Your training week is not changed by this.)"
         result = handle_move_update(pg_user, {"what": "plan", "plan": plan}, T1, move_service=move)
         assert "On the block's card, from the record: peak long run proposed 10km" in result
         move.approve_proposal(pg_user, move.open_proposal(pg_user).id, goal_id=None, now=T2)

@@ -458,16 +458,18 @@ class MoveService:
         if not seen and replace_week:
             raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
                                     "session. Send it without replace_week, or send the week you mean")
-        rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning", "record")}
+        rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning", "record", "glance")}
         made = []
         if seen:
             # The week is set against what they have done — Python's marks, on
             # the card beside the reasoning. A week far below the record is
             # visible as one; whether that is right is the coach's to say.
             record = self.week_against_record(user_id, week, now=now)
+            glance = self.record_glance(user_id, now=now)
             made.append(self._repo.save_proposal(PlanProposal(
                 id=uuid4(), user_id=user_id,
-                plan={**rest, "week": sorted(week, key=lambda s: str(s["date"])), **({"record": record} if record else {})},
+                plan={**rest, "week": sorted(week, key=lambda s: str(s["date"])),
+                      **({"record": record} if record else {}), **({"glance": glance} if glance else {})},
                 replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
             )))
         if direction is not None:
@@ -475,8 +477,10 @@ class MoveService:
             # against, so a soft block is visible as one. The press stores the
             # direction alone (_of_its_kind); the record line is the card's.
             record = self.block_against_record(user_id, direction, now=now)
+            glance = self.record_glance(user_id, now=now)
             made.append(self._repo.save_proposal(PlanProposal(
-                id=uuid4(), user_id=user_id, plan={"direction": direction, **({"record": record} if record else {})},
+                id=uuid4(), user_id=user_id,
+                plan={"direction": direction, **({"record": record} if record else {}), **({"glance": glance} if glance else {})},
                 replace_week=False, status="open", created_at=now, kind="direction",
             )))
         return made
@@ -844,6 +848,25 @@ class MoveService:
         if month is not None:
             parts.insert(3, f"biggest month {month[1]:g}km ({month[0]})")
         return "; ".join(parts)
+
+    def record_glance(self, user_id: UUID, *, now: datetime) -> str | None:
+        """The record at a glance, for the CARD: one short line a person reads
+        in a second. The full line (week_against_record / block_against_record)
+        is the coach's, in its result. None when there is no record."""
+        marks = self.marks(user_id, now=now)
+        if marks is None or marks.longest is None:
+            return None
+        parts = [f"longest {marks.longest.distance_km:.1f}km"]
+        if marks.best_week is not None:
+            t = next(t for t in marks.best_week.sports if t.distance_km is not None)
+            parts.append(f"best week {t.distance_km:.1f}km in {t.sessions} runs")
+        month = self._biggest_month(user_id, now=now)
+        if month is not None:
+            parts.append(f"best month {month[1]:.0f}km")
+        if marks.recent_weeks:
+            counts = [next((t.sessions for t in wk.sports if "run" in t.sport.lower()), 0) for wk in marks.recent_weeks]
+            parts.append("last 4 weeks " + ", ".join(str(c) for c in counts) + " runs")
+        return " · ".join(parts)
 
     @staticmethod
     def _marks_parts(marks: Marks) -> list[str]:

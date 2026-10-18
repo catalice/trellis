@@ -305,10 +305,10 @@ class TestWhatWasAgreedOutlivesTheConversation:
                                          "That record is what gets stored.")
         (decision,) = decisions.waiting(user)
         assert decision.text.splitlines() == [
-            "Proposed — not agreed yet:",
-            "Direction: easier running, no hard sessions",
-            "Why: poor sleep and a cold; they want to enjoy it",
-            "Look again: Mon 23 Mar — a review check-in is set that morning on your press",
+            "Proposed — not agreed yet",
+            "• Direction: easier running, no hard sessions",
+            "• Why: poor sleep and a cold; they want to enjoy it",
+            "• Look again: Mon 23 Mar — a review check-in is set that morning on your press",
             "(Your training week is not changed by this.)"]
         assert not (move.get_plan(user).plan.get('direction') or move.get_plan(user).plan.get('week'))
 

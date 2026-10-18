@@ -117,7 +117,7 @@ MOVE_UPDATE_TOOL: dict = {
                     'plan: {"arc": "<where they are, where this is going>", '
                     '"week": [{"date": "YYYY-MM-DD", '
                     '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
-                    '"detail": "the session"}, ...], '
+                    '"detail": "the session in a few words — what and how long"}, ...], '
                     '"direction": {"what": "<the approach you both settled on>", "why": "<why it fits them and the goal — written to them, as you\'d say it>", '
                     '"emphasis": "<what the coming weeks stress>", "reconsider": "<the evidence that would change it>", '
                     '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10 or "per_week_km": 1, '
@@ -140,7 +140,7 @@ MOVE_UPDATE_TOOL: dict = {
                 "type": "string",
                 "description": (
                     "plan, with a week: why THIS week for THEM — what in their record and words shaped it. "
-                    "Written to them, as you'd say it ('you ran…', never 'she ran…'): it is on their card. "
+                    "Two or three sentences, written to them, as you'd say it ('you ran…', never 'she ran…'): it is on their card. "
                     "No durations or distances here: "
                     "the sessions are the prescription, and two figures for one thing can't both be right."
                 ),
@@ -512,20 +512,24 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
 def render_proposal(proposal, *, to_watch: bool = False) -> str:
     """The proposal as the PERSON sees it — built from the record, so what they
     press Store under is what is held, and what is held is what gets stored.
+    Bullets, the plan first, the why after, the record at a glance (18 Oct 2026:
+    a 90-word why over a 40-word record line over the sessions was unreadable).
     `to_watch`: a watch is wired, so the card says the press sends the runs."""
+    glance = proposal.plan.get("glance")
     if proposal.kind == "direction":
-        return "\n".join(["Proposed — not agreed yet:", *_direction_lines(proposal.plan.get("direction")),
-                          *([f"Against the record: {proposal.plan['record']}"] if proposal.plan.get("record") else []),
-                          "(Your training week is not changed by this.)"])
-    lines = ["Proposed — not stored yet:"]
-    if proposal.reasoning:
-        lines.append(f"Why: {proposal.reasoning}")
-    if proposal.plan.get("record"):
-        lines.append(f"Against the record: {proposal.plan['record']}")
+        lines = ["Proposed — not agreed yet", *(f"• {line}" for line in _direction_lines(proposal.plan.get("direction")))]
+        if glance:
+            lines += ["", f"Record: {glance}"]
+        return "\n".join([*lines, "(Your training week is not changed by this.)"])
+    lines = ["Proposed — not stored yet"]
     for session in proposal.plan.get("week", []):
         day = date.fromisoformat(str(session["date"]))
         detail = str(session.get("detail") or "").strip()
-        lines.append(f"{day.strftime('%a %-d %b')} — {session.get('type', 'session')}" + (f": {detail}" if detail else ""))
+        lines.append(f"• {day.strftime('%a %-d %b')} — {session.get('type', 'session')}" + (f": {detail}" if detail else ""))
+    if proposal.reasoning:
+        lines += ["", f"Why: {proposal.reasoning}"]
+    if glance:
+        lines += ["", f"Record: {glance}"]
     if proposal.replace_week:
         lines.append("(This replaces the whole stored week.)")
     if to_watch and any(str(s.get("type", "")).lower() in _RUN_TYPES for s in proposal.plan.get("week", []) if isinstance(s, dict)):

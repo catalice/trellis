@@ -250,8 +250,8 @@ class TestADecisionThatArrivesNaturally:
             *said("That sounds right to me. Enjoy the break.")])
         assert reply == "That sounds right to me. Enjoy the break.\n\n" + CLOSING
         (card,) = wiring.decisions.waiting(user)
-        assert card.text.splitlines()[:2] == ["Proposed — not agreed yet:",
-                                              "Direction: no running for two weeks, then back with intervals and strides"]
+        assert card.text.splitlines()[:2] == ["Proposed — not agreed yet",
+                                              "• Direction: no running for two weeks, then back with intervals and strides"]
         assert "direction" not in wiring.move_service.get_plan(user).plan        # nothing is agreed until they press
 
     def test_the_schedule_is_untouched_and_a_week_already_waiting_still_waits(self, app):
