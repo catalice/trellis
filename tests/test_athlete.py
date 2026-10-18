@@ -912,6 +912,30 @@ class TestThePrescriptionIsSetAgainstTheRecord:
         agreed = move.get_plan(pg_user).plan
         assert "record" not in agreed and "record" not in agreed["direction"]          # the card's line, not the plan's
 
+    def test_the_four_week_counts_read_oldest_first(self, move, pg_user, pg_database):
+        """18 Oct 2026: 'last 4 weeks 0, 1, 2, 4' read backwards — the 0 was the latest week."""
+        health = PostgresHealthRepository(pg_database)
+        monday = T1.date() - timedelta(days=T1.date().weekday())
+        for weeks_back, runs in ((4, 1), (3, 2), (2, 3), (1, 4)):          # oldest week 1 run … latest week 4 runs
+            for i in range(runs):
+                on = monday - timedelta(weeks=weeks_back) + timedelta(days=i)
+                started = datetime(on.year, on.month, on.day, 8, 0, tzinfo=timezone.utc)
+                health.upsert_activity(GarminActivityRecord(
+                    user_id=pg_user, activity_id=f"c-{on.isoformat()}", name="Run", activity_type="running",
+                    start_time_epoch_seconds=int(started.timestamp()), duration_milliseconds=30 * 60_000.0,
+                    average_heart_rate=145, distance_meters=5000))
+        assert "last four weeks 1, 2, 3, 4 runs" in move.week_against_record(pg_user, [], now=T1)
+        assert "last 4 weeks 1, 2, 3, 4 runs" in move.record_glance(pg_user, now=T1)
+
+    def test_a_sub_line_on_the_block_card_sits_under_its_bullet(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        plan = {"direction": {"what": "build the long run", "progression": {"from_km": 5, "to_km": 10, "per_week_km": 1}}}
+        (held,) = move.propose_plan(pg_user, plan=plan, replace_week=False, now=T1)
+        lines = render_proposal(held).splitlines()
+        sub = [ln for ln in lines if ln.startswith("  ")]
+        assert sub and not any(ln.startswith("•  ") for ln in lines)          # indented, never a stray bullet
+        assert lines[lines.index(sub[0]) - 1].startswith("• Progression:")
+
     def test_a_block_without_a_progression_still_carries_the_record(self, move, pg_user, pg_database):
         self._nine_weeks(pg_database, pg_user)
         (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "easy running only"}}, replace_week=False, now=T1)

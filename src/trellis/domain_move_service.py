@@ -865,7 +865,7 @@ class MoveService:
             parts.append(f"best month {month[1]:.0f}km")
         if marks.recent_weeks:
             counts = [next((t.sessions for t in wk.sports if "run" in t.sport.lower()), 0) for wk in marks.recent_weeks]
-            parts.append("last 4 weeks " + ", ".join(str(c) for c in counts) + " runs")
+            parts.append("last 4 weeks " + ", ".join(str(c) for c in reversed(counts)) + " runs")   # oldest first, as time reads
         return " · ".join(parts)
 
     @staticmethod
@@ -876,7 +876,7 @@ class MoveService:
             parts.append(f"biggest week {t.sessions} runs {t.distance_km:g}km (w/c {marks.best_week.monday.strftime('%-d %b %Y')})")
         if marks.recent_weeks:
             counts = [next((t.sessions for t in wk.sports if "run" in t.sport.lower()), 0) for wk in marks.recent_weeks]
-            parts.append("last four weeks " + ", ".join(str(c) for c in counts) + " runs")
+            parts.append("last four weeks " + ", ".join(str(c) for c in reversed(counts)) + " runs")   # oldest first, as time reads
         if marks.longest_recent is not None:
             parts.append(f"longest lately {marks.longest_recent.distance_km:g}km")
         return parts

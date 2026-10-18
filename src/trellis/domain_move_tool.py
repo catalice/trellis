@@ -119,6 +119,7 @@ MOVE_UPDATE_TOOL: dict = {
                     '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
                     '"detail": "the session in a few words — what and how long"}, ...], '
                     '"direction": {"what": "<the approach you both settled on>", "why": "<why it fits them and the goal — written to them, as you\'d say it>", '
+                    '"...": "each part concise and easily read", '
                     '"emphasis": "<what the coming weeks stress>", "reconsider": "<the evidence that would change it>", '
                     '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10 or "per_week_km": 1, '
                     '"goal": "<a few words of the goal it is for>", "rebuild_weeks": 2, "taper_weeks": 2}, '
@@ -517,7 +518,9 @@ def render_proposal(proposal, *, to_watch: bool = False) -> str:
     `to_watch`: a watch is wired, so the card says the press sends the runs."""
     glance = proposal.plan.get("glance")
     if proposal.kind == "direction":
-        lines = ["Proposed — not agreed yet", *(f"• {line}" for line in _direction_lines(proposal.plan.get("direction")))]
+        lines = ["Proposed — not agreed yet",
+                 *((f"  {line.strip()}" if line.startswith(" ") else f"• {line}")        # a sub-line stays under its bullet
+                   for line in _direction_lines(proposal.plan.get("direction")))]
         if glance:
             lines += ["", f"Record: {glance}"]
         return "\n".join([*lines, "(Your training week is not changed by this.)"])
