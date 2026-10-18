@@ -96,7 +96,7 @@ MOVE_UPDATE_TOOL: dict = {
         "is the prescription — exact sessions, durations, distances; on their press its runs go to the watch as "
         "simple timed or open runs (structure: push_to_watch). Once stored, days MERGE by date (days not "
         "sent survive; nothing is removed unless replace_week=true). "
-        "what=athlete: one thing you now hold about them, with how you know it. A correction is a new entry "
+        "what=athlete: one fact you now hold about them, with how you know it — never an open decision or a question. A correction is a new entry "
         "that replaces the old one — nothing is edited in place. "
         "what=assessment: your current reading of them — capability, what limits progress, why the approach "
         "fits, what is unknown — with the evidence it rests on, named. Replaces the last; dated by Python. "
