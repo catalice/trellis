@@ -208,6 +208,50 @@ def weeks_to_grow(start: float, end: float, *, pct: float | None = None, km: flo
 
 
 _SLOTS = ("runs", "taper_note", "other_training", "eases_when", "why")   # the block, one fact a line (18 Oct 2026)
+
+
+def _ladder(raw: Any) -> list[dict] | None:
+    """The arc as a ladder: one entry per WEEK — the week's Monday, the long
+    run's km, a note — so the outline the coach drew survives the window and
+    is what their press agrees (18 Oct 2026). A long run has no fixed day:
+    any date in a week names that week. Weeks must be consecutive; dates must
+    be real; km a number. Nothing about length. None: none was sent."""
+    if raw in (None, "", []):
+        return None
+    if not isinstance(raw, list) or not all(isinstance(x, dict) for x in raw):
+        raise MalformedProposal('arc is a list of weeks: [{"week": "YYYY-MM-DD", "long_km": 10, "note": "..."}, ...]')
+    weeks: list[dict] = []
+    for entry in raw:
+        when = entry.get("week") or entry.get("date")
+        try:
+            day = date.fromisoformat(str(when))
+        except (TypeError, ValueError):
+            raise MalformedProposal(f"every arc week needs a real date (YYYY-MM-DD): {when!r}")
+        km = entry.get("long_km")
+        if km not in (None, ""):
+            try:
+                km = float(km)
+            except (TypeError, ValueError):
+                raise MalformedProposal(f"long_km must be a number: {km!r}")
+            if km < 0:
+                raise MalformedProposal(f"long_km cannot be negative: {km!r}")
+        else:
+            km = None
+        weeks.append({"week": (day - timedelta(days=day.weekday())).isoformat(), "long_km": km,
+                      "note": str(entry.get("note") or "").strip() or None})
+    for earlier, later in zip(weeks, weeks[1:]):
+        if date.fromisoformat(later["week"]) != date.fromisoformat(earlier["week"]) + timedelta(days=7):
+            raise MalformedProposal(f"arc weeks must be consecutive: {earlier['week']} is followed by {later['week']}")
+    return weeks
+
+
+def ladder_peak(ladder: list[dict] | None) -> tuple[float, str] | None:
+    """The ladder's biggest long run and the Monday of its week — Python's."""
+    with_km = [w for w in (ladder or []) if w.get("long_km")]
+    if not with_km:
+        return None
+    top = max(with_km, key=lambda w: w["long_km"])
+    return float(top["long_km"]), str(top["week"])
 _LEGACY = ("what", "why", "emphasis", "reconsider")                     # the first shape; still read, no longer asked for
 
 
@@ -223,7 +267,10 @@ def _direction(raw: Any) -> dict | None:
     if not isinstance(raw, dict):
         raise MalformedProposal('a direction is an object: {"runs": ..., "progression": {...}, "taper_note": ..., '
                                 '"other_training": ..., "eases_when": ..., "why": ..., "revisit": "YYYY-MM-DD"}')
-    held: dict = {"revisit": None, "progression": _progression_claim(raw.get("progression"))}
+    held: dict = {"revisit": None, "progression": _progression_claim(raw.get("progression")),
+                  "arc": _ladder(raw.get("arc"))}
+    if held["arc"] is None:
+        held.pop("arc")
     if str(raw.get("runs") or "").strip():
         for key in _SLOTS:
             held[key] = str(raw.get(key) or "").strip() or None
@@ -440,6 +487,14 @@ class MoveService:
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
         today = now.astimezone(self._tz).date()
+        if direction is not None and direction.get("arc"):
+            # The ladder ends by the race: a week after it is not a training week.
+            ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
+            if len(ahead) == 1:
+                last = date.fromisoformat(direction["arc"][-1]["week"])
+                if last > ahead[0].on:
+                    raise MalformedProposal(f"the arc runs past the race: its last week starts {last.isoformat()}, "
+                                            f"{ahead[0].title} is {ahead[0].on.isoformat()}")
         if direction is not None:
             # A source cited on a strategy was READ this turn, or it is not cited:
             # the action log is the witness.
@@ -855,7 +910,9 @@ class MoveService:
         if marks is None or marks.longest is None:
             return None
         claim = (direction or {}).get("progression") or {}
-        peak = f"peak long run proposed {float(claim['to_km']):g}km" if claim.get("to_km") else "no peak long run named"
+        top = ladder_peak((direction or {}).get("arc"))
+        peak = (f"peak long run proposed {top[0]:g}km" if top else
+                f"peak long run proposed {float(claim['to_km']):g}km" if claim.get("to_km") else "no peak long run named")
         parts = [peak, *self._marks_parts(marks)]
         month = self._biggest_month(user_id, now=now)
         if month is not None:

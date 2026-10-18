@@ -639,6 +639,61 @@ class TestTheBlockIsSlots:
         assert render_proposal(old).splitlines()[1:3] == ["• Direction: easier running", "• Emphasis now: easy"]
 
 
+class TestTheArcIsTheLadder:
+    """18 Oct 2026: the best thing the coach produced was a week-by-week outline
+    of long runs, in chat, where it would lapse in two days. The arc is that
+    ladder, inside the block: one entry per week (any date names its week — a
+    long run has no fixed day), consecutive, ending by the race. Python finds
+    the peak; the card prints it as it read; their press stores it whole."""
+
+    LADDER = [{"week": "2026-03-15", "long_km": 10},                     # Sundays name their weeks
+              {"date": "2026-03-22", "long_km": 12, "note": "easier if the cold lingers"},
+              {"week": "2026-03-29", "long_km": 14, "note": "peak"}]
+
+    def test_weeks_are_normalised_rendered_and_stored_whole(self, pg_database, pg_user):
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
+        plan = {"direction": {"runs": "4 a week", "arc": self.LADDER}}
+        (held,) = move.propose_plan(pg_user, plan=plan, replace_week=False, now=T1)
+        assert [w["week"] for w in held.plan["direction"]["arc"]] == ["2026-03-09", "2026-03-16", "2026-03-23"]
+        lines = render_proposal(held).splitlines()
+        assert lines[1:7] == [
+            "• Runs: 4 a week",
+            "• Long run: 10km now → peak 14km in the week of 23 Mar, over 3 weeks",
+            "• Long runs, by week:",
+            "  w/c 9 Mar — 10km",
+            "  w/c 16 Mar — 12km, easier if the cold lingers",
+            "  w/c 23 Mar — 14km, peak"]
+        assert held.plan.get("record") is None                                   # no activities planted here: no record line
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        agreed = move.get_plan(pg_user).plan["direction"]
+        assert agreed["arc"] == held.plan["direction"]["arc"]
+        context = move_context_loader(move, _DatedGoals(date(2026, 5, 31)))(pg_user, T3)
+        assert "w/c 23 Mar — 14km, peak" in context
+
+    @pytest.mark.parametrize("arc, why", [
+        ([{"week": "2026-03-15", "long_km": 10}, {"week": "2026-04-05", "long_km": 12}], "consecutive"),
+        ([{"week": "next sunday", "long_km": 10}], "real date"),
+        ([{"week": "2026-03-15", "long_km": "ten"}], "number"),
+        ("10, 12, 14", "list of weeks"),
+    ])
+    def test_a_broken_ladder_is_refused_by_name(self, move, pg_user, arc, why):
+        with pytest.raises(MalformedProposal, match=why):
+            move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "arc": arc}}, replace_week=False, now=T1)
+
+    def test_a_ladder_past_the_race_is_refused(self, pg_database, pg_user):
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
+        weeks = [{"week": (date(2026, 3, 9) + timedelta(weeks=i)).isoformat(), "long_km": 10 + i} for i in range(13)]
+        assert weeks[-1]["week"] == "2026-06-01"
+        with pytest.raises(MalformedProposal, match="runs past the race"):
+            move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "arc": weeks}}, replace_week=False, now=T1)
+
+    def test_the_old_free_text_arc_still_shows_when_there_is_no_ladder(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan={"arc": "back to base, then build", "week": WEEK["week"]},
+                                    replace_week=False, now=T1, reasoning=WHY)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        assert "Arc: back to base, then build" in _context(move, pg_user, T3)
+
+
 class TestAnAgreedRevisitIsAScheduledReview:
     def _service(self, pg_database, reminders, user=None):
         from harness import assessed
@@ -983,6 +1038,12 @@ class TestThePrescriptionIsSetAgainstTheRecord:
         sub = [ln for ln in lines if ln.startswith("  ")]
         assert sub and not any(ln.startswith("•  ") for ln in lines)          # indented, never a stray bullet
         assert lines[lines.index(sub[0]) - 1].startswith("• Progression:")
+
+    def test_the_record_line_reads_the_peak_from_the_ladder(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        ladder = [{"week": "2026-03-15", "long_km": 9}, {"week": "2026-03-22", "long_km": 11}]
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "arc": ladder}}, replace_week=False, now=T1)
+        assert held.plan["record"].startswith("peak long run proposed 11km; longest run on record 12.1km")
 
     def test_a_block_without_a_progression_still_carries_the_record(self, move, pg_user, pg_database):
         self._nine_weeks(pg_database, pg_user)

@@ -26,7 +26,7 @@ from trellis.core_actions import (
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
 from trellis.domain_move_service import (
     AmbiguousWorkout, BadSource, MalformedProposal, NoSuchEntry, NoSuchProposal,
-    NoSuchWorkout, ProposalNotOpen, _RUN_TYPES, whole_session_pace,
+    NoSuchWorkout, ProposalNotOpen, _RUN_TYPES, ladder_peak, whole_session_pace,
 )
 
 _log = logging.getLogger(__name__)
@@ -114,11 +114,13 @@ MOVE_UPDATE_TOOL: dict = {
             "plan": {
                 "type": "object",
                 "description": (
-                    'plan: {"arc": "<where they are, where this is going>", '
-                    '"week": [{"date": "YYYY-MM-DD", '
+                    'plan: {"week": [{"date": "YYYY-MM-DD", '
                     '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
                     '"detail": "the session in a few words — what and how long"}, ...], '
                     '"direction": {"runs": "<how many a week and of what kind, and when that changes — one line>", '
+                    '"arc": [{"week": "<any date in that week>", "long_km": 10, "note": "<a few words, optional>"}, ...] '
+                    '— the outline, one entry per week to the race: the week\'s long run and anything that shapes it '
+                    '(an easier week, a trip, the rehearsal). Weeks consecutive. Python finds the peak; your press stores it whole. '
                     '"other_training": "<strength, mobility, anything not running — one line>", '
                     '"eases_when": "<what makes a week back off — one line>", '
                     '"why": "<why this block fits them — one line>", '
@@ -332,7 +334,8 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
             made = plan.plan["assessment"]
             lines.append(f"Assessment (yours, {date.fromisoformat(made['updated_on']).strftime('%-d %b')}):")
             lines.extend("  " + line for line in _fmt_assessment(made).splitlines())
-        lines.append(f"Arc: {plan.plan.get('arc') or '(no arc summary yet)'}")
+        if plan.plan.get("arc") and not isinstance((plan.plan.get("direction") or {}).get("arc"), list):
+            lines.append(f"Arc: {plan.plan['arc']}")
         if plan.plan.get("reasoning"):
             lines.append(f"Why the stored week: {plan.plan['reasoning']}")
         sessions = move_service.week_sessions(user_id)
@@ -426,9 +429,12 @@ def _direction_lines(direction: dict | None) -> list[str]:
         return []
     lines: list[str] = []
     claim = direction.get("progression") or {}
+    ladder = direction.get("arc") if isinstance(direction.get("arc"), list) else None
     if direction.get("runs"):
         lines.append(f"Runs: {direction['runs']}")
-        if claim.get("from_km") and claim.get("to_km"):
+        if ladder:
+            lines.append(_ladder_summary(ladder))
+        elif claim.get("from_km") and claim.get("to_km"):
             lines.append(_long_run_line(claim))
         if claim.get("taper_weeks") or direction.get("taper_note"):
             taper = f"last {claim['taper_weeks']} weeks" if claim.get("taper_weeks") else ""
@@ -440,6 +446,9 @@ def _direction_lines(direction: dict | None) -> list[str]:
             lines.append(f"Eases when: {direction['eases_when']}")
         if direction.get("why"):
             lines.append(f"Why: {direction['why']}")
+        if ladder:
+            lines.append("Long runs, by week:")
+            lines.extend(_ladder_lines(ladder))
     else:
         lines.append(f"Direction: {direction['what']}")
         if direction.get("why"):
@@ -472,6 +481,27 @@ def _direction_lines(direction: dict | None) -> list[str]:
         else:
             lines.append(f"Look again: {when} — no check-in could be set; the date alone is not a scheduled review")
     return lines
+
+
+def _ladder_summary(ladder: list[dict]) -> str:
+    """'Long run: 10km now → peak 21km in the week of 4 Jan, over 17 weeks' — Python's, from the ladder."""
+    first = next((w for w in ladder if w.get("long_km")), None)
+    top = ladder_peak(ladder)
+    start = f"{first['long_km']:g}km now → " if first else ""
+    peak = f"peak {top[0]:g}km in the week of {date.fromisoformat(top[1]).strftime('%-d %b')}" if top else "no peak"
+    return f"Long run: {start}{peak}, over {len(ladder)} weeks"
+
+
+def _ladder_lines(ladder: list[dict]) -> list[str]:
+    """One indented line a week: 'w/c 19 Oct — 10km, easier week'."""
+    out = []
+    for w in ladder:
+        monday = date.fromisoformat(str(w["week"]))
+        km = f"{float(w['long_km']):g}km" if w.get("long_km") else ""
+        note = str(w.get("note") or "")
+        body = ", ".join(p for p in (km, note) if p) or "—"
+        out.append(f"  w/c {monday.strftime('%-d %b')} — {body}")
+    return out
 
 
 def _long_run_line(claim: dict) -> str:
@@ -515,7 +545,7 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
         except json.JSONDecodeError:
             plan = None
     if not isinstance(plan, dict):
-        return refused("A plan change needs a plan: {'arc': ..., 'week': [{'date', 'type', 'detail'}], 'direction': {...}}.")
+        return refused("A plan change needs a plan: {'week': [{'date', 'type', 'detail'}], 'direction': {...}}.")
     try:
         held = move_service.propose_plan(
             user_id, plan=plan, replace_week=bool(input_dict.get("replace_week", False)), now=now,
@@ -1349,7 +1379,7 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
                 parts.append("No plan stored yet — understand their starting point, then build one.\n"
                              "No assessment yet: read the record, then keep one (what=assessment) before a strategy.")
             else:
-                if plan.plan.get("arc"):
+                if plan.plan.get("arc") and not isinstance((plan.plan.get("direction") or {}).get("arc"), list):
                     parts.append("Arc: " + str(plan.plan["arc"]))
                 agreed = _fmt_agreed(plan.plan.get("direction"), now.astimezone(move_service.timezone).date())
                 if agreed:

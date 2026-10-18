@@ -786,6 +786,12 @@ class ObsidianVault:
                                        ("why", "Why"), ("taper_note", "Taper"), ("revisit", "Look again")):
                         if direction.get(key):
                             strategy.append(f"- {label}: {direction[key]}")
+                    if isinstance(direction.get("arc"), list):
+                        strategy.append("- Long runs, by week:")
+                        for w in direction["arc"]:
+                            km = f"{float(w['long_km']):g}km" if w.get("long_km") else ""
+                            body = ", ".join(p for p in (km, str(w.get("note") or "")) if p) or "—"
+                            strategy.append(f"    - w/c {w['week']}: {body}")
                 else:
                     strategy.append(f"- {direction['what']}")
                     for key, label in (("why", "Why"), ("emphasis", "Emphasis now"), ("reconsider", "Reconsider if"),
@@ -801,7 +807,7 @@ class ObsidianVault:
                                        + ([f"- Still unknown: {made['uncertain']}"] if made.get("uncertain") else [])
                                        + ([f"- Evidence: {made['evidence']}"] if made.get("evidence") else [])) + "\n")
             arc = plan_doc.get("arc")
-            if arc:
+            if arc and not isinstance(direction.get("arc"), list):
                 parts.append(f"## Arc\n{arc}\n")
             if plan_doc.get("reasoning"):
                 parts.append(f"## Why this week\n{plan_doc['reasoning']}\n")
