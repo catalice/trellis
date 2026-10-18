@@ -352,9 +352,9 @@ class TestWhatWasAgreedOutlivesTheConversation:
         assert move.open_proposals(user) == []
 
     @pytest.mark.parametrize("direction, why", [
-        ({"why": "tired"}, 'a direction needs "what"'),
+        ({"why": "tired"}, 'a direction needs "runs"'),
         ({"what": "easier", "revisit": "after the holiday"}, "revisit needs a real date"),
-        ("easier running", 'a direction needs "what"'),
+        ("easier running", 'a direction is an object'),
     ])
     def test_a_direction_that_cannot_be_held_as_shown_is_refused(self, app, direction, why):
         move, _, user, _ = app

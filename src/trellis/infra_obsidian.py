@@ -779,13 +779,19 @@ class ObsidianVault:
             ]
             plan_doc = plan.plan if plan is not None and plan.plan else {}
             direction = plan_doc.get("direction") or {}
-            if direction.get("what"):
-                strategy = [f"## Strategy (agreed {direction['agreed_on']})" if direction.get("agreed_on") else "## Strategy",
-                            f"- {direction['what']}"]
-                for key, label in (("why", "Why"), ("emphasis", "Emphasis now"), ("reconsider", "Reconsider if"),
-                                   ("revisit", "Look again")):
-                    if direction.get(key):
-                        strategy.append(f"- {label}: {direction[key]}")
+            if direction.get("runs") or direction.get("what"):
+                strategy = [f"## Strategy (agreed {direction['agreed_on']})" if direction.get("agreed_on") else "## Strategy"]
+                if direction.get("runs"):
+                    for key, label in (("runs", "Runs"), ("other_training", "Other training"), ("eases_when", "Eases when"),
+                                       ("why", "Why"), ("taper_note", "Taper"), ("revisit", "Look again")):
+                        if direction.get(key):
+                            strategy.append(f"- {label}: {direction[key]}")
+                else:
+                    strategy.append(f"- {direction['what']}")
+                    for key, label in (("why", "Why"), ("emphasis", "Emphasis now"), ("reconsider", "Reconsider if"),
+                                       ("revisit", "Look again")):
+                        if direction.get(key):
+                            strategy.append(f"- {label}: {direction[key]}")
                 parts.append("\n".join(strategy) + "\n")
             made = plan_doc.get("assessment") or {}
             if made.get("capability"):

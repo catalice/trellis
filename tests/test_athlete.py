@@ -591,6 +591,54 @@ class TestTheCurrentAssessment:
         assert len(move.get_plan(pg_user).plan["week"]) == 2 and move.get_plan(pg_user).plan["reasoning"] == WHY
 
 
+class TestTheBlockIsSlots:
+    """18 Oct 2026: a 'Direction' box got an essay and the card was a wall. The
+    block is slots, one fact a line; Python counts the peak date; a missing
+    slot is absent, never refused; the first shape still renders."""
+
+    BLOCK = {"runs": "4 a week — 3 easy, 1 long on Sunday; hills replace an easy run from week 3",
+             "other_training": "2 strength with the trainer, plus mobility",
+             "eases_when": "a checkpoint Sunday shows dragging legs or high easy HR",
+             "why": "the base is deep; the gap is the long run",
+             "taper_note": "about half the volume, still 4 runs",
+             "progression": {"from_km": 6, "to_km": 12, "per_week_km": 1, "rebuild_weeks": 2, "taper_weeks": 2},
+             "revisit": "2026-03-29"}
+
+    def test_the_card_is_one_line_a_slot_and_the_peak_date_is_pythons(self, pg_database, pg_user):
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
+        (held,) = move.propose_plan(pg_user, plan={"direction": self.BLOCK}, replace_week=False, now=T1)
+        lines = render_proposal(held).splitlines()
+        assert lines[:8] == [
+            "Proposed — not agreed yet",
+            "• Runs: 4 a week — 3 easy, 1 long on Sunday; hills replace an easy run from week 3",
+            "• Long run: 6km now → 12km on Sun 17 May, +1km a week (6 weeks; fits the 8-week window)",
+            "• Taper: last 2 weeks — about half the volume, still 4 runs",
+            "• Other training: 2 strength with the trainer, plus mobility",
+            "• Eases when: a checkpoint Sunday shows dragging legs or high easy HR",
+            "• Why: the base is deep; the gap is the long run",
+            "• Look again: Sun 29 Mar — a review check-in is set that morning on your press"]
+        assert "Direction:" not in "\n".join(lines) and "Emphasis" not in "\n".join(lines)
+
+    def test_a_missing_slot_is_absent_not_refused(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"runs": "3 easy runs a week"}}, replace_week=False, now=T1)
+        assert render_proposal(held).splitlines() == [
+            "Proposed — not agreed yet", "• Runs: 3 easy runs a week", "(Your training week is not changed by this.)"]
+
+    def test_without_runs_it_is_refused_by_name(self, move, pg_user):
+        with pytest.raises(MalformedProposal, match='a direction needs "runs"'):
+            move.propose_plan(pg_user, plan={"direction": {"why": "x"}}, replace_week=False, now=T1)
+
+    def test_the_press_stores_the_slots_and_the_first_shape_still_renders(self, pg_database, pg_user):
+        move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
+        (held,) = move.propose_plan(pg_user, plan={"direction": self.BLOCK}, replace_week=False, now=T1)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        agreed = move.get_plan(pg_user).plan["direction"]
+        assert agreed["runs"] == self.BLOCK["runs"] and "what" not in agreed
+        assert agreed["agreed_on"] == T2.astimezone(move.timezone).date().isoformat()
+        (old,) = move.propose_plan(pg_user, plan={"direction": {"what": "easier running", "emphasis": "easy"}}, replace_week=False, now=T3)
+        assert render_proposal(old).splitlines()[1:3] == ["• Direction: easier running", "• Emphasis now: easy"]
+
+
 class TestAnAgreedRevisitIsAScheduledReview:
     def _service(self, pg_database, reminders, user=None):
         from harness import assessed

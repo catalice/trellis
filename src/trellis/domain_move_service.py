@@ -111,6 +111,7 @@ class Progression:
     window: int | None           # weeks_left - rebuild - taper, when all three are known
     fits: bool | None            # needed <= window; None when the window is not known
     unsure: str | None = None    # why no verdict: which goal, or what was not stated
+    goal_on: date | None = None  # the goal's date, so the peak date (goal less taper) is Python's
 
 
 class NoSuchWorkout(LookupError):
@@ -206,20 +207,31 @@ def weeks_to_grow(start: float, end: float, *, pct: float | None = None, km: flo
     return weeks
 
 
+_SLOTS = ("runs", "taper_note", "other_training", "eases_when", "why")   # the block, one fact a line (18 Oct 2026)
+_LEGACY = ("what", "why", "emphasis", "reconsider")                     # the first shape; still read, no longer asked for
+
+
 def _direction(raw: Any) -> dict | None:
-    """What was agreed about the approach — the strategy: what, why it fits
-    this athlete and goal, the current emphasis, what evidence would make it
-    reconsider, when to look again. None: none was sent. MalformedProposal:
-    one was, and can't be held."""
+    """The block — what is agreed about the approach — as SLOTS, one fact each,
+    so the card is one short line a slot and never a paragraph (18 Oct 2026:
+    a "Direction" box got an essay). `runs` is the one required slot; a
+    missing slot is simply absent, never refused. The first shape (what / why /
+    emphasis / reconsider) is still read, for blocks agreed before. None: none
+    was sent. MalformedProposal: one was, and can't be held."""
     if raw in (None, "", {}):
         return None
-    if not isinstance(raw, dict) or not str(raw.get("what") or "").strip():
-        raise MalformedProposal('a direction needs "what": {"what": ..., "why": ..., "emphasis": ..., '
-                                '"reconsider": ..., "revisit": "YYYY-MM-DD"}')
-    held = {"what": str(raw["what"]).strip(), "why": str(raw.get("why") or "").strip() or None,
-            "emphasis": str(raw.get("emphasis") or "").strip() or None,
-            "reconsider": str(raw.get("reconsider") or "").strip() or None, "revisit": None,
-            "progression": _progression_claim(raw.get("progression"))}
+    if not isinstance(raw, dict):
+        raise MalformedProposal('a direction is an object: {"runs": ..., "progression": {...}, "taper_note": ..., '
+                                '"other_training": ..., "eases_when": ..., "why": ..., "revisit": "YYYY-MM-DD"}')
+    held: dict = {"revisit": None, "progression": _progression_claim(raw.get("progression"))}
+    if str(raw.get("runs") or "").strip():
+        for key in _SLOTS:
+            held[key] = str(raw.get(key) or "").strip() or None
+    elif str(raw.get("what") or "").strip():
+        for key in _LEGACY:
+            held[key] = str(raw.get(key) or "").strip() or None
+    else:
+        raise MalformedProposal('a direction needs "runs": how many a week and of what kind, one line')
     if raw.get("revisit"):
         try:
             held["revisit"] = date.fromisoformat(str(raw["revisit"])).isoformat()
@@ -399,7 +411,7 @@ class MoveService:
         return Progression(from_km=claim["from_km"], to_km=claim["to_km"], per_week_pct=claim["per_week_pct"],
                            per_week_km=claim["per_week_km"], weeks_needed=needed, goal=goal.title if goal else None,
                            weeks_left=left, rebuild_weeks=rebuild, taper_weeks=taper, window=window, fits=fits,
-                           unsure=unsure)
+                           unsure=unsure, goal_on=goal.on if goal else None)
 
     def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime,
                      reasoning: str | None = None) -> list[PlanProposal]:
@@ -445,7 +457,8 @@ class MoveService:
                 direction["progression"] = {**direction["progression"], "weeks_needed": sums.weeks_needed,
                                             "goal": sums.goal or direction["progression"].get("goal"),
                                             "weeks_left": sums.weeks_left, "window": sums.window,
-                                            "fits": sums.fits, "unsure": sums.unsure}
+                                            "fits": sums.fits, "unsure": sums.unsure,
+                                            "goal_on": sums.goal_on.isoformat() if sums.goal_on else None}
             if sums is not None and sums.fits is False:
                 step = f"{sums.per_week_pct:g}% a week" if sums.per_week_pct is not None else f"{sums.per_week_km:g}km a week"
                 room = (f"the growth window is {sums.window} weeks ({sums.weeks_left} to {sums.goal}, less {sums.rebuild_weeks} "

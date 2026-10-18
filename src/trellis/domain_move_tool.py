@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import UUID
 
@@ -118,9 +118,11 @@ MOVE_UPDATE_TOOL: dict = {
                     '"week": [{"date": "YYYY-MM-DD", '
                     '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
                     '"detail": "the session in a few words — what and how long"}, ...], '
-                    '"direction": {"what": "<the approach you both settled on>", "why": "<why it fits them and the goal — written to them, as you\'d say it>", '
-                    '"...": "each part concise and easily read", '
-                    '"emphasis": "<what the coming weeks stress>", "reconsider": "<the evidence that would change it>", '
+                    '"direction": {"runs": "<how many a week and of what kind, and when that changes — one line>", '
+                    '"other_training": "<strength, mobility, anything not running — one line>", '
+                    '"eases_when": "<what makes a week back off — one line>", '
+                    '"why": "<why this block fits them — one line>", '
+                    '"taper_note": "<what the taper keeps — a few words>", '
                     '"progression": {"from_km": 6, "to_km": 16, "per_week_pct": 10 or "per_week_km": 1, '
                     '"goal": "<a few words of the goal it is for>", "rebuild_weeks": 2, "taper_weeks": 2}, '
                     '"sources": [{"url": "...", "title": "..."}], '
@@ -417,28 +419,47 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
 
 
 def _direction_lines(direction: dict | None) -> list[str]:
-    if not direction or not direction.get("what"):
+    """The block as lines, one fact each: the card, the context, the stored
+    message, the decisions read all use these. Slots when the block has them;
+    the first shape's lines for a block agreed before."""
+    if not direction or not (direction.get("runs") or direction.get("what")):
         return []
-    lines = [f"Direction: {direction['what']}"]
-    if direction.get("why"):
-        lines.append(f"Why: {direction['why']}")
-    if direction.get("emphasis"):
-        lines.append(f"Emphasis now: {direction['emphasis']}")
-    if direction.get("reconsider"):
-        lines.append(f"Reconsider if: {direction['reconsider']}")
-    claim = direction.get("progression")
-    if claim and claim.get("from_km") and claim.get("to_km"):
-        step = (f"{claim['per_week_pct']:g}% a week" if claim.get("per_week_pct") is not None
-                else f"{claim['per_week_km']:g}km a week")
-        weeks = f" = {claim['weeks_needed']} weeks" if claim.get("weeks_needed") is not None else ""
-        lines.append(f"Progression: {claim['from_km']:g}km to {claim['to_km']:g}km at {step}{weeks} (Python's count)")
-        if claim.get("window") is not None:
-            lines.append(f"  Growth window: {claim['window']} weeks — {claim['weeks_left']} to {claim['goal']}, "
-                         f"less {claim['rebuild_weeks']} rebuilding and {claim['taper_weeks']} taper")
-        elif claim.get("weeks_left") is not None:
-            lines.append(f"  {claim['weeks_left']} weeks to {claim['goal']}; rebuild and taper not counted — not a fit, a count")
-        elif claim.get("unsure"):
-            lines.append(f"  Not checked against a date: {claim['unsure']}")
+    lines: list[str] = []
+    claim = direction.get("progression") or {}
+    if direction.get("runs"):
+        lines.append(f"Runs: {direction['runs']}")
+        if claim.get("from_km") and claim.get("to_km"):
+            lines.append(_long_run_line(claim))
+        if claim.get("taper_weeks") or direction.get("taper_note"):
+            taper = f"last {claim['taper_weeks']} weeks" if claim.get("taper_weeks") else ""
+            note = direction.get("taper_note") or ""
+            lines.append("Taper: " + " — ".join(p for p in (taper, note) if p))
+        if direction.get("other_training"):
+            lines.append(f"Other training: {direction['other_training']}")
+        if direction.get("eases_when"):
+            lines.append(f"Eases when: {direction['eases_when']}")
+        if direction.get("why"):
+            lines.append(f"Why: {direction['why']}")
+    else:
+        lines.append(f"Direction: {direction['what']}")
+        if direction.get("why"):
+            lines.append(f"Why: {direction['why']}")
+        if direction.get("emphasis"):
+            lines.append(f"Emphasis now: {direction['emphasis']}")
+        if direction.get("reconsider"):
+            lines.append(f"Reconsider if: {direction['reconsider']}")
+        if claim.get("from_km") and claim.get("to_km"):
+            step = (f"{claim['per_week_pct']:g}% a week" if claim.get("per_week_pct") is not None
+                    else f"{claim['per_week_km']:g}km a week")
+            weeks = f" = {claim['weeks_needed']} weeks" if claim.get("weeks_needed") is not None else ""
+            lines.append(f"Progression: {claim['from_km']:g}km to {claim['to_km']:g}km at {step}{weeks} (Python's count)")
+            if claim.get("window") is not None:
+                lines.append(f"  Growth window: {claim['window']} weeks — {claim['weeks_left']} to {claim['goal']}, "
+                             f"less {claim['rebuild_weeks']} rebuilding and {claim['taper_weeks']} taper")
+            elif claim.get("weeks_left") is not None:
+                lines.append(f"  {claim['weeks_left']} weeks to {claim['goal']}; rebuild and taper not counted — not a fit, a count")
+            elif claim.get("unsure"):
+                lines.append(f"  Not checked against a date: {claim['unsure']}")
     for cited in direction.get("sources") or []:
         lines.append(f"Source read ({cited.get('reached') or 'reached'}): {cited.get('title') or cited['url']}"
                      + (f" — {cited['url']}" if cited.get("title") else ""))
@@ -451,6 +472,27 @@ def _direction_lines(direction: dict | None) -> list[str]:
         else:
             lines.append(f"Look again: {when} — no check-in could be set; the date alone is not a scheduled review")
     return lines
+
+
+def _long_run_line(claim: dict) -> str:
+    """'Long run: 8km now → 20km on Sun 31 Jan, +1km a week (12 weeks; fits)'.
+    The peak date is Python's: the goal's date less the taper. Without a dated
+    goal the count stands alone and says it was not checked."""
+    step = (f"+{claim['per_week_pct']:g}% a week" if claim.get("per_week_pct") is not None
+            else f"+{claim['per_week_km']:g}km a week")
+    peak = ""
+    if claim.get("goal_on") and claim.get("taper_weeks") is not None:
+        on = date.fromisoformat(claim["goal_on"]) - timedelta(weeks=int(claim["taper_weeks"]))
+        peak = f" on {on.strftime('%a %-d %b')}"
+    count = ""
+    if claim.get("weeks_needed") is not None:
+        if claim.get("fits") is True:
+            count = f" ({claim['weeks_needed']} weeks; fits the {claim['window']}-week window)"
+        elif claim.get("window") is not None:
+            count = f" ({claim['weeks_needed']} weeks against a {claim['window']}-week window)"
+        else:
+            count = f" ({claim['weeks_needed']} weeks; not checked against a date)"
+    return f"Long run: {claim['from_km']:g}km now → {claim['to_km']:g}km{peak}, {step}{count}"
 
 
 def _week_lines(plan: dict) -> str:
