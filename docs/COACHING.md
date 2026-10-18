@@ -215,6 +215,14 @@ do: a second connector so the actual provider can be switched, not only the
 Claude model id; and a way to change either from the app rather than `.env`.
 Model moved to Sonnet 5.5 on 15 Oct 2026 (same price as Sonnet 5).
 
+**Seeing what Trellis holds (pinned 18 Oct 2026).** The coach's memory is a
+black box from the phone, and trust needs sight. In order: the vault on the
+phone for free (the vault folder in iCloud Drive, the free Obsidian app), then
+an audit of what is trash; `/memory` and `/brain` as Python-only Telegram
+commands (numbered lists, drop and add) for the person-facing stores; then a
+read-only front end scoped by what the audit showed. A view plus a delete is
+the control over saving, not a rule about saving less.
+
 **The Learn house, reviewed.** Apps like Deepstash and Kinnu already do the
 deliberate-understanding shape well. Two options on the table (14 Oct 2026):
 pause Learn, or recycle it toward a news-onto-scaffolding learning thing.
