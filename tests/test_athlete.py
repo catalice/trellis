@@ -702,6 +702,19 @@ class TestAnAgreedRevisitIsAScheduledReview:
             assessed(move, user, T1 - timedelta(days=1))
         return move
 
+    def test_a_slotted_block_sets_its_check_in_too(self, pg_database, pg_user):
+        """18 Oct 2026, live: the first slotted block stored, and the review check-in
+        was not set — the label was built from the old 'what' field. Caught, logged,
+        the block left knowing no check-in. Never again."""
+        reminders = _Reminders()
+        move = self._service(pg_database, reminders, pg_user)
+        block = {"runs": "4 a week: 1 quality, 2 easy, 1 long", "revisit": "2026-04-05"}
+        (held,) = move.propose_plan(pg_user, plan={"direction": block}, replace_week=False, now=T1)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
+        (made,) = reminders.set_calls
+        assert made["label"] == "Review the training direction: 4 a week: 1 quality, 2 easy, 1 long"
+        assert move.get_plan(pg_user).plan["direction"]["review_reminder_id"]
+
     def test_the_press_sets_a_check_in_that_morning_on_their_clock(self, pg_database, pg_user):
         reminders = _Reminders()
         move = self._service(pg_database, reminders, pg_user)

@@ -621,7 +621,8 @@ class MoveService:
                 when = datetime.combine(date.fromisoformat(direction["revisit"]), time(hour=_REVIEW_HOUR), tzinfo=self._tz)
                 if when > now:
                     new_id = str(self._reminders.set(
-                        user_id, f"Review the training direction: {direction['what']}", when, kind="check_in", now=now).id)
+                        user_id, f"Review the training direction: {direction.get('runs') or direction.get('what') or ''}".rstrip(': '),
+                        when, kind="check_in", now=now).id)
         except Exception:
             _log.warning("the review check-in could not be rescheduled", exc_info=True)
             new_id = None
