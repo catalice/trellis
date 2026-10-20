@@ -514,6 +514,10 @@ class TestPushReplaces(unittest.TestCase):
         def recent_runs(self, uid, *, limit): return []
         def get_watch_push(self, uid, on_date, name): return self.pushes.get((on_date, name))
         def record_watch_push(self, uid, on_date, name, workout_id): self.pushes[(on_date, name)] = workout_id
+        def watch_pushes_on(self, uid, on_date): return [(n, i) for (d, n), i in self.pushes.items() if d == on_date]
+        def forget_watch_push(self, uid, workout_id):
+            for key in [k for k, v in self.pushes.items() if v == workout_id]:
+                del self.pushes[key]
 
     EASY = {"name": "Easy Run", "steps": [{"kind": "run", "duration": "40min"}]}
 

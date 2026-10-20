@@ -39,6 +39,8 @@ class TrainingRepository(Protocol):
     def append_words(self, user_id: UUID, activity_id: str, words: str) -> str | None: ...
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None: ...
     def record_watch_push(self, user_id: UUID, on_date: date, name: str, workout_id: str) -> None: ...
+    def watch_pushes_on(self, user_id: UUID, on_date: date) -> list[tuple[str, str]]: ...
+    def forget_watch_push(self, user_id: UUID, workout_id: str) -> None: ...
     def save_proposal(self, proposal: PlanProposal) -> PlanProposal: ...
     def open_proposal(self, user_id: UUID) -> PlanProposal | None: ...
     def open_proposals(self, user_id: UUID) -> list[PlanProposal]: ...
@@ -405,6 +407,21 @@ class PostgresMoveRepository:
                 cur.execute("SELECT * FROM plan_proposals WHERE user_id = %s AND status = 'agreed'"
                             " ORDER BY resolved_at DESC NULLS LAST, created_at DESC LIMIT %s", (user_id, limit))
                 return [_proposal(row) for row in cur.fetchall()]
+
+    def watch_pushes_on(self, user_id: UUID, on_date: date) -> list[tuple[str, str]]:
+        """Every workout Trellis pushed for this date: (name, workout id). Only
+        Trellis's own — a workout made by hand is never in here."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT name, workout_id FROM watch_pushes WHERE user_id = %s AND on_date = %s ORDER BY pushed_at",
+                            (user_id, on_date))
+                return [(row[0], row[1]) for row in cur.fetchall()]
+
+    def forget_watch_push(self, user_id: UUID, workout_id: str) -> None:
+        """A push whose workout is no longer in the library (deleted by hand, or by Trellis)."""
+        with self._db.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM watch_pushes WHERE user_id = %s AND workout_id = %s", (user_id, workout_id))
 
     def get_watch_push(self, user_id: UUID, on_date: date, name: str) -> str | None:
         """The Garmin workout id Trellis last pushed for this date and name."""

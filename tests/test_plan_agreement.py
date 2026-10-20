@@ -452,7 +452,7 @@ class TestThePressSendsTheRunsToTheWatch:
             self.scheduled[workout_id] = on_date
 
         def list_workouts(self, user_id, *, limit=30):
-            return []
+            return [{"workoutId": k, "workoutName": v.get("workoutName")} for k, v in self.library.items()]
 
         def delete_workout(self, user_id, workout_id):
             self.library.pop(workout_id, None)
@@ -523,6 +523,59 @@ class TestThePressSendsTheRunsToTheWatch:
         spec = run_spec(kind, detail)
         assert spec["steps"] == [step]
         build_garmin_workout(spec)                                         # valid by construction
+
+    STEPS = {"week": [
+        {"date": "2026-03-09", "type": "easy", "detail": "flat route",
+         "steps": [{"kind": "run", "duration": "40min", "hr": "135-150"}]},
+        {"date": "2026-03-11", "type": "intervals", "detail": "swap for rest if the cold goes chesty",
+         "steps": [{"kind": "warmup", "duration": "12min"},
+                   {"kind": "repeat", "times": 6, "steps": [{"kind": "interval", "distance": "400m", "pace": "6:10-6:30"},
+                                                            {"kind": "recovery", "duration": "90s"}]},
+                   {"kind": "cooldown", "duration": "8min"}]},
+        {"date": "2026-03-13", "type": "easy", "detail": "rolling if you fancy it"},                 # no steps, no figure: goes open
+        {"date": "2026-03-15", "type": "long", "steps": [{"kind": "run", "distance": "10km", "hr": "135-152"}]},
+    ]}
+
+    def test_the_steps_are_on_the_card_and_go_to_the_watch_as_written(self, pg_database, pg_user):
+        """18 Oct 2026: the coach wrote '6 x 400m … 90 seconds easy between' and
+        'Long easy run, 10km … about 75 minutes'; the watch got two open runs.
+        The run IS its steps: shown on the card, pushed as written."""
+        port = self._Port()
+        move, decisions = self._app(pg_database, pg_user, port)
+        held = _propose(move, pg_user, plan=self.STEPS)
+        (card,) = decisions.waiting(pg_user)
+        assert "• Mon 9 Mar — easy: 40 min HR 135-150 — flat route" in card.text
+        assert "• Wed 11 Mar — intervals: 12 min easy · 6 × (400m at 6:10-6:30/km, 90 s jog) · 8 min easy — swap for rest" in card.text
+        assert "• Sun 15 Mar — long: 10km HR 135-152" in card.text
+        text = _press(decisions, pg_user, "store", held)
+        by_name = {v["workoutName"]: v for v in port.library.values()}
+        assert len(by_name["Intervals run"]["workoutSegments"][0]["workoutSteps"]) == 3           # warm-up, the repeat, cool-down
+        assert "Went as open runs (no steps were written): Fri 13 Mar easy. Ask me to push them with steps." in text
+
+    def test_steps_the_watch_cannot_hold_are_refused_when_the_week_is_held(self, app):
+        move, _, user, _ = app
+        bad = {"week": [{"date": "2026-03-09", "type": "easy", "steps": [{"kind": "run", "duration": "forty minutes"}]}]}
+        result = handle_move_update(user, {"what": "plan", "plan": bad, "reasoning": WHY}, T1, move_service=move)
+        assert result.status is Status.FAILED and "2026-03-09 easy: the steps can't go on the watch" in result
+        assert move.open_proposals(user) == []
+
+    def test_one_trellis_workout_per_day_whatever_its_name(self, pg_database, pg_user):
+        from datetime import date
+        port = self._Port()
+        move, _ = self._app(pg_database, pg_user, port)
+        move.push_workout_to_watch(pg_user, {"name": "Intervals run", "steps": [{"kind": "run"}]}, date(2026, 3, 11))
+        move.push_workout_to_watch(pg_user, {"name": "6x400m intervals", "steps": [{"kind": "run", "duration": "40min"}]}, date(2026, 3, 11))
+        assert [v["workoutName"] for v in port.library.values()] == ["6x400m intervals"]           # the plain one is gone
+        assert list(port.scheduled.values()) == [date(2026, 3, 11)]
+
+    def test_a_workout_they_deleted_by_hand_is_forgotten_not_replaced(self, pg_database, pg_user):
+        from datetime import date
+        port = self._Port()
+        move, _ = self._app(pg_database, pg_user, port)
+        move.push_workout_to_watch(pg_user, {"name": "Easy run", "steps": [{"kind": "run", "duration": "30min"}]}, date(2026, 3, 9))
+        port.library.clear(); port.scheduled.clear()                                                # deleted in Garmin by hand
+        pushed = move.push_workout_to_watch(pg_user, {"name": "Easy run", "steps": [{"kind": "run", "duration": "35min"}]}, date(2026, 3, 9))
+        assert pushed.replaced is False and len(port.library) == 1
 
     def test_the_name_is_short_and_the_detail_is_the_note(self):
         from trellis.domain_move_service import run_spec

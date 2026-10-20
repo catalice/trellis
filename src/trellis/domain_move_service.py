@@ -321,11 +321,45 @@ class WeekPush:
     not the watch's; past days are not scheduled."""
     pushed: tuple[tuple[date, str], ...] = ()
     failed: tuple[tuple[date, str], ...] = ()
+    open: tuple[tuple[date, str], ...] = ()     # runs the coach wrote without steps: on the watch as open runs
 
 
 _ONE_DURATION = re.compile(r"(?<![\dx×])(\d+)\s*(?:min|mins|minutes)\b", re.I)
 _ONE_DISTANCE = re.compile(r"(?<![\dx×])(\d+(?:\.\d+)?)\s*(?:km|k)\b", re.I)
 _STRUCTURED = ("intervals", "tempo")      # the detail is a structure, not one figure: pushed open, detail in the name
+
+
+def steps_summary(steps: list) -> str:
+    """The coach's steps as one line a person reads: '12 min easy · 6 × (400m at
+    6:10–6:30/km, 90 s jog) · 8 min easy'. Rendering only — nothing is added."""
+    def measure(step: dict) -> str:
+        if step.get("duration"):
+            raw = str(step["duration"]).strip()
+            if raw.endswith("min"):
+                return f"{raw[:-3]} min"
+            if raw.endswith("s") and raw[:-1].isdigit():
+                return f"{raw[:-1]} s"
+            return raw
+        if step.get("distance"):
+            return str(step["distance"]).strip()
+        return "open"
+
+    def one(step: dict) -> str:
+        if str(step.get("kind", "")).lower() == "repeat":
+            inner = ", ".join(one(x) for x in step.get("steps") or [])
+            return f"{step.get('times')} × ({inner})"
+        kind = str(step.get("kind", "")).lower()
+        label = {"warmup": "easy", "cooldown": "easy", "recovery": "jog", "rest": "rest"}.get(kind, "")
+        parts = [measure(step)]
+        if label:
+            parts.append(label)
+        if step.get("pace"):
+            parts.append(f"at {step['pace']}/km")
+        if step.get("hr"):
+            parts.append(f"HR {step['hr']}")
+        return " ".join(parts)
+
+    return " · ".join(one(x) for x in steps if isinstance(x, dict))
 
 
 def run_spec(kind: str, detail: str) -> dict:
@@ -483,6 +517,14 @@ class MoveService:
             if day in seen:
                 raise MalformedProposal(f"two entries for {day} — one entry per day; put both sessions in its detail")
             seen.add(day)
+            steps = session.get("steps")
+            if steps not in (None, "", []):
+                # The run as the watch will run it: checked now, so a press never
+                # finds a workout the watch cannot hold. Content is the coach's.
+                try:
+                    build_garmin_workout({"name": str(session.get("type") or "run"), "steps": steps})
+                except WorkoutSpecError as problem:
+                    raise MalformedProposal(f"{day} {session.get('type')}: the steps can't go on the watch — {problem}")
         direction = _direction(plan.get("direction"))
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
@@ -1129,7 +1171,7 @@ class MoveService:
         caller says which went. None when no watch is wired."""
         if self._garmin_push is None:
             return None
-        pushed, failed = [], []
+        pushed, failed, went_open = [], [], []
         for session in week:
             if not isinstance(session, dict) or str(session.get("type", "")).lower() not in _RUN_TYPES:
                 continue
@@ -1139,14 +1181,20 @@ class MoveService:
                 continue
             if day < today:
                 continue
-            spec = run_spec(str(session.get("type")), str(session.get("detail") or ""))
+            kind = str(session.get("type") or "run").strip().lower()
+            if session.get("steps"):
+                spec = {"name": f"{kind.capitalize()} run", "steps": session["steps"]}      # the coach's steps, as written
+            else:
+                spec = run_spec(kind, str(session.get("detail") or ""))
+                if not any(k in spec["steps"][0] for k in ("duration", "distance")):
+                    went_open.append((day, kind))
             try:
                 self.push_workout_to_watch(user_id, spec, day)
                 pushed.append((day, spec["name"]))
             except Exception as problem:
                 _log.warning("push on press: %s not pushed", day, exc_info=True)
                 failed.append((day, str(problem)))
-        return WeekPush(tuple(pushed), tuple(failed))
+        return WeekPush(tuple(pushed), tuple(failed), tuple(went_open))
 
     def push_workout_to_watch(self, user_id: UUID, spec: dict, on_date: date) -> "WatchPush":
         """Build a Garmin workout from the coach's spec and schedule it on on_date.
@@ -1163,6 +1211,16 @@ class MoveService:
             raise RuntimeError("Garmin isn't set up. Connect it with /garmin_setup first.")
         workout = build_garmin_workout(spec)               # raises WorkoutSpecError
         name = str(workout.get("workoutName") or "workout")
+        # What Trellis believes it put on this day, checked against the library
+        # first: a workout they deleted by hand is forgotten, never "replaced".
+        mine = self._repo.watch_pushes_on(user_id, on_date)
+        try:
+            in_library = {str(w.get("workoutId")) for w in self._garmin_push.list_workouts(user_id, limit=200)}
+            for _, gone in [(n, i) for n, i in mine if str(i) not in in_library]:
+                self._repo.forget_watch_push(user_id, gone)
+            mine = [(n, i) for n, i in mine if str(i) in in_library]
+        except Exception:
+            _log.warning("push: the watch library could not be read; trusting the record", exc_info=True)
         previous = self._repo.get_watch_push(user_id, on_date, name)
 
         workout_id = self._garmin_push.push_workout(user_id, workout)
@@ -1178,14 +1236,20 @@ class MoveService:
             raise
         self._repo.record_watch_push(user_id, on_date, name, workout_id)
 
+        # One Trellis workout per day (18 Oct 2026: a plain run and its structured
+        # version sat on the same day). Every OTHER workout Trellis pushed for this
+        # date goes, whatever its name, after the new one is safely scheduled. A
+        # workout made by hand is not in the record and is never touched.
         old_copy_left = False
-        if previous and previous != workout_id:
+        others = [(n, i) for n, i in mine if str(i) != str(workout_id)]
+        for _, old in others:
             try:
-                self._garmin_push.delete_workout(user_id, previous)
+                self._garmin_push.delete_workout(user_id, old)
+                self._repo.forget_watch_push(user_id, old)
             except Exception:
                 old_copy_left = True
-                _log.warning("push: the previous workout %s could not be removed", previous, exc_info=True)
-        return WatchPush(name=name, replaced=bool(previous), old_copy_left=old_copy_left)
+                _log.warning("push: the earlier workout %s could not be removed", old, exc_info=True)
+        return WatchPush(name=name, replaced=bool(others or previous), old_copy_left=old_copy_left)
 
     def sync_garmin(self, user_id: UUID, *, now: datetime, days: int = 3) -> dict:
         """Refresh this user's Garmin data: daily health + activities + details

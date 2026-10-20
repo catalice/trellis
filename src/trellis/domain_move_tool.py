@@ -26,7 +26,7 @@ from trellis.core_actions import (
 from trellis.domain_move_claude import MOVE_COACH_GUIDANCE
 from trellis.domain_move_service import (
     AmbiguousWorkout, BadSource, MalformedProposal, NoSuchEntry, NoSuchProposal,
-    NoSuchWorkout, ProposalNotOpen, _RUN_TYPES, ladder_peak, whole_session_pace,
+    NoSuchWorkout, ProposalNotOpen, _RUN_TYPES, ladder_peak, steps_summary, whole_session_pace,
 )
 
 _log = logging.getLogger(__name__)
@@ -116,7 +116,7 @@ MOVE_UPDATE_TOOL: dict = {
                 "description": (
                     'plan: {"week": [{"date": "YYYY-MM-DD", '
                     '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
-                    '"detail": "the session in a few words — what and how long"}, ...], '
+                    '"steps": [...], "detail": "a note to them, a few words"}, ...], '
                     '"direction": {"runs": "<how many a week and of what kind, and when that changes — one line>", '
                     '"arc": [{"week": "<any date in that week>", "long_km": 10, "note": "<a few words, optional>"}, ...] '
                     '— the outline, one entry per week to the race: the week\'s long run and anything that shapes it '
@@ -148,6 +148,16 @@ MOVE_UPDATE_TOOL: dict = {
                     "Two or three sentences, written to them, as you'd say it ('you ran…', never 'she ran…'): it is on their card. "
                     "No durations or distances here: "
                     "the sessions are the prescription, and two figures for one thing can't both be right."
+                ),
+            },
+            "steps_note": {
+                "type": "string",
+                "description": (
+                    "plan: every RUN on the week carries steps — the run as the watch will run it, the same step shape "
+                    "as push_to_watch: kind warmup|run|interval|recovery|cooldown|rest|repeat, duration ('12min'/'90s') or "
+                    "distance ('400m'/'10km') or neither (open), optional pace ('6:10-6:30' per km) or hr ('135-150'), "
+                    "repeat takes times + nested steps. On their press the steps go to the watch as written; the card shows "
+                    "them. A run without steps goes to the watch open and the press says so. Rest and strength days: no steps."
                 ),
             },
             "replace_week": {
@@ -225,9 +235,9 @@ PUSH_TO_WATCH_TOOL: dict = {
     "name": "push_to_watch",
     "description": (
         "Put a structured workout on their Garmin watch for a date. Their watch: agree first. "
-        "The runs of a stored week are already on it from their press, as simple timed or open runs — reach "
-        "for this to give one structure (intervals, a progression run) or for a one-off. "
-        "Pushing again for the same date and name replaces that day's workout; other days are never touched."
+        "The runs of a stored week are already on it from their press, with the steps written on the week — reach "
+        "for this to change one, or for a one-off. One Trellis workout per day: a push for a date replaces whatever "
+        "Trellis pushed for that date before, whatever its name; a workout they made by hand is never touched."
     ),
     "input_schema": {
         "type": "object",
@@ -599,8 +609,8 @@ def render_proposal(proposal, *, to_watch: bool = False) -> str:
     lines = ["Proposed — not stored yet"]
     for session in proposal.plan.get("week", []):
         day = date.fromisoformat(str(session["date"]))
-        detail = str(session.get("detail") or "").strip()
-        lines.append(f"• {day.strftime('%a %-d %b')} — {session.get('type', 'session')}" + (f": {detail}" if detail else ""))
+        rendered = _fmt_session({**session, "date": day.strftime("%a %-d %b")})
+        lines.append(f"• {rendered}")
     if proposal.reasoning:
         lines += ["", f"Why: {proposal.reasoning}"]
     if glance:
@@ -694,6 +704,10 @@ class PlanDecisions:
                 lines.append("On your watch: " + " · ".join(f"{d.strftime('%a %-d %b')} {n}" for d, n in sent.pushed))
             if sent.failed:
                 lines.append("Not on your watch: " + " · ".join(f"{d.strftime('%a %-d %b')} ({why})" for d, why in sent.failed))
+            if sent.open:
+                lines.append("Went as open runs (no steps were written): "
+                             + " · ".join(f"{d.strftime('%a %-d %b')} {k}" for d, k in sent.open)
+                             + ". Ask me to push them with steps.")
             text = str(stored) + ("\n" + "\n".join(lines) if lines else "")
             return partial(text) if sent.failed else done(text)
         if proposal.kind == "direction":
@@ -741,7 +755,8 @@ def handle_push_to_watch(user_id: UUID, input_dict: dict, now: datetime, *, move
         return partial(f"Pushed '{pushed.name}' to the watch for {day} — but the earlier copy for that "
                        "day couldn't be removed, so that day shows two. Delete the older one in Garmin.")
     verb = "Replaced" if pushed.replaced else "Pushed"
-    return done(f"{verb} '{pushed.name}' on your watch for {day}. Open Garmin and press start.")
+    return done(f"{verb} '{pushed.name}' on your watch for {day}. Open Garmin and press start.",
+                confirm=f"On your watch: {day} {pushed.name}")
 
 
 def _an_id(input_dict: dict, field: str) -> UUID | None:
@@ -1537,10 +1552,16 @@ def move_tools(move_service, sense_service=None) -> list[tuple[dict, Any]]:
 # ---------------------------------------------------------------------------
 
 def _fmt_session(s: dict) -> str:
+    """A session as one line: the steps when the coach wrote them (what the
+    watch will run), then the note; otherwise the detail as written."""
     stype = s.get("type", "run")
-    detail = s.get("detail", "")
+    detail = str(s.get("detail") or "").strip()
     day = s.get("date", "")
     line = f"{day} — {stype}"
-    if detail:
+    if s.get("steps"):
+        line += f": {steps_summary(s['steps'])}"
+        if detail:
+            line += f" — {detail}"
+    elif detail:
         line += f": {detail}"
     return line
