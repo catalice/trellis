@@ -1487,6 +1487,18 @@ def _extract_splits(detail: Any) -> list[dict]:
             entry["avg_hr"] = int(avg_hr)
         if max_hr:
             entry["max_hr"] = int(max_hr)
+        # What the watch also recorded per lap and nobody printed (21 Oct 2026):
+        # the climb and descent, the pace the lap would have been on the flat,
+        # the cadence. Facts, each named; absent when the watch gave none.
+        climb, descent = _num(row, "elevationGain"), _num(row, "elevationLoss")
+        if climb is not None and descent is not None and (climb >= 1 or descent >= 1):
+            entry["climb_m"], entry["descent_m"] = int(round(climb)), int(round(descent))
+        gap_speed = _num(row, "avgGradeAdjustedSpeed")
+        if gap_speed and gap_speed > 0 and pace_secs and abs(1000 / gap_speed - pace_secs) >= 5:   # a flat lap says nothing new
+            entry["gap"] = _mmss(1000 / gap_speed) + "/km"
+        cadence = _num(row, "averageRunCadence", "avgRunCadence", "averageCadence")
+        if cadence:
+            entry["cadence"] = int(round(cadence))
         if secs:
             entry["_secs"] = secs
         if dist_m:

@@ -241,6 +241,29 @@ class TestSplitExtraction(unittest.TestCase):
         self.assertEqual(rows[1]["type"], "walk")
         self.assertNotIn("count", rows[0])
 
+    def test_a_lap_carries_its_climb_flat_equivalent_pace_and_cadence(self):
+        """21 Oct 2026: the watch sends climb, descent, grade-adjusted speed and
+        cadence per lap; Trellis stored them and printed none. Facts, each named."""
+        from trellis.domain_move_service import _extract_splits
+        from trellis.domain_move_tool import _fmt_run_detail
+        detail = self._Detail(
+            splits={"lapDTOs": [
+                {"lapIndex": 1, "intensityType": "ACTIVE", "distance": 1000.0, "duration": 477.9, "averageHR": 151.0,
+                 "elevationGain": 7.0, "elevationLoss": 8.0, "avgGradeAdjustedSpeed": 2.098, "averageRunCadence": 165.14},
+                {"lapIndex": 2, "intensityType": "ACTIVE", "distance": 1000.0, "duration": 450.0, "averageHR": 158.0,
+                 "elevationGain": 31.0, "elevationLoss": 2.0, "avgGradeAdjustedSpeed": 2.45, "averageRunCadence": 168.0},
+                {"lapIndex": 3, "intensityType": "ACTIVE", "distance": 1000.0, "duration": 460.0, "averageHR": 155.0},
+            ]}, split_summaries={}, typed_splits={})
+        rows = _extract_splits(detail)
+        assert (rows[0]["climb_m"], rows[0]["descent_m"], rows[0]["cadence"]) == (7, 8, 165)
+        assert "gap" not in rows[0]                                      # flat already: 7:58 vs 7:57 — not worth a figure
+        assert (rows[1]["climb_m"], rows[1]["gap"]) == (31, "6:48/km")  # 7:30/km up a hill was 6:48 on the flat
+        assert all(k not in rows[2] for k in ("climb_m", "gap", "cadence"))   # the watch gave none: nothing invented
+        text = _fmt_run_detail({"overall": {"name": "Run", "sport": "running", "distance_km": 3.0, "duration_min": 23.1},
+                                "moving": [], "phases": [], "splits": rows, "laps": {"state": "whole"}})
+        assert "  #2 run 1.0km 7:30 7:30/km HR 158 +31/-2m flat-equivalent 6:48/km 168spm" in text
+        assert "Splits (in order; +climb/-descent in metres; flat-equivalent = grade-adjusted pace; spm = cadence):" in text
+
     def test_summaries_marked_as_aggregates(self):
         from trellis.domain_move_service import _extract_splits
         detail = self._Detail(

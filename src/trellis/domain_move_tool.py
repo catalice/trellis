@@ -1329,7 +1329,7 @@ def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
         aggregated = any(s.get("count") for s in splits)
         lines.append(
             "Split totals by TYPE (no lap-by-lap data for this activity):"
-            if aggregated else "Splits (in order):"
+            if aggregated else "Splits (in order; +climb/-descent in metres; flat-equivalent = grade-adjusted pace; spm = cadence):"
         )
         for s in splits:
             if aggregated:
@@ -1353,6 +1353,12 @@ def _fmt_run_detail(detail: dict, tz=timezone.utc) -> str:
                 seg.append(f"HR {s['avg_hr']}")
             if s.get("max_hr"):
                 seg.append(f"(max {s['max_hr']})")
+            if s.get("climb_m") is not None:
+                seg.append(f"+{s['climb_m']}/-{s['descent_m']}m")
+            if s.get("gap"):
+                seg.append(f"flat-equivalent {s['gap']}")
+            if s.get("cadence"):
+                seg.append(f"{s['cadence']}spm")
             lines.append(" ".join(seg))
     elif laps.get("state") == "never":
         lines.append("(laps never fetched)")
