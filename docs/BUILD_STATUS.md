@@ -25,7 +25,7 @@ What exists in code now. Working rules: `../CLAUDE.md`. Direction: `DIRECTION.md
 
 ## Operations
 
-- Deploy: `docker compose up --build` (postgres + health-worker + bot).
+- Deploy: `docker compose up --build` (postgres + bot).
 - Migrations: `src/trellis/migrations/001–030`, applied on start.
 - Nightly DB backup: `scripts/backup_db.sh` → vault `.backups/`.
 - Tests: `.venv/bin/pytest tests/ -q`.

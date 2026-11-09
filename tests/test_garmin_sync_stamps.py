@@ -23,12 +23,12 @@ class _Repo:
 
 
 def _sync(row: dict):
-    client = SimpleNamespace(sync=lambda dump, start, end: (
+    client = SimpleNamespace(sync=lambda user_id, start, end: (
         _normalize_health(row, fallback_date=None, location="test"),))
     repo = _Repo()
     service = GarminSyncService(connection_repository=None, health_repository=repo, client=client)
     count, unavailable = service._sync_daily_health(
-        uuid4(), "session", start_date=date(2026, 3, 10), end_date=date(2026, 3, 10), now=NOW, chunk_days=7)
+        uuid4(), start_date=date(2026, 3, 10), end_date=date(2026, 3, 10), now=NOW, chunk_days=7)
     return repo.saved[0].raw, unavailable
 
 

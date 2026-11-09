@@ -43,8 +43,6 @@ class Settings:
     database_url: str
     obsidian_vault: Path
     timezone: ZoneInfo
-    health_worker_url: str
-    health_worker_secret: str
     trellis_secret_key: str
     groq_api_key: str = ""
     tavily_api_key: str = ""
@@ -77,11 +75,6 @@ class Settings:
                 os.getenv("OBSIDIAN_VAULT", "./vault")
             ).expanduser(),
             timezone=ZoneInfo(os.getenv("TRELLIS_TIMEZONE", "UTC")),
-            health_worker_url=os.getenv(
-                "HEALTH_WORKER_URL",
-                "http://health-worker:8001",
-            ),
-            health_worker_secret=os.getenv("HEALTH_WORKER_SECRET", ""),
             trellis_secret_key=os.getenv("TRELLIS_SECRET_KEY", ""),
             groq_api_key=os.getenv("GROQ_API_KEY", ""),
             tavily_api_key=os.getenv("TAVILY_API_KEY", ""),
@@ -114,10 +107,6 @@ class Settings:
                 "one person per instance — run a separate instance for each.")
 
     def validate_health(self) -> None:
-        if not self.health_worker_url.strip():
-            raise ValueError("HEALTH_WORKER_URL is required for Garmin sync")
-        if not self.health_worker_secret.strip():
-            raise ValueError("HEALTH_WORKER_SECRET is required for Garmin sync")
         if not self.trellis_secret_key.strip():
             raise ValueError("TRELLIS_SECRET_KEY is required for Garmin sync")
 

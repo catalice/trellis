@@ -56,7 +56,7 @@ DIRECTION = {"what": "easier running, no hard sessions", "why": "heat, heavy leg
 
 @pytest.fixture
 def app(pg_database, pg_user, tmp_path, monkeypatch):
-    for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "HEALTH_WORKER_SECRET", "TRELLIS_SECRET_KEY"):
+    for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "TRELLIS_SECRET_KEY"):
         monkeypatch.setenv(key, "")
     monkeypatch.setenv("OBSIDIAN_VAULT", str(tmp_path / "vault"))
     settings = Settings.from_env()

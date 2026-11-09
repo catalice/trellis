@@ -39,26 +39,10 @@ The current build does not yet implement voice transcription, working reminders,
 
 ## Run Locally
 
-1. Copy `.env.example` to `.env` and set the Telegram token.
-2. Start PostgreSQL:
-
-   ```bash
-   docker compose up -d postgres
-   ```
-
-3. Install and run:
-
-   ```bash
-   uv sync
-   uv run trellis
-   ```
-
-The database migration runs automatically when the bot starts.
+See [docs/SETUP.md](docs/SETUP.md): prerequisites, `.env`, first start, Garmin, backups, troubleshooting.
 
 ## Test
 
 ```bash
-uv run python -m unittest discover -s tests -v
+.venv/bin/pytest tests/ -q
 ```
-
-Tests use an in-memory repository and a temporary Obsidian vault. They do not modify the real vault.

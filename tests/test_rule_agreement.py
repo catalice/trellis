@@ -192,7 +192,7 @@ class TestAWaitingRuleIsNotAPreference:
         from harness import ScriptedModel, Step
         from trellis.core_config import Settings
         from trellis.core_main import wire
-        for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "HEALTH_WORKER_SECRET", "TRELLIS_SECRET_KEY"):
+        for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "TRELLIS_SECRET_KEY"):
             monkeypatch.setenv(key, "")
         monkeypatch.setenv("OBSIDIAN_VAULT", str(tmp_path / "vault"))
         from trellis.core_profile import PostgresUserProfileRepository, UserProfile

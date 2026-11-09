@@ -37,11 +37,15 @@ Fill in `.env`:
 | `OBSIDIAN_VAULT` | absolute path to your vault folder on the host |
 | `TRELLIS_TIMEZONE` | your IANA timezone, e.g. `Europe/London` |
 | `POSTGRES_PASSWORD` | **required** — your own database password, any characters, set **before** the first start. There is no default. The database is only reachable from this machine |
-| `TRELLIS_SECRET_KEY` | any long random string — encrypts stored Garmin sessions |
-| `HEALTH_WORKER_SECRET` | any long random string — auths the Garmin worker |
+| `TRELLIS_SECRET_KEY` | any long random string — encrypts the stored Garmin token |
 | `GROQ_API_KEY` | optional, voice notes |
 | `TRELLIS_CHAT_TTL_HOURS` | optional: >0 sweeps Telegram messages older than N hours (the chat matches the bot's verbatim window); 0 keeps chat forever |
 | `TAVILY_API_KEY` | optional, web search |
+
+Generate each secret with `openssl rand -hex 32`. Two values trip people up:
+`OBSIDIAN_VAULT` must be an existing folder (the bot refuses to start without
+it), and `POSTGRES_PASSWORD` is fixed when the database volume is first created —
+changing it later in `.env` does not change the database.
 
 Then:
 
@@ -49,21 +53,68 @@ Then:
 docker compose up --build -d
 ```
 
-Migrations apply themselves. Message your bot on Telegram — it onboards you:
-who you are, how you talk, what you want held. Everything it learns lands in
-the DB and your vault, not in this repo.
+The first build takes a few minutes (it bakes the ~130MB embedding model into
+the image). Two containers start: `postgres` and `trellis` (the bot).
+Migrations apply themselves. Check with `docker compose ps` and
+`docker compose logs -f trellis`.
+
+**Don't know your Telegram id yet?** Leave `TELEGRAM_ALLOWED_USERS` empty and
+start the stack (the log warns nobody can use the bot). Send the bot `/start`;
+it replies with your id. Put it in `.env` and run `docker compose up -d`.
+Run that after any `.env` change.
+
+Message your bot on Telegram — it onboards you: who you are, how you talk, what
+you want held. Everything it learns lands in the DB and your vault, not in this
+repo.
+
+## If it doesn't start
+
+| Symptom | Cause |
+|---|---|
+| `Set POSTGRES_PASSWORD in .env` | it is empty |
+| `.env` "required" error | `.env.example` was never copied to `.env` |
+| `TELEGRAM_BOT_TOKEN is required` / `ANTHROPIC_API_KEY is required` | empty in `.env` |
+| `Obsidian vault does not exist` | `OBSIDIAN_VAULT` points at a missing folder |
+| `names more than one person` | more than one id in `TELEGRAM_ALLOWED_USERS` — one person per instance |
+| Bot is silent | your id isn't in `TELEGRAM_ALLOWED_USERS`, or you messaged it in a group (private chats only) |
+| Password auth failed for `trellis` | `POSTGRES_PASSWORD` changed after the volume existed. Revert it |
+
+## Running outside Docker (development)
+
+Postgres still comes from compose; the bot runs on your machine (needs [uv](https://docs.astral.sh/uv/)).
+Stop the `trellis` container first — two bots polling one token fight.
+
+```bash
+docker compose up -d postgres
+uv sync
+uv run trellis
+```
 
 ## Garmin (optional)
 
 Health data (sleep, HRV, body battery) and workout push need a Garmin
-connection. With the stack running:
+connection. Needs `TRELLIS_SECRET_KEY` set in `.env`. With the stack running:
 
 ```bash
-docker compose exec trellis python -m trellis.garmin_connect_cli
+docker compose exec trellis trellis-garmin-setup
 ```
 
-Sessions are encrypted with `TRELLIS_SECRET_KEY` at rest. Sync runs
-automatically every 6 hours; the bot can also sync on demand.
+It asks for your Garmin email and password, and an MFA code if your account has
+one. You log in **once**: the token is stored encrypted with `TRELLIS_SECRET_KEY`
+and the bot keeps it refreshed. The bot never logs in by itself — if Garmin ever
+rejects the token, syncing stops and the bot tells you to run this command again.
+
+Run it from home. Garmin's login checks are strictest from datacentre addresses.
+If Trellis runs on a server, run the command on your own machine with
+`DATABASE_URL` pointing at the server's database (an SSH tunnel does it); the
+token lands in the server's database and the server uses it from there.
+
+Upgrading from a version with a `health-worker` container: the old session format
+cannot be converted. Run `trellis-garmin-setup` once after the upgrade; until you
+do, Garmin reads and pushes refuse with that message and nothing else is affected.
+Remove `HEALTH_WORKER_URL` and `HEALTH_WORKER_SECRET` from `.env` — they are unused.
+
+Sync runs automatically every 6 hours; the bot can also sync on demand.
 
 ## Day-to-day operations
 

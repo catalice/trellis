@@ -1,7 +1,11 @@
-"""Garmin integration — API client, sync, push, connection management.
+"""Garmin integration — python-garminconnect client, one session holder, sync,
+push, connection management.
 
-Consolidates: garmin/models.py, garmin/client.py, garmin_push.py,
-              garmin_setup.py, garmin_sync.py
+One process holds the Garmin session. `GarminSession` opens it for a read or a
+write, and puts the refreshed token back when it changes. The library is given
+no credentials at runtime, so it can never log in with a password on its own:
+a rejected token is a stop — the connection is marked disconnected and the
+person is told to run `trellis-garmin-setup` from home.
 """
 from __future__ import annotations
 
@@ -9,39 +13,20 @@ import argparse
 import getpass
 import json
 import logging
-import http.client
-import socket
-import urllib.error
-import urllib.request
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping, Protocol
+from typing import Any, Iterator, Mapping, Protocol
 from uuid import UUID
 
 _log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Garmin API models (raw wire format from the health worker)
+# Garmin models (what the sync hands the storage layer)
 # ---------------------------------------------------------------------------
-
-class GarminAuthStatus(str, Enum):
-    SUCCESS = "success"
-    MFA_REQUIRED = "mfa_required"
-
-
-@dataclass(frozen=True, slots=True)
-class GarminAuthResult:
-    status: GarminAuthStatus
-    session_dump: str | None = None
-    mfa_session_id: str | None = None
-
-    @property
-    def requires_mfa(self) -> bool:
-        return self.status is GarminAuthStatus.MFA_REQUIRED
-
 
 @dataclass(frozen=True, slots=True)
 class GarminDailyHealth:
@@ -112,302 +97,437 @@ class GarminActivityDetail:
 
 
 # ---------------------------------------------------------------------------
-# Health worker HTTP client
+# Errors
 # ---------------------------------------------------------------------------
 
-class GarminClientError(RuntimeError):
-    """Base error for the Garmin worker boundary."""
+RECONNECT = "Garmin isn't connected. Run `trellis-garmin-setup` (from home) to connect."
 
 
-class GarminConfigurationError(GarminClientError):
-    """The client cannot be used because required configuration is missing."""
+class GarminError(RuntimeError):
+    """Base error for the Garmin boundary. A RuntimeError, so callers that
+    already treat RuntimeError as 'Garmin said no' keep working."""
 
 
-class GarminTransportError(GarminClientError):
-    """The worker could not be reached or returned unreadable JSON."""
+class GarminNotConnected(GarminError):
+    """No usable session is stored for this user."""
 
 
-class GarminHTTPError(GarminClientError):
-    """The worker returned a non-success HTTP status."""
-
-    def __init__(self, status_code: int, detail: str):
-        self.status_code = status_code
-        self.detail = detail
-        super().__init__(f"Garmin worker returned HTTP {status_code}: {detail}")
+class GarminSessionFormatError(GarminError):
+    """The stored session is not in the current (DI token) format."""
 
 
-class GarminResponseError(GarminClientError):
-    """The worker response did not satisfy its expected contract."""
+class GarminSessionRejected(GarminError):
+    """Garmin refused the stored token. The connection has been marked
+    disconnected; only a fresh login from home can restore it."""
 
 
-class JsonTransport(Protocol):
-    def request_json(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: Mapping[str, str],
-        body: Mapping[str, Any] | None,
-        timeout: float,
-    ) -> Any:
-        """Send a request and return its decoded JSON body."""
+class GarminResponseError(GarminError):
+    """A Garmin payload did not satisfy its expected shape."""
 
 
-class UrllibJsonTransport:
-    def request_json(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: Mapping[str, str],
-        body: Mapping[str, Any] | None,
-        timeout: float,
-    ) -> Any:
-        encoded = json.dumps(body).encode("utf-8") if body is not None else None
-        request = urllib.request.Request(
-            url, data=encoded, headers=dict(headers), method=method,
+# ---------------------------------------------------------------------------
+# The session holder
+# ---------------------------------------------------------------------------
+
+class GarminSessionRepository(Protocol):
+    def get_session_dump(self, user_id: UUID) -> str | None: ...
+    def update_session_dump(self, user_id: UUID, session_dump: str) -> None: ...
+    def mark_disconnected(self, user_id: UUID, error: str) -> None: ...
+    def mark_sync_failure(self, user_id: UUID, error: str) -> None: ...
+
+
+# One holder per process. A refreshed token is written back when the session
+# closes; two sessions open at once could each refresh and one copy would go
+# stale, so a session waits for the one before it.
+_SESSION_LOCK = threading.Lock()
+
+
+def is_di_dump(dump: str) -> bool:
+    """True when `dump` is a python-garminconnect 0.3.x token dump."""
+    try:
+        data = json.loads(dump)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and bool(data.get("di_token"))
+
+
+class GarminSession:
+    """Opens the stored Garmin session for one piece of work."""
+
+    def __init__(self, repository: GarminSessionRepository):
+        self._repo = repository
+
+    @contextmanager
+    def open(self, user_id: UUID) -> Iterator[Any]:
+        from garminconnect import Garmin
+        from garminconnect.exceptions import (
+            GarminConnectAuthenticationError,
+            GarminConnectTooManyRequestsError,
         )
+
+        with _SESSION_LOCK:
+            stored = self._repo.get_session_dump(user_id)
+            if not stored:
+                raise GarminNotConnected(RECONNECT)
+            if not is_di_dump(stored):
+                raise GarminSessionFormatError(
+                    "The stored Garmin session is in an old format that can no "
+                    "longer be used. " + RECONNECT
+                )
+            # No email, no password: the library cannot fall back to a
+            # credential login when the token is rejected. It raises instead.
+            client = Garmin()
+            try:
+                client.login(stored)
+            except GarminConnectAuthenticationError as error:
+                self._repo.mark_disconnected(
+                    user_id, f"Garmin rejected the stored session: {_safe_error(error)}",
+                )
+                raise GarminSessionRejected(RECONNECT) from error
+            except GarminConnectTooManyRequestsError as error:
+                self._repo.mark_sync_failure(user_id, _safe_error(error))
+                raise GarminError(
+                    "Garmin is rate limiting requests. Nothing was retried."
+                ) from error
+
+            try:
+                yield client
+            except GarminConnectAuthenticationError as error:
+                self._repo.mark_disconnected(
+                    user_id, f"Garmin rejected the session mid-call: {_safe_error(error)}",
+                )
+                raise GarminSessionRejected(RECONNECT) from error
+            except GarminConnectTooManyRequestsError as error:
+                self._repo.mark_sync_failure(user_id, _safe_error(error))
+                raise GarminError(
+                    "Garmin is rate limiting requests. Nothing was retried."
+                ) from error
+            finally:
+                self._save_back(user_id, stored, client)
+
+    def _save_back(self, user_id: UUID, stored: str, client: Any) -> None:
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = response.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            payload = error.read().decode("utf-8", errors="replace")
-            raise GarminHTTPError(error.code, _error_detail(payload)) from error
-        except (TimeoutError, socket.timeout) as error:
-            raise GarminTransportError(
-                f"Garmin worker timed out after {timeout:g} seconds"
-            ) from error
-        except urllib.error.URLError as error:
-            reason = getattr(error, "reason", error)
-            raise GarminTransportError(f"Could not reach Garmin worker: {reason}") from error
-        except (ConnectionError, http.client.HTTPException) as error:
-            # Mid-read failures (reset, remote disconnect) belong to the same
-            # transport taxonomy the callers switch on — not raw exceptions.
-            raise GarminTransportError(f"Garmin worker connection failed: {error}") from error
-
-        try:
-            return json.loads(payload)
-        except json.JSONDecodeError as error:
-            raise GarminTransportError("Garmin worker returned invalid JSON") from error
+            current = client.client.dumps()
+        except Exception:  # noqa: BLE001 — a dump that can't be read is not saved
+            return
+        if current and current != stored and is_di_dump(current):
+            try:
+                self._repo.update_session_dump(user_id, current)
+            except Exception:  # noqa: BLE001
+                _log.warning("Garmin: refreshed token could not be saved for %s", user_id, exc_info=True)
 
 
-class GarminClient:
-    """Typed client for the stateless Garmin health worker."""
+# ---------------------------------------------------------------------------
+# Reads: daily health, activities, activity detail
+# ---------------------------------------------------------------------------
 
-    def __init__(
-        self,
-        base_url: str,
-        worker_secret: str,
-        *,
-        timeout: float = 30.0,
-        transport: JsonTransport | None = None,
-    ):
-        if not base_url.strip():
-            raise GarminConfigurationError("Garmin worker base URL is required")
-        if not worker_secret.strip():
-            raise GarminConfigurationError("Garmin worker secret is required")
-        if timeout <= 0:
-            raise GarminConfigurationError("Garmin worker timeout must be positive")
-        self._base_url = base_url.rstrip("/")
-        self._worker_secret = worker_secret
-        self._timeout = timeout
-        self._transport = transport or UrllibJsonTransport()
+class GarminSyncClient(Protocol):
+    def sync(self, user_id: UUID, start_date: date, end_date: date) -> tuple[GarminDailyHealth, ...]: ...
+    def activities(self, user_id: UUID, *, limit: int = 10, on_date: date | None = None) -> tuple[GarminActivity, ...]: ...
+    def activity_detail(self, user_id: UUID, activity_id: str) -> GarminActivityDetail: ...
 
-    def connect(self, email: str, password: str) -> GarminAuthResult:
-        if not email.strip() or not password:
-            raise ValueError("Garmin email and password are required")
-        response = self._post("/connect", {"email": email, "password": password})
-        return _normalize_auth(response, endpoint="/connect")
 
-    def complete_mfa(self, session_id: str, mfa_code: str) -> GarminAuthResult:
-        if not session_id.strip() or not mfa_code.strip():
-            raise ValueError("Garmin MFA session ID and code are required")
-        response = self._post("/mfa", {"session_id": session_id, "mfa_code": mfa_code})
-        result = _normalize_auth(response, endpoint="/mfa")
-        if result.status is not GarminAuthStatus.SUCCESS:
-            raise GarminResponseError("/mfa did not return a successful session")
-        return result
+MAX_SYNC_DAYS = 90
 
-    def sync(
-        self,
-        session_dump: str,
-        start_date: date,
-        end_date: date,
-    ) -> tuple[GarminDailyHealth, ...]:
-        _require_session(session_dump)
+
+class DirectGarminSyncClient:
+    """Reads Garmin through the stored session, in this process."""
+
+    def __init__(self, session: GarminSession):
+        self._session = session
+
+    def sync(self, user_id: UUID, start_date: date, end_date: date) -> tuple[GarminDailyHealth, ...]:
         if end_date < start_date:
             raise ValueError("end_date must be on or after start_date")
-        response = _mapping(
-            self._post("/sync", {
-                "session_dump": session_dump,
-                "start_date": start_date.isoformat(),
-                "end_date": end_date.isoformat(),
-            }),
-            "/sync response",
-        )
-        metrics = _list(response.get("metrics"), "/sync.metrics")
+        if (end_date - start_date).days + 1 > MAX_SYNC_DAYS:
+            raise ValueError(f"Daily health sync covers at most {MAX_SYNC_DAYS} days per call")
+        rows: list[dict[str, Any]] = []
+        with self._session.open(user_id) as garmin:
+            current = start_date
+            total = (end_date - start_date).days + 1
+            while current <= end_date:
+                _log.info("[%d/%d] Garmin daily health for %s", len(rows) + 1, total, current.isoformat())
+                rows.append(_daily_health_row(garmin, current.isoformat()))
+                current += timedelta(days=1)
         return tuple(
-            _normalize_health(item, fallback_date=None, location=f"/sync.metrics[{i}]")
-            for i, item in enumerate(metrics)
+            _normalize_health(row, fallback_date=None, location=f"daily_health[{i}]")
+            for i, row in enumerate(rows)
         )
 
     def activities(
-        self,
-        session_dump: str,
-        *,
-        limit: int = 10,
-        on_date: date | None = None,
+        self, user_id: UUID, *, limit: int = 10, on_date: date | None = None,
     ) -> tuple[GarminActivity, ...]:
-        _require_session(session_dump)
         if limit < 1:
             raise ValueError("Activity limit must be at least 1")
-        payload: dict[str, Any] = {"session_dump": session_dump, "limit": limit}
-        if on_date is not None:
-            payload["date"] = on_date.isoformat()
-        response = _mapping(self._post("/activities", payload), "/activities response")
-        activities = _list(response.get("activities"), "/activities.activities")
+        with self._session.open(user_id) as garmin:
+            if on_date is not None:
+                listed = garmin.get_activities_by_date(on_date.isoformat(), on_date.isoformat())
+            else:
+                listed = garmin.get_activities(0, limit)
+        if not isinstance(listed, list):
+            _log.warning("Garmin activities response was %s, expected list", type(listed).__name__)
+            return ()
+        rows: list[dict[str, Any]] = []
+        for activity in listed[:limit]:
+            if not isinstance(activity, dict) or not activity.get("activityId"):
+                continue
+            rows.append(_activity_row(activity))
         return tuple(
-            _normalize_activity(item, location=f"/activities.activities[{i}]")
-            for i, item in enumerate(activities)
+            _normalize_activity(row, location=f"activities[{i}]") for i, row in enumerate(rows)
         )
 
-    def activity_detail(self, session_dump: str, activity_id: str) -> GarminActivityDetail:
-        _require_session(session_dump)
+    def activity_detail(self, user_id: UUID, activity_id: str) -> GarminActivityDetail:
         if not activity_id.strip():
             raise ValueError("Activity ID is required")
-        response = _mapping(
-            self._post("/activity-detail", {
-                "session_dump": session_dump,
-                "activity_id": activity_id,
-            }),
-            "/activity-detail response",
-        )
-        return _normalize_activity_detail(response, location="/activity-detail response")
+        result: dict[str, Any] = {"activityId": activity_id}
+        with self._session.open(user_id) as garmin:
+            for key, method_name in (
+                ("activity", "get_activity"),
+                ("details", "get_activity_details"),
+                ("splits", "get_activity_splits"),
+                ("splitSummaries", "get_activity_split_summaries"),
+                ("typedSplits", "get_activity_typed_splits"),
+                ("exerciseSets", "get_activity_exercise_sets"),
+            ):
+                try:
+                    result[key] = getattr(garmin, method_name)(activity_id)
+                except Exception as error:  # noqa: BLE001 — one missing section is named, not fatal
+                    _log.warning("Garmin %s failed for activity %s: %s", method_name, activity_id, error)
+                    result[f"{key}Error"] = str(error)[:300]
+        return _normalize_activity_detail(result, location="activity_detail")
 
-    def _post(self, path: str, body: Mapping[str, Any]) -> Any:
-        return self._transport.request_json(
-            "POST",
-            f"{self._base_url}{path}",
-            headers={
-                "Content-Type": "application/json",
-                "X-Worker-Secret": self._worker_secret,
-            },
-            body=body,
-            timeout=self._timeout,
-        )
+
+def _daily_health_row(garmin: Any, metric_date: str) -> dict[str, Any]:
+    """One day's readings as the storage layer expects them. A request that
+    fails is named in row["unavailable"]: the caller must be able to tell
+    "Garmin has no reading" from "we couldn't ask"."""
+    row: dict[str, Any] = {"date": metric_date}
+
+    try:
+        stats = garmin.get_stats(metric_date)
+        if stats:
+            row["steps"] = stats.get("totalSteps")
+            row["calories"] = stats.get("totalKilocalories")
+            row["distance_meters"] = stats.get("totalDistanceMeters")
+            row["active_minutes"] = (
+                (stats.get("moderateIntensityMinutes") or 0)
+                + (stats.get("vigorousIntensityMinutes") or 0)
+            )
+            row["floors_climbed"] = stats.get("floorsAscended")
+    except Exception as error:  # noqa: BLE001
+        _log.warning("Garmin activity stats failed for %s: %s", metric_date, error)
+        row.setdefault("unavailable", []).append("stats")
+
+    try:
+        hr = garmin.get_heart_rates(metric_date)
+        if hr:
+            row["resting_hr"] = hr.get("restingHeartRate")
+            row["avg_hr"] = hr.get("averageHeartRate")
+            row["max_hr"] = hr.get("maxHeartRate")
+    except Exception as error:  # noqa: BLE001
+        _log.warning("Garmin heart rate failed for %s: %s", metric_date, error)
+        row.setdefault("unavailable", []).append("heart_rate")
+
+    try:
+        sleep = garmin.get_sleep_data(metric_date)
+        if sleep and sleep.get("dailySleepDTO"):
+            sleep_dto = sleep["dailySleepDTO"]
+            row["sleep_duration_minutes"] = _seconds_to_minutes(sleep_dto.get("sleepTimeSeconds"))
+            row["sleep_deep_minutes"] = _seconds_to_minutes(sleep_dto.get("deepSleepSeconds"))
+            row["sleep_light_minutes"] = _seconds_to_minutes(sleep_dto.get("lightSleepSeconds"))
+            row["sleep_rem_minutes"] = _seconds_to_minutes(sleep_dto.get("remSleepSeconds"))
+            row["sleep_awake_minutes"] = _seconds_to_minutes(sleep_dto.get("awakeSleepSeconds"))
+            scores = sleep_dto.get("sleepScores") or {}
+            row["sleep_score"] = (scores.get("overall") or {}).get("value")
+    except Exception as error:  # noqa: BLE001
+        _log.warning("Garmin sleep failed for %s: %s", metric_date, error)
+        row.setdefault("unavailable", []).append("sleep")
+
+    try:
+        body_battery = garmin.get_body_battery(metric_date, metric_date)
+        if body_battery and isinstance(body_battery[0], dict):
+            day_data = body_battery[0]
+            levels = [
+                value[1]
+                for value in (day_data.get("bodyBatteryValuesArray") or [])
+                if value and len(value) > 1 and value[1] is not None
+            ]
+            row["body_battery_max"] = max(levels) if levels else None
+            row["body_battery_min"] = min(levels) if levels else None
+            row["body_battery_end"] = levels[-1] if levels else None
+            row["body_battery_charged"] = day_data.get("charged")
+            row["body_battery_drained"] = day_data.get("drained")
+    except Exception as error:  # noqa: BLE001
+        _log.warning("Garmin body battery failed for %s: %s", metric_date, error)
+        row.setdefault("unavailable", []).append("body_battery")
+
+    try:
+        stress = garmin.get_stress_data(metric_date)
+        if stress:
+            row["stress_avg"] = stress.get("avgStressLevel")
+            row["stress_max"] = stress.get("maxStressLevel")
+            row["stress_rest_duration_minutes"] = _seconds_to_minutes(stress.get("restStressDuration"))
+    except Exception as error:  # noqa: BLE001
+        _log.warning("Garmin stress failed for %s: %s", metric_date, error)
+        row.setdefault("unavailable", []).append("stress")
+
+    try:
+        hrv = garmin.get_hrv_data(metric_date)
+        if hrv:
+            summary = hrv.get("hrvSummary") or {}
+            row["hrv_weekly_avg"] = summary.get("weeklyAvg")
+            row["hrv_last_night"] = _first_present(summary, "lastNight", "lastNightAvg", "lastNightAverage")
+            row["hrv_status"] = summary.get("hrvStatusText")
+    except Exception as error:  # noqa: BLE001
+        _log.warning("Garmin HRV failed for %s: %s", metric_date, error)
+        row.setdefault("unavailable", []).append("hrv")
+
+    return row
+
+
+def _activity_row(activity: dict[str, Any]) -> dict[str, Any]:
+    """One listed activity, in the shape `_normalize_activity` reads."""
+    activity_type = activity.get("activityType") or {}
+    if not isinstance(activity_type, dict):
+        activity_type = {}
+    return {
+        "activityId": activity.get("activityId"),
+        "activityName": activity.get("activityName", "Unknown"),
+        "activityType": (
+            activity_type.get("typeKey") or activity_type.get("displayValue") or "Unknown"
+        ),
+        "startTimeInSeconds": _start_time_seconds(
+            activity.get("startTimeGMT"), activity.get("startTimeLocal"),
+        ),
+        "duration": activity.get("duration"),
+        "calories": activity.get("calories"),
+        # Garmin's activity list names these averageHR / maxHR, and sends floats.
+        "avgHeartRate": _whole(activity.get("averageHR")),
+        "maxHeartRate": _whole(activity.get("maxHR")),
+        "distance": activity.get("distance"),
+        "elevationGain": activity.get("elevationGain"),
+        "elevationLoss": activity.get("elevationLoss"),
+        "activeSets": activity.get("activeSets"),
+        "totalExerciseReps": activity.get("totalExerciseReps"),
+        "summarizedExerciseSets": activity.get("summarizedExerciseSets"),
+    }
+
+
+def _whole(value: Any) -> int | None:
+    """Beats per minute as a whole number. Trellis refuses a fraction where it
+    expects an integer, and one refused field fails the whole sync."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return round(value)
+
+
+def _seconds_to_minutes(value: Any) -> int | None:
+    if value is None:
+        return None
+    return int(value / 60)
+
+
+def _first_present(payload: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = payload.get(key)
+        if value is not None:
+            return value
+    return None
+
+
+def _start_time_seconds(gmt_value: Any, local_value: Any = None) -> int | None:
+    """Epoch seconds for an activity start. Garmin sends startTimeGMT (UTC wall
+    clock) and startTimeLocal (user-local wall clock). Prefer GMT attached to
+    UTC — parsing the LOCAL string naive applied the CONTAINER's timezone and
+    shifted late-evening workouts onto the wrong day for any non-UTC user."""
+    for value, is_utc in ((gmt_value, True), (local_value, False)):
+        if not isinstance(value, str) or not value:
+            continue
+        clean = value.split(".")[0]
+        try:
+            parsed = datetime.fromisoformat(clean)
+        except ValueError:
+            continue
+        if is_utc and parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp())
+    return None
 
 
 # ---------------------------------------------------------------------------
-# Push service (write workouts to Garmin Connect via garminconnect library)
+# Writes: workouts to the watch
 # ---------------------------------------------------------------------------
 
 class GarminDirectService:
-    """Write operations to Garmin Connect using the stored session dump."""
+    """Write operations to Garmin Connect through the stored session."""
 
-    def __init__(self, connection_repository: _DirectConnectionRepo):
-        self.connection_repository = connection_repository
-
-    def _connect(self, user_id: UUID):
-        dump = self.connection_repository.get_session_dump(user_id)
-        if not dump:
-            raise RuntimeError("Garmin not connected. Use /garmin_setup to connect.")
-        try:
-            import garminconnect  # noqa: F401
-            # The pin guard: stored sessions are garth dumps and 0.3.x cannot
-            # load them. If the pin ever moves (dependabot, manual bump), fail
-            # with the real cause instead of an opaque session error later.
-            from importlib.metadata import version as _pkg_version
-            installed = _pkg_version("garminconnect")
-            if not installed.startswith("0.2."):
-                raise RuntimeError(
-                    f"garminconnect=={installed} cannot load stored garth "
-                    "sessions (pinned era is 0.2.x). Re-pin, or migrate every "
-                    "stored session deliberately — see pyproject.toml."
-                )
-            client = garminconnect.Garmin()
-            # Stored sessions are garth token dumps — garminconnect is PINNED to
-            # the garth era (==0.2.40 in pyproject; 0.3.x switched to DI-token
-            # auth and cannot load these). If that pin ever moves, this line and
-            # every stored session must migrate together.
-            client.garth.loads(dump)
-            return client
-        except Exception as exc:
-            raise RuntimeError(f"Failed to load Garmin session: {exc}") from exc
+    def __init__(self, session: GarminSession):
+        self._session = session
 
     def push_workout(self, user_id: UUID, workout_json: Any) -> str:
         try:
-            client = self._connect(user_id)
-            # upload_workout takes the workout JSON dict our builder produces and
-            # returns the created workout (with its id).
-            result = client.upload_workout(workout_json)
-            if isinstance(result, dict):
-                return str(result.get("workoutId") or result.get("workoutIdStr") or result)
-            return str(result)
-        except RuntimeError:
+            with self._session.open(user_id) as client:
+                # upload_workout takes the workout JSON dict our builder produces
+                # and returns the created workout (with its id).
+                result = client.upload_workout(workout_json)
+        except GarminError:
             raise
         except Exception as exc:
-            raise RuntimeError(f"Failed to push workout to Garmin: {exc}") from exc
+            raise GarminError(f"Failed to push workout to Garmin: {exc}") from exc
+        if isinstance(result, dict):
+            return str(result.get("workoutId") or result.get("workoutIdStr") or result)
+        return str(result)
 
     def schedule_workout(self, user_id: UUID, workout_id: str, on_date: date) -> None:
         try:
-            client = self._connect(user_id)
-            client.schedule_workout(workout_id, on_date.isoformat())
-        except RuntimeError:
+            with self._session.open(user_id) as client:
+                client.schedule_workout(workout_id, on_date.isoformat())
+        except GarminError:
             raise
         except Exception as exc:
-            raise RuntimeError(f"Failed to schedule workout {workout_id}: {exc}") from exc
+            raise GarminError(f"Failed to schedule workout {workout_id}: {exc}") from exc
 
     def list_workouts(self, user_id: UUID, *, limit: int = 30) -> list[dict]:
         try:
-            client = self._connect(user_id)
-            result = client.get_workouts(0, limit)
-            return result if isinstance(result, list) else []
-        except RuntimeError:
+            with self._session.open(user_id) as client:
+                result = client.get_workouts(0, limit)
+        except GarminError:
             raise
         except Exception as exc:
-            raise RuntimeError(f"Failed to list Garmin workouts: {exc}") from exc
+            raise GarminError(f"Failed to list Garmin workouts: {exc}") from exc
+        return result if isinstance(result, list) else []
 
     def delete_workout(self, user_id: UUID, workout_id: str) -> None:
-        """garminconnect 0.2.40 has no delete — call the workout-service
-        endpoint directly through the authenticated garth session."""
+        from garminconnect.exceptions import GarminConnectNotFoundError
         try:
-            client = self._connect(user_id)
-            client.garth.connectapi(
-                f"/workout-service/workout/{workout_id}", method="DELETE",
-            )
-        except RuntimeError:
+            with self._session.open(user_id) as client:
+                try:
+                    client.delete_workout(workout_id)
+                except GarminConnectNotFoundError:
+                    return  # already gone — the outcome asked for
+        except GarminError:
             raise
         except Exception as exc:
-            raise RuntimeError(f"Failed to delete workout {workout_id}: {exc}") from exc
-
-class _DirectConnectionRepo(Protocol):
-    def get_session_dump(self, user_id: UUID) -> str | None: ...
+            raise GarminError(f"Failed to delete workout {workout_id}: {exc}") from exc
 
 
 class GarminActivityReader:
-    """Recent RUNNING activities for the coach's run log — recent + small, via the
-    health worker. NOT bulk history (that's the CSV baseline path)."""
+    """Recent activities for the coach's run log — recent + small. NOT bulk
+    history (that's the CSV baseline path)."""
 
-    def __init__(self, connection_repository: _DirectConnectionRepo, client: "GarminClient"):
-        self._connections = connection_repository
+    def __init__(self, client: GarminSyncClient):
         self._client = client
 
     def recent_activities(self, user_id: UUID, *, limit: int = 20) -> list[GarminActivity]:
         """All recent activities, ANY type (runs, strength, ...). No type filter
         here — the coach must be able to SEE everything to plan around it;
         callers that genuinely need runs only (the run log) filter themselves."""
-        dump = self._connections.get_session_dump(user_id)
-        if not dump:
-            raise RuntimeError("Garmin not connected. Use /garmin_setup to connect.")
-        return list(self._client.activities(dump, limit=max(1, min(limit, 50))))
+        return list(self._client.activities(user_id, limit=max(1, min(limit, 50))))
 
     def activity_detail(self, user_id: UUID, activity_id: str) -> GarminActivityDetail:
         """Full detail (splits/laps) for one activity — so the coach can review how
         the intervals/pacing/HR actually went."""
-        dump = self._connections.get_session_dump(user_id)
-        if not dump:
-            raise RuntimeError("Garmin not connected. Use /garmin_setup to connect.")
-        return self._client.activity_detail(dump, activity_id)
+        return self._client.activity_detail(user_id, activity_id)
 
 
 # ---------------------------------------------------------------------------
@@ -458,6 +578,33 @@ class PostgresGarminConnectionRepository:
                     (user_id, email, self.secret_key, session_dump, self.secret_key),
                 )
 
+    def update_session_dump(self, user_id: UUID, session_dump: str) -> None:
+        """The refreshed token, nothing else — connection state is untouched."""
+        if not session_dump.strip():
+            raise ValueError("Garmin session dump is required")
+        with self.database.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE garmin_connections
+                       SET session_dump_encrypted = encode(pgp_sym_encrypt(%s, %s), 'base64'),
+                           updated_at = NOW()
+                     WHERE user_id = %s
+                    """,
+                    (session_dump, self.secret_key, user_id),
+                )
+
+    def mark_disconnected(self, user_id: UUID, error: str) -> None:
+        """Garmin refused the stored session. Nothing reads it again until a
+        fresh login replaces it."""
+        with self.database.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE garmin_connections SET is_connected = false, last_error = %s,"
+                    " updated_at = NOW() WHERE user_id = %s",
+                    (error[:2000], user_id),
+                )
+
     def get_session_dump(self, user_id: UUID) -> str | None:
         with self.database.connect() as connection:
             with connection.cursor() as cursor:
@@ -505,8 +652,8 @@ class PostgresGarminConnectionRepository:
         with self.database.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE garmin_connections SET last_error = %s, updated_at = NOW()"
-                    " WHERE user_id = %s",
+                    "UPDATE garmin_connections SET last_error = %s,"
+                    " updated_at = NOW() WHERE user_id = %s",
                     (error[:2000], user_id),
                 )
 
@@ -532,13 +679,7 @@ class GarminConnectionRepository(Protocol):
     def mark_sync_failure(self, user_id: UUID, error: str) -> None: ...
 
 
-class GarminSyncClient(Protocol):
-    def sync(self, session_dump: str, start_date: date, end_date: date) -> tuple[GarminDailyHealth, ...]: ...
-    def activities(self, session_dump: str, *, limit: int = 10, on_date: date | None = None) -> tuple[GarminActivity, ...]: ...
-    def activity_detail(self, session_dump: str, activity_id: str) -> GarminActivityDetail: ...
-
-
-# Keys of a worker day-row that are bookkeeping, not readings.
+# Keys of a day-row that are bookkeeping, not readings.
 _NOT_READINGS = frozenset({"date", "unavailable", "refreshed_at"})
 
 
@@ -582,23 +723,23 @@ class GarminSyncService:
         today = today or date.today()
         now = now or datetime.now(timezone.utc)
         start_date = today - timedelta(days=days - 1)
-        session_dump = self.connection_repository.get_session_dump(user_id)
-        if not session_dump:
-            raise RuntimeError("Garmin is not connected for this user.")
+        # Not connected is answered before any sync run is recorded.
+        if not self.connection_repository.get_session_dump(user_id):
+            raise GarminNotConnected(RECONNECT)
 
         try:
             daily_count, unavailable = self._sync_daily_health(
-                user_id, session_dump,
+                user_id,
                 start_date=start_date, end_date=today, now=now,
                 chunk_days=daily_health_chunk_days,
             )
             activity_count = self._sync_activities(
-                user_id, session_dump,
+                user_id,
                 start_date=start_date, end_date=today, now=now,
                 limit=activity_limit_per_day,
             )
             detail_count, detail_unavailable = self._sync_activity_details(
-                user_id, session_dump, now=now, limit=activity_details_limit,
+                user_id, now=now, limit=activity_details_limit,
             )
             unavailable = {**unavailable, **detail_unavailable}
         except Exception as error:
@@ -616,7 +757,7 @@ class GarminSyncService:
         )
 
     def _sync_daily_health(
-        self, user_id: UUID, session_dump: str, *,
+        self, user_id: UUID, *,
         start_date: date, end_date: date, now: datetime, chunk_days: int,
     ) -> tuple[int, dict[str, tuple[str, ...]]]:
         from trellis.infra_tracking import (
@@ -634,7 +775,7 @@ class GarminSyncService:
                 )
             )
             try:
-                metrics = self.client.sync(session_dump, chunk_start, chunk_end)
+                metrics = self.client.sync(user_id, chunk_start, chunk_end)
                 for metric in metrics:
                     missed = tuple(str(g) for g in (metric.raw.get("unavailable") or ()))
                     if missed:
@@ -666,7 +807,7 @@ class GarminSyncService:
         return total, unavailable
 
     def _sync_activities(
-        self, user_id: UUID, session_dump: str, *,
+        self, user_id: UUID, *,
         start_date: date, end_date: date, now: datetime, limit: int,
     ) -> int:
         from trellis.infra_tracking import (
@@ -682,7 +823,7 @@ class GarminSyncService:
         try:
             day = start_date
             while day <= end_date:
-                for activity in self.client.activities(session_dump, limit=limit, on_date=day):
+                for activity in self.client.activities(user_id, limit=limit, on_date=day):
                     self.health_repository.upsert_activity(
                         GarminActivityRecord.from_garmin(
                             user_id, activity,
@@ -705,7 +846,7 @@ class GarminSyncService:
         return len(seen)
 
     def _sync_activity_details(
-        self, user_id: UUID, session_dump: str, *, now: datetime, limit: int,
+        self, user_id: UUID, *, now: datetime, limit: int,
     ) -> tuple[int, dict[str, tuple[str, ...]]]:
         """Returns (activities fetched, {label: sections not refreshed})."""
         from trellis.infra_tracking import HealthSyncKind, HealthSyncRun, WHOLE_FETCH_FAILED, detail_is_due
@@ -731,7 +872,7 @@ class GarminSyncService:
                 ):
                     continue
                 try:
-                    detail = self.client.activity_detail(session_dump, activity.activity_id)
+                    detail = self.client.activity_detail(user_id, activity.activity_id)
                 except Exception:
                     # The attempt is remembered, so nothing asks again at once.
                     self.health_repository.upsert_activity_detail(
@@ -779,6 +920,18 @@ def _select_telegram_user(settings) -> int:
 
 
 def main_setup() -> None:
+    """Log in to Garmin once and store the token, encrypted, in Postgres.
+
+    Run this where you are at home: Garmin's login checks are strictest from
+    datacentre addresses, and a login is only needed once. When Trellis lives
+    on a server, run it on your own machine with DATABASE_URL pointing at the
+    server's database (an SSH tunnel does it). The bot never logs in by
+    itself: a rejected token stops it and asks for this command again."""
+    from garminconnect import Garmin
+    from garminconnect.exceptions import (
+        GarminConnectAuthenticationError,
+        GarminConnectTooManyRequestsError,
+    )
     from trellis.core_config import Settings
     from trellis.infra_postgres import PostgresDatabase
 
@@ -796,23 +949,32 @@ def main_setup() -> None:
     if not email or not password:
         raise SystemExit("Garmin email and password are required.")
 
-    client = GarminClient(
-        settings.health_worker_url, settings.health_worker_secret, timeout=90.0,
+    client = Garmin(
+        email, password,
+        prompt_mfa=lambda: input("Garmin MFA code: ").strip(),
     )
-    result = client.connect(email, password)
-    password = ""
+    try:
+        client.login()
+    except GarminConnectTooManyRequestsError as error:
+        raise SystemExit(
+            "Garmin is rate limiting logins. Wait at least an hour before trying "
+            f"again — each retry extends the block. ({_safe_error(error)})"
+        ) from error
+    except GarminConnectAuthenticationError as error:
+        raise SystemExit(f"Garmin rejected the login: {_safe_error(error)}") from error
+    except Exception as error:  # noqa: BLE001 — the CLI reports and stops
+        raise SystemExit(f"Garmin login failed: {_safe_error(error)}") from error
+    finally:
+        password = ""
 
-    if result.status is GarminAuthStatus.MFA_REQUIRED:
-        code = input("Garmin MFA code: ").strip()
-        result = client.complete_mfa(result.mfa_session_id or "", code)
-
-    if result.status is not GarminAuthStatus.SUCCESS or not result.session_dump:
-        raise SystemExit("Garmin did not return a usable session.")
+    session_dump = client.client.dumps()
+    if not is_di_dump(session_dump):
+        raise SystemExit("Garmin did not return a usable token.")
 
     PostgresGarminConnectionRepository(database, settings.trellis_secret_key).save_connected(
-        user_id, email=email, session_dump=result.session_dump,
+        user_id, email=email, session_dump=session_dump,
     )
-    print("Garmin connected. Session stored encrypted in PostgreSQL.")
+    print("Garmin connected. Token stored encrypted in PostgreSQL; the bot keeps it refreshed.")
 
 
 def main_sync() -> None:
@@ -840,9 +1002,7 @@ def main_sync() -> None:
     service = GarminSyncService(
         connection_repository=connection_repository,
         health_repository=PostgresHealthRepository(database),
-        client=GarminClient(
-            settings.health_worker_url, settings.health_worker_secret, timeout=120.0,
-        ),
+        client=DirectGarminSyncClient(GarminSession(connection_repository)),
     )
 
     try:
@@ -865,18 +1025,6 @@ def main_sync() -> None:
 # ---------------------------------------------------------------------------
 # Normalization helpers
 # ---------------------------------------------------------------------------
-
-def _normalize_auth(value: Any, *, endpoint: str) -> GarminAuthResult:
-    payload = _mapping(value, f"{endpoint} response")
-    status = payload.get("status")
-    if status == GarminAuthStatus.SUCCESS.value:
-        session_dump = _required_string(payload.get("session_dump"), f"{endpoint}.session_dump")
-        return GarminAuthResult(status=GarminAuthStatus.SUCCESS, session_dump=session_dump)
-    if status == GarminAuthStatus.MFA_REQUIRED.value:
-        session_id = _required_string(payload.get("session_id"), f"{endpoint}.session_id")
-        return GarminAuthResult(status=GarminAuthStatus.MFA_REQUIRED, mfa_session_id=session_id)
-    raise GarminResponseError(f"{endpoint}.status has unsupported value {status!r}")
-
 
 def _normalize_health(value: Any, *, fallback_date: date | None, location: str) -> GarminDailyHealth:
     payload = dict(_mapping(value, location))
@@ -950,12 +1098,6 @@ def _mapping(value: Any, location: str) -> Mapping[str, Any]:
     return value
 
 
-def _list(value: Any, location: str) -> list[Any]:
-    if not isinstance(value, list):
-        raise GarminResponseError(f"{location} must be a JSON array")
-    return value
-
-
 def _required_string(value: Any, location: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise GarminResponseError(f"{location} must be a non-empty string")
@@ -1004,11 +1146,6 @@ def _date(value: Any, location: str) -> date:
         raise GarminResponseError(f"{location} must be an ISO date") from error
 
 
-def _require_session(session_dump: str) -> None:
-    if not session_dump.strip():
-        raise ValueError("Garmin session dump is required")
-
-
 def _duration_milliseconds(value: Any, location: str) -> float | None:
     duration = _number(value, location)
     if duration is None:
@@ -1016,18 +1153,6 @@ def _duration_milliseconds(value: Any, location: str) -> float | None:
     if duration <= 24 * 60 * 60:
         return duration * 1000
     return duration
-
-
-def _error_detail(payload: str) -> str:
-    try:
-        parsed = json.loads(payload)
-    except json.JSONDecodeError:
-        return payload.strip()[:300] or "No error detail"
-    if isinstance(parsed, Mapping):
-        detail = parsed.get("detail") or parsed.get("error")
-        if isinstance(detail, str) and detail:
-            return detail[:300]
-    return "Worker request failed"
 
 
 def _safe_error(error: Exception) -> str:

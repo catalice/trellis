@@ -1208,7 +1208,7 @@ class MoveService:
         removed. So a correction replaces that day and no other, a failed
         upload changes nothing, and a workout made by hand is never touched."""
         if self._garmin_push is None:
-            raise RuntimeError("Garmin isn't set up. Connect it with /garmin_setup first.")
+            raise RuntimeError("Garmin isn't set up. Run `trellis-garmin-setup` to connect it.")
         workout = build_garmin_workout(spec)               # raises WorkoutSpecError
         name = str(workout.get("workoutName") or "workout")
         # What Trellis believes it put on this day, checked against the library
@@ -1258,7 +1258,7 @@ class MoveService:
         on-demand tool and the daily background job. Raises RuntimeError only
         if the user isn't connected."""
         if self._garmin_sync is None:
-            raise RuntimeError("Garmin isn't set up. Connect it with /garmin_setup first.")
+            raise RuntimeError("Garmin isn't set up. Run `trellis-garmin-setup` to connect it.")
         summary = self._garmin_sync.sync_recent(user_id, days=days)
         end = getattr(summary, "end_date", None)
         # What arrived may be what their words were waiting for.
@@ -1368,7 +1368,7 @@ class MoveService:
         """What's actually in their Garmin workout library (newest first) — so
         claims about the watch are checkable, never guessed."""
         if self._garmin_push is None:
-            raise RuntimeError("Garmin isn't set up. Connect it with /garmin_setup first.")
+            raise RuntimeError("Garmin isn't set up. Run `trellis-garmin-setup` to connect it.")
         return [
             {"id": str(w.get("workoutId") or ""), "name": str(w.get("workoutName") or "")}
             for w in self._garmin_push.list_workouts(user_id, limit=limit)

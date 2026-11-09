@@ -21,36 +21,12 @@ services:
       timeout: 5s
       retries: 10
 
-  health-worker:
-    build:
-      context: ./services/health-worker
-      dockerfile: Dockerfile
-    env_file:
-      - path: .env
-        # required: a missing .env must fail HERE, not as opaque runtime
-        # errors (empty bot token, 500ing health worker) far from the cause.
-        required: true
-    environment:
-      PORT: 8001
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3))['status'] == 'ok'",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
   trellis:
     build: .
     env_file:
       - path: .env
         # required: a missing .env must fail HERE, not as opaque runtime
-        # errors (empty bot token, 500ing health worker) far from the cause.
+        # errors (empty bot token) far from the cause.
         required: true
     environment:
       # The app builds its connection from these parts, so the password is never
@@ -61,13 +37,10 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       OBSIDIAN_VAULT: /vault
-      HEALTH_WORKER_URL: http://health-worker:8001
     volumes:
       - ${OBSIDIAN_VAULT:-./vault}:/vault
     depends_on:
       postgres:
-        condition: service_healthy
-      health-worker:
         condition: service_healthy
     restart: unless-stopped
 

@@ -93,9 +93,10 @@ from trellis.domain_sense_tool import (
 
 # Move domain — lean running coach (Claude + tools; coaching happens in the turn).
 from trellis.infra_garmin import (
+    DirectGarminSyncClient,
     GarminActivityReader,
-    GarminClient,
     GarminDirectService,
+    GarminSession,
     GarminSyncService,
     PostgresGarminConnectionRepository,
 )
@@ -293,9 +294,9 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     )
 
     # --- Move domain (reads goals from the second brain; stores its own plan) ---
-    # Garmin push (workouts -> watch) + recent-run read + data sync. Gated: needs the
-    # secret key (to decrypt the stored session) and, for reads/sync, a health-worker
-    # URL. Absent -> the coach still plans; the Garmin tools just say "connect first".
+    # Garmin push (workouts -> watch) + recent-run read + data sync, all through ONE
+    # in-process session holder. Gated on the secret key (to decrypt the stored
+    # token). Absent -> the coach still plans; the Garmin tools just say "connect first".
     #
     # --- Sense domain (Mind / wellbeing tracking + reads Garmin health) ---
     sense_service = SenseService(
@@ -307,17 +308,15 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     garmin_sync = None
     if settings.trellis_secret_key.strip():
         garmin_connections = PostgresGarminConnectionRepository(database, settings.trellis_secret_key)
-        garmin_push = GarminDirectService(garmin_connections)
-        if settings.health_worker_url.strip() and settings.health_worker_secret.strip():
-            garmin_client = GarminClient(
-                settings.health_worker_url, settings.health_worker_secret, timeout=120.0,
-            )
-            garmin_read = GarminActivityReader(garmin_connections, garmin_client)
-            garmin_sync = GarminSyncService(
-                connection_repository=garmin_connections,
-                health_repository=health_reader,
-                client=garmin_client,
-            )
+        garmin_session = GarminSession(garmin_connections)
+        garmin_push = GarminDirectService(garmin_session)
+        garmin_client = DirectGarminSyncClient(garmin_session)
+        garmin_read = GarminActivityReader(garmin_client)
+        garmin_sync = GarminSyncService(
+            connection_repository=garmin_connections,
+            health_repository=health_reader,
+            client=garmin_client,
+        )
 
     move_service = MoveService(
         move_repo,

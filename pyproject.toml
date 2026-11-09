@@ -5,12 +5,13 @@ description = "A conversational external brain with visible Obsidian state"
 requires-python = ">=3.12"
 dependencies = [
   "anthropic>=0.75,<1",
-  # PINNED to the garth-token era: stored Garmin sessions are garth dumps (the
-  # health worker reads with garth too). 0.3.x rewrote auth to DI tokens and cannot
-  # load them — a rebuild silently broke push on 2 Aug 2026. Bump only deliberately,
-  # with a migration plan for stored sessions. garminconnect also provides the
-  # typed workout models that build_garmin_workout builds watch workouts on.
-  "garminconnect==0.2.40",
+  # Pinned exactly: Garmin's login is unofficial and moves under us. 0.3.x speaks
+  # Garmin's current (DI token) login; the garth-era 0.2.x cannot log in since
+  # March 2026. Stored tokens are 0.3.x JSON dumps — a 0.2.x dump is refused and
+  # the person is asked to run trellis-garmin-setup again. Bump deliberately and
+  # read the release notes: token format and login strategy are both in play.
+  # [workout] brings the typed models build_garmin_workout builds watch workouts on.
+  "garminconnect[workout]==0.3.20",
   "pydantic>=2,<3",
   "groq>=0.29,<1",
   "psycopg2-binary>=2.9.10,<3",

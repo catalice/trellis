@@ -155,7 +155,7 @@ core_watcher.py      # the slow mind: discovery (Claude, weekly) + verification 
 # Infrastructure — data sources and engines, not houses
 infra_anthropic.py   # the Anthropic connector — the ONLY module that imports the provider (retries, caching, message shapes)
 infra_embeddings.py  # local embedder (fastembed/bge-small) — memory + routing share it
-infra_garmin.py      # Garmin API client, sync, push, connection management
+infra_garmin.py      # Garmin (python-garminconnect): one session holder, sync, push, connection management
 infra_memory.py      # the Trellis-wide meaning index (embed-on-write, recall)
 infra_obsidian.py    # vault projection
 infra_postgres.py    # DB connection + migrate() only — no repo classes here

@@ -1186,7 +1186,7 @@ class TestSyncFetchesOnlyWhatIsMissing:
         asked = []
 
         class Client:
-            def activity_detail(self, dump, aid):
+            def activity_detail(self, user_id, aid):
                 asked.append(aid)
                 answer = answers[aid]
                 if isinstance(answer, Exception):
@@ -1214,14 +1214,14 @@ class TestSyncFetchesOnlyWhatIsMissing:
                 "broken": {"unavailable": ["splits"], "tried_at": _NOON - timedelta(hours=6)},
                 "just-tried": {"unavailable": ["splits"], "tried_at": _NOON - timedelta(minutes=5)}}
         service, health, asked = self._sync(held, {"new": {"splits": [1]}, "broken": {"splits": [1]}})
-        count, _ = service._sync_activity_details(uuid.uuid4(), "session", now=_NOON, limit=5)
+        count, _ = service._sync_activity_details(uuid.uuid4(), now=_NOON, limit=5)
         assert asked == ["new", "broken"] and count == 2
 
     def test_a_request_that_fails_is_remembered_before_the_sync_gives_up(self):
         import pytest
         service, health, asked = self._sync({}, {"new": TimeoutError("no answer")})
         with pytest.raises(TimeoutError):
-            service._sync_activity_details(uuid.uuid4(), "session", now=_NOON, limit=5)
+            service._sync_activity_details(uuid.uuid4(), now=_NOON, limit=5)
         assert asked == ["new"] and list(health.written["new"]) == ["fetchError"]
 
 
