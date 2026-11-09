@@ -71,8 +71,9 @@ class _Assembler:
         self.turns = []
         self.reply = reply
 
-    def handle_turn(self, user_id, message):
+    def handle_turn(self, user_id, message, *, rounds=None):
         self.turns.append(message)
+        self.rounds = rounds
         return self.reply
 
 
@@ -123,6 +124,11 @@ class TestCheckInDelivery(unittest.TestCase):
         self.assertIn("not a message from them", assembler.turns[0])
         self.assertEqual(reminders.rows[rem.id].status, "accepted")
         self.assertEqual(reminders.rescheduled, [rem.id])       # rescheduled once, at the claim
+        # A brief reads its map, searches, reads sources and files them: a
+        # scheduled turn gets its own tool-round budget; a message keeps the cap.
+        from trellis.core_telegram import CHECK_IN_TOOL_ROUNDS
+        self.assertEqual(assembler.rounds, CHECK_IN_TOOL_ROUNDS)
+        self.assertGreater(CHECK_IN_TOOL_ROUNDS, 8)
 
 
 class TestSentMeansAccepted(unittest.TestCase):
@@ -183,7 +189,7 @@ class TestACheckInsActionsNeverRunTwice(unittest.TestCase):
         rem = _reminder("ask me how the run went", "check_in")
 
         class _Boom(_Assembler):
-            def handle_turn(self, user_id, message):
+            def handle_turn(self, user_id, message, *, rounds=None):
                 self.turns.append(message)
                 raise RuntimeError("api down")
 

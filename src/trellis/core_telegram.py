@@ -353,7 +353,8 @@ class TelegramTrellis:
                 ))
                 try:
                     return await asyncio.to_thread(
-                        self.assembler.handle_turn, user_id, _check_in_message(reminder.label)
+                        lambda: self.assembler.handle_turn(
+                            user_id, _check_in_message(reminder.label), rounds=CHECK_IN_TOOL_ROUNDS)
                     ) or ""
                 except Exception:
                     # The turn may have acted before it failed. It is not run again.
@@ -980,6 +981,11 @@ def _short(text: str, width: int = 28) -> str:
 
 
 _TELEGRAM_LIMIT = 3900  # headroom under Telegram's hard 4096
+# A check-in's turn may take more tool rounds than a message's (the ordinary cap
+# is core_oracle's 8): a brief reads its map, searches, reads several sources and
+# files what it found. Only scheduled turns get this; the oracle logs how much of
+# it each one used, so the number is set from evidence, not raised on a hunch.
+CHECK_IN_TOOL_ROUNDS = 16
 _MAX_DELIVERY_ATTEMPTS = 40          # one per 15s tick: about ten minutes of trying, then 'undelivered'
 _STALE_CLAIM = timedelta(minutes=10)  # claimed this long with no message = the process died mid-way
 _INTERRUPTED = ("A check-in was due ({label}) but it was interrupted before it finished. "

@@ -164,7 +164,11 @@ class Assembler:
         else:
             self._router = keyword_router
 
-    def handle_turn(self, user_id: UUID, message: str) -> str:
+    def handle_turn(self, user_id: UUID, message: str, *, rounds: int | None = None) -> str:
+        """One turn. `rounds` is the tool-round budget — None is the ordinary
+        cap; a scheduled check-in passes its own (core_telegram), because a
+        brief reads several sources and files what it found, and an ordinary
+        message does not."""
         now = self._clock()
 
         if self._onboarding_check and self._onboarding_check(user_id):
@@ -210,7 +214,7 @@ class Assembler:
         actions = self._action_log(user_id) if self._action_log is not None else None
         try:
             result = self._oracle.run(system, messages, tool_schemas, bound_handlers,
-                                      actions=actions, read_only=READ_ONLY_TOOLS)
+                                      actions=actions, read_only=READ_ONLY_TOOLS, rounds=rounds)
         except Exception:
             # The record outlives the model: say what the turn HAD done, from
             # the record, not a guess that something might have.

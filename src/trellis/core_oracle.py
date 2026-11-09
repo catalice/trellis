@@ -58,7 +58,9 @@ class Oracle:
         handlers: dict[str, Callable[[dict], str]],
         actions: ActionLog | None = None,       # where attempts are recorded; in memory if none given
         read_only: frozenset[str] | set[str] = frozenset(),   # tools that change nothing
+        rounds: int | None = None,              # tool rounds allowed; None = the ordinary cap
     ) -> OracleResult:
+        cap = rounds or _MAX_TOOL_ITERATIONS
         log = actions or InMemoryActionLog()
         self._read_only = frozenset(read_only)
         self._session = session = None
@@ -71,7 +73,7 @@ class Oracle:
         spoken: list[str] = []   # text from every step, in order — all of it ships
         reply: ModelReply | None = None
         nudged = False
-        for _ in range(_MAX_TOOL_ITERATIONS):
+        for used in range(1, cap + 1):
             reply = session.next()
 
             if reply.finished:
@@ -124,9 +126,11 @@ class Oracle:
                 session.give_tool_results(outcomes, note)
                 continue
 
+            if rounds is not None:   # a scheduled turn: how much of its budget it needed is evidence for setting it
+                _log.info("oracle: scheduled turn used %d of %d tool rounds", used, cap)
             return self._finish(reply, calls, spoken, done)
 
-        _log.warning("oracle hit iteration cap")
+        _log.warning("oracle hit iteration cap (%d rounds)", cap)
         return self._finish(reply, calls, spoken, done)
 
     def _finish(
