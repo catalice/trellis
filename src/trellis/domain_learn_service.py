@@ -27,6 +27,15 @@ class SourceRequiredError(ValueError):
     to its source doesn't get kept (source-in-truth, CLAUDE.md)."""
 
 
+class Memory(Protocol):
+    """The Trellis-wide meaning index (infra_memory). Optional: without it a
+    piece is still kept, just not recallable by meaning. remember never raises."""
+    def remember(self, user_id: UUID, entity_kind: str, entity_id: UUID, text: str) -> None: ...
+
+
+PIECE = "piece"     # the index kind for a map piece — one rule: every piece, with its map and region
+
+
 class LearnService:
     def __init__(
         self,
@@ -34,11 +43,13 @@ class LearnService:
         tz: tzinfo,
         projection: MapProjection | None = None,
         sources=None,       # anything with read(url) -> text-with-basis | None (infra_search)
+        memory: Memory | None = None,
     ) -> None:
         self._repo = repo
         self._tz = tz
         self._projection = projection
         self._sources = sources
+        self._memory = memory
 
     def find_or_create_thread(self, user_id: UUID, title: str, now: datetime) -> LearnThread:
         existing = self._repo.get_thread_by_title(user_id, title)
@@ -82,8 +93,17 @@ class LearnService:
             source_basis=basis,
             created_at=now,
         ))
+        self._index(thread, entry)
         self._project(user_id, thread)
         return entry
+
+    def _index(self, thread: LearnThread, entry: LearnEntry) -> None:
+        """ONE rule for the meaning index: every piece, with the map and region it
+        sits on, so a story today can find the background learned months ago on
+        another map. Indexing never breaks the write."""
+        if self._memory is None:
+            return
+        self._memory.remember(entry.user_id, PIECE, entry.id, entry.embedding_text(thread.title))
 
     def _basis(self, source_url: str | None) -> str:
         if self._sources is None:

@@ -940,9 +940,10 @@ WEB_SEARCH_TOOL: dict = {
 RECALL_TOOL: dict = {
     "name": "recall",
     "description": (
-        "Search their own brain by meaning — captures, efforts and seeds that "
-        "relate to a query without sharing its words. For 'have I thought about "
-        "this before', or when a new idea might echo a thread they already hold. "
+        "Search their own brain by meaning — captures, efforts, seeds and pieces on their "
+        "Learn maps that relate to a query without sharing its words. For 'have I thought about "
+        "this before', 'have they already learned the background to this', or when a new idea "
+        "might echo a thread they already hold. "
         "Memory, not the web. "
         "With since: the conversation of those days instead — for what was said once it has left "
         "your context. A listing cuts long turns and says so; turn= reads one whole. "
@@ -1249,6 +1250,9 @@ def handle_recall(
     if any(len(m.content) > 80 and m.kind == "capture" for m in matches):
         lines.append("These are fragments. focus_get what='capture' id='<id>' reads a capture in full "
                      "— do that before answering from one.")
+    if any(m.kind == "piece" for m in matches):
+        lines.append("A piece is on a Learn map: its first line names the map and region. "
+                     "learn_get what='map' reads the map; what='entry' reads the piece in full.")
     return "\n".join(lines)
 
 

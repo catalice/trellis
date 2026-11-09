@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, "src")
 from trellis.domain_focus_models import Capture, Effort, Task
+from trellis.domain_learn_models import LearnEntry
 from trellis.infra_embeddings import LocalEmbedder
 from trellis.infra_memory import MemoryIndex
 from trellis.infra_postgres import PostgresDatabase
@@ -59,6 +60,11 @@ def main() -> int:
             cur.execute("SELECT id, user_id, title, description FROM tasks WHERE kind = 'seed' AND status = 'open'")
             for sid, user_id, title, description in cur.fetchall():
                 expected[("seed", sid)] = (user_id, Task.compose_embedding_text(title, description))
+            cur.execute("SELECT e.id, e.user_id, t.title, e.region, e.content, e.source_title "
+                        "FROM learn_entries e JOIN learn_threads t ON t.id = e.thread_id")
+            for pid, user_id, thread_title, region, content, source_title in cur.fetchall():
+                expected[("piece", pid)] = (
+                    user_id, LearnEntry.compose_embedding_text(thread_title, region, content, source_title))
 
     # Reconcile: missing rows, rows whose words changed, rows with words but no
     # vector (the old repair only looked for MISSING rows, so after vectors were

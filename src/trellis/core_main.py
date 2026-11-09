@@ -274,6 +274,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     goal_service = GoalService(goal_repo)
     learn_service = LearnService(
         PostgresLearnRepository(database), settings.timezone, projection=vault, sources=web_search,
+        memory=memory,   # map pieces are recallable by meaning: the past reaches today's story
     )
 
     def _dump_hints(uid) -> str | None:
