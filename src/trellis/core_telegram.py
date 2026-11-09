@@ -13,7 +13,8 @@ from trellis.core_config import Settings
 from trellis.core_history import SCHEDULED_TURN
 from trellis.infra_memory import MemoryIndex
 from trellis.infra_postgres import PostgresDatabase
-from trellis.domain_focus_service import ReminderService
+from trellis.domain_focus_service import ReminderService, TaskService
+from uuid import uuid4
 
 # (audio_bytes) -> transcript
 Transcriber = Callable[[bytes], str]
@@ -74,11 +75,14 @@ class TelegramTrellis:
         watcher_tick: Callable[[], None] | None = None,
         message_log=None,        # history repo: telegram message registry (chat sweep)
         decisions=None,          # what is waiting for a button press, and what a press does
+        tasks: TaskService | None = None,   # with reminders: /task and /remind save without a turn
     ):
         self.settings = settings
         self.database = database
         self.assembler = assembler
         self.reminders = reminders
+        self._quick = (QuickWrites(tasks, reminders, settings.timezone)
+                       if tasks is not None and reminders is not None else None)
         self.transcriber = transcriber
         self.memory = memory
         self._garmin_sync = garmin_sync
@@ -114,6 +118,8 @@ class TelegramTrellis:
             .build()
         )
         application.add_handler(CommandHandler("start", self.start))
+        application.add_handler(CommandHandler("task", self.task))
+        application.add_handler(CommandHandler("remind", self.remind))
         application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, self.message)
         )
@@ -374,6 +380,35 @@ class TelegramTrellis:
             return
         await self._respond(update, user_id, update.message.text)
 
+    # --- quick writes: a command is a save, not a conversation ---------------------
+
+    async def task(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """`/task buy milk` → the task repo, no model turn. ✓ comes back at once."""
+        user_id = self._user(update)
+        if user_id is None or self._quick is None:
+            return
+        self._record_msg(update.message)
+        try:
+            reply = await asyncio.to_thread(
+                self._quick.task, user_id, _after_command(update.message.text), datetime.now(timezone.utc))
+        except Exception:
+            self.logger.exception("/task failed for user %s", user_id)
+            reply = "Couldn't save that — try again, or say it in a message."
+        self._record_msg(await update.message.reply_text(reply))
+
+    async def remind(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """`/remind call the dentist` → the label with times as buttons; their
+        press sets it. Decided in Python, like a press on a card."""
+        user_id = self._user(update)
+        if user_id is None or self._quick is None:
+            return
+        self._record_msg(update.message)
+        text, buttons = self._quick.offer(user_id, _after_command(update.message.text), datetime.now(timezone.utc))
+        markup = InlineKeyboardMarkup(
+            [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + 2]]
+             for i in range(0, len(buttons), 2)]) if buttons else None
+        self._record_msg(await update.message.reply_text(text, reply_markup=markup))
+
     async def voice(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user_id = self._user(update)
         if user_id is None:
@@ -468,6 +503,19 @@ class TelegramTrellis:
         no model turn — under their turn lock, so it can't interleave with one."""
         query = update.callback_query
         user_id = self._user(update)
+        quick = getattr(self, "_quick", None)
+        if query is not None and user_id is not None and quick is not None and quick.is_mine(query.data or ""):
+            await query.answer()
+            try:
+                text = await asyncio.to_thread(quick.press, user_id, query.data, datetime.now(timezone.utc))
+            except Exception:
+                self.logger.exception("a /remind press failed for user %s", user_id)
+                text = "Couldn't set that reminder — send /remind again."
+            try:
+                await query.edit_message_text(text)
+            except Exception:
+                await self._send_text(context.application, update.effective_chat.id, text)
+            return
         if query is None or user_id is None or self._decisions is None:
             if query is not None:
                 await query.answer()
@@ -553,6 +601,86 @@ class TelegramTrellis:
             telegram_user_id,
             str(self.settings.timezone),
         )
+
+
+def _after_command(text: str | None) -> str:
+    """'/task buy milk' → 'buy milk'; '/task@TrellisBot buy milk' too."""
+    return " ".join((text or "").split()[1:])
+
+
+class QuickWrites:
+    """A short, unambiguous save without a model turn (the user's design, Oct 2026,
+    `docs/COACHING.md` "Writes without a turn"). `/task <what>` lands on the task
+    repo; `/remind <what>` offers times as buttons and their press sets the
+    reminder. Decided in Python, like a press on a card. Offers are held in this
+    process for half an hour — a restart forgets them and the press says so."""
+
+    OFFER_TTL = timedelta(minutes=30)
+
+    def __init__(self, tasks, reminders, tz) -> None:
+        self._tasks = tasks
+        self._reminders = reminders
+        self._tz = tz
+        self._offers: dict[str, tuple] = {}     # token -> (user_id, label, (datetime, ...), offered_at)
+
+    def task(self, user_id, text: str, now: datetime) -> str:
+        title = " ".join(text.split())
+        if not title:
+            return "Usage: /task <what> — saved as a task straight away, no conversation."
+        task = self._tasks.create(user_id, title, now=now)
+        return f"✓ Task: {task.title}"
+
+    def offer(self, user_id, text: str, now: datetime) -> tuple[str, list[tuple[str, str]]]:
+        label = " ".join(text.split())
+        if not label:
+            return "Usage: /remind <what> — then pick a time.", []
+        self._sweep(now)
+        token = uuid4().hex[:10]
+        offers = remind_offers(now.astimezone(self._tz))
+        self._offers[token] = (user_id, label, tuple(when for _, when in offers), now)
+        buttons = [(name, f"qw:{token}:{i}") for i, (name, _) in enumerate(offers)]
+        buttons.append(("Cancel", f"qw:{token}:x"))
+        return f"Remind you: {label}\nWhen?", buttons
+
+    @staticmethod
+    def is_mine(data: str) -> bool:
+        return data.startswith("qw:")
+
+    def press(self, user_id, data: str, now: datetime) -> str:
+        _, token, choice = (data.split(":", 2) + ["", ""])[:3]
+        held = self._offers.pop(token, None)
+        if held is None or held[0] != user_id:
+            return "That offer has expired — send /remind again."
+        _, label, whens, _offered = held
+        if choice == "x":
+            return "Cancelled — nothing set."
+        try:
+            when = whens[int(choice)]
+        except (ValueError, IndexError):
+            return "That offer has expired — send /remind again."
+        if when <= now:
+            return "That time has passed — send /remind again."
+        reminder = self._reminders.set(user_id, label, when, now=now)
+        return f"✓ Reminder: {reminder.label} — {reminder.remind_at.astimezone(self._tz).strftime('%a %d %b %H:%M')}"
+
+    def _sweep(self, now: datetime) -> None:
+        for token, held in list(self._offers.items()):
+            if now - held[3] > self.OFFER_TTL:
+                del self._offers[token]
+
+
+def remind_offers(now_local: datetime) -> list[tuple[str, datetime]]:
+    """The times a /remind offers, from the user's clock: soon, tonight if there
+    is still an evening, and tomorrow morning and evening. Python's arithmetic;
+    no parsing of 'tomorrowish'."""
+    offers = [("In 1 hour", now_local + timedelta(hours=1)), ("In 3 hours", now_local + timedelta(hours=3))]
+    tonight = now_local.replace(hour=20, minute=0, second=0, microsecond=0)
+    if tonight - now_local >= timedelta(minutes=30):
+        offers.append(("Tonight 20:00", tonight))
+    tomorrow = (now_local + timedelta(days=1)).replace(second=0, microsecond=0)
+    offers.append(("Tomorrow 09:00", tomorrow.replace(hour=9, minute=0)))
+    offers.append(("Tomorrow 18:00", tomorrow.replace(hour=18, minute=0)))
+    return offers
 
 
 _TELEGRAM_LIMIT = 3900  # headroom under Telegram's hard 4096

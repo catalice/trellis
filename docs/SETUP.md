@@ -68,6 +68,10 @@ Run that after any `.env` change.
 Message your bot on Telegram — it onboards you: who you are, how you talk, what
 you want held. Everything it learns lands in the DB and your vault, not in this
 repo.
+
+Two commands save without a conversation: `/task buy milk` stores a task at
+once, and `/remind call the dentist` offers times as buttons — press one and the
+reminder is set. Everything else you send is a conversation.
 ## If it doesn't start
 
 | Symptom | Cause |

@@ -521,6 +521,7 @@ def main() -> None:
         database,
         w.assembler,
         w.reminder_service,
+        tasks=w.task_service,
         transcriber=w.transcriber,
         memory=w.memory,
         garmin_sync=background_garmin_sync,
