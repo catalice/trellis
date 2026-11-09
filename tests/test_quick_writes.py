@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from trellis.core_telegram import COMMANDS, QuickWrites, _after_command, help_text, parse_when, remind_offers
+from trellis.core_telegram import (
+    COMMANDS, QuickWrites, _after_command, _name_of, command_for, help_text, parse_when, remind_offers,
+)
 
 TZ = ZoneInfo("Europe/Madrid")
 UID = uuid4()
@@ -67,7 +69,7 @@ def test_help_names_every_command_and_the_times_it_reads():
     text = help_text()
     assert all(f"/{name}" in text for name, _, _ in COMMANDS)
     assert "tomorrow 9" in text and "daily" in text
-    assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "help"}
+    assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "checkins", "help"}
 
 
 def test_the_command_word_is_dropped_whatever_follows_it():
@@ -290,9 +292,9 @@ class TestReminders:
         brief = _reminder("brief me", datetime(2026, 11, 10, 7, 30, tzinfo=TZ), kind="check_in", recurrence="daily")
         quick, _, reminders = _quick(reminders=_Reminders([later, brief]))
         text, buttons = quick.reminders(UID, MORNING)
-        assert text == ("Scheduled (2):\n• ↻ brief me — tomorrow 07:30, daily\n• dentist — Thu 10:00\n"
-                        "↻ = a check-in Trellis runs. Press one to cancel it.")
-        assert buttons == [("✕ brief me", f"qw:cancel:{brief.id.hex}"), ("✕ dentist", f"qw:cancel:{later.id.hex}")]
+        assert text.startswith("Scheduled (2):\n• ↻ brief me — tomorrow 07:30, daily\n• dentist — Thu 10:00\n")
+        assert buttons == [("✕ brief me", f"qw:cancel:{brief.id.hex}"), ("✎ edit", f"qw:edit:{brief.id.hex}"),
+                           ("✕ dentist", f"qw:cancel:{later.id.hex}"), ("✎ edit", f"qw:edit:{later.id.hex}")]
 
     def test_a_press_cancels_and_the_screen_shows_what_is_left(self):
         a = _reminder("a", MORNING + timedelta(hours=2))
@@ -300,7 +302,53 @@ class TestReminders:
         quick, _, reminders = _quick(reminders=_Reminders([a, b]))
         text, left = quick.press(UID, f"qw:cancel:{a.id.hex}", MORNING)
         assert text.startswith("✕ Cancelled.\n\nScheduled (1):\n• b — today 13:00")
-        assert reminders.cancelled == [a.id] and [l for l, _ in left] == ["✕ b"]
+        assert reminders.cancelled == [a.id] and [l for l, _ in left] == ["✕ b", "✎ edit"]
+
+
+class TestEditing:
+    """Editing is resending: same name, same reminder."""
+
+    def test_a_name_is_the_first_sentence(self):
+        assert _name_of("The World Today. Build on what you've told me.") == "the world today"
+        assert _name_of("call the dentist") == "call the dentist"
+        assert _name_of("Beneath the Surface: choose one question") == "beneath the surface"
+
+    def test_resending_the_same_name_replaces_the_scheduled_one(self):
+        old = _reminder("The World Today. Two stories.", datetime(2026, 11, 10, 7, 30, tzinfo=TZ),
+                        kind="check_in", recurrence="daily")
+        quick, _, reminders = _quick(reminders=_Reminders([old]))
+        text, _ = quick.remind(UID, "08:00 daily The World Today. Three stories now.", MORNING, check_in=True)
+        assert text == "✓ Check-in: The World Today. Three stories now. — tomorrow 08:00, daily\n(replaced the earlier “the world today”)"
+        assert reminders.cancelled == [old.id] and len(reminders.set_calls) == 1
+
+    def test_a_different_kind_with_the_same_name_is_left_alone(self):
+        plain = _reminder("The World Today", MORNING + timedelta(hours=1))        # a plain reminder
+        quick, _, reminders = _quick(reminders=_Reminders([plain]))
+        text, _ = quick.remind(UID, "08:00 daily The World Today. Brief me.", MORNING, check_in=True)
+        assert "replaced" not in text and reminders.cancelled == []
+
+    def test_the_edit_button_hands_back_the_command(self):
+        weekly = _reminder("How We Got Here. Continue from where we got to.", datetime(2026, 11, 11, 19, 0, tzinfo=TZ),
+                           kind="check_in", recurrence="weekly")
+        quick, _, _ = _quick(reminders=_Reminders([weekly]))
+        text, buttons = quick.press(UID, f"qw:edit:{weekly.id.hex}", MORNING)
+        assert text.endswith("\n\n/checkin wed 19:00 weekly How We Got Here. Continue from where we got to.")
+        assert "replaces the current one" in text and buttons == []
+
+    def test_the_command_is_the_grammar_in_reverse(self):
+        assert command_for(_reminder("x", datetime(2026, 11, 10, 7, 30, tzinfo=TZ), recurrence="daily"), TZ, MORNING) \
+            == "/remind 07:30 daily x"
+        assert command_for(_reminder("x", MORNING + timedelta(hours=2)), TZ, MORNING) == "/remind 12:00 x"
+        assert command_for(_reminder("x", datetime(2026, 11, 10, 9, 0, tzinfo=TZ)), TZ, MORNING) == "/remind tomorrow 09:00 x"
+        assert command_for(_reminder("x", datetime(2026, 11, 13, 10, 0, tzinfo=TZ)), TZ, MORNING) == "/remind fri 10:00 x"
+        assert command_for(_reminder("x", datetime(2026, 12, 1, 10, 0, tzinfo=TZ)), TZ, MORNING) is None
+        assert command_for(_reminder("x", MORNING, recurrence="monthly"), TZ, MORNING) is None
+
+    def test_a_date_the_grammar_cannot_write_says_so(self):
+        far = _reminder("x", datetime(2026, 12, 1, 10, 0, tzinfo=TZ))
+        quick, _, _ = _quick(reminders=_Reminders([far]))
+        text, _ = quick.press(UID, f"qw:edit:{far.id.hex}", MORNING)
+        assert "can't write" in text and "tell me the change" in text
 
     def test_one_already_gone_is_said(self):
         quick, _, _ = _quick(reminders=_Reminders([_reminder("a", MORNING + timedelta(hours=2))]))
@@ -310,3 +358,12 @@ class TestReminders:
     def test_nothing_scheduled_is_said_plainly(self):
         quick, _, _ = _quick()
         assert quick.reminders(UID, MORNING) == ("Nothing scheduled.", [])
+        assert quick.reminders(UID, MORNING, only_check_ins=True) == ("No check-ins scheduled.", [])
+
+    def test_checkins_is_the_same_screen_filtered(self):
+        plain = _reminder("dentist", MORNING + timedelta(hours=2))
+        brief = _reminder("brief me", MORNING + timedelta(hours=3), kind="check_in", recurrence="daily")
+        quick, _, _ = _quick(reminders=_Reminders([plain, brief]))
+        text, buttons = quick.reminders(UID, MORNING, only_check_ins=True)
+        assert text.startswith("Check-ins (1):\n• ↻ brief me")
+        assert "dentist" not in text and [b for b, _ in buttons] == ["✕ brief me", "✎ edit"]

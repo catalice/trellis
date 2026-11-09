@@ -77,9 +77,12 @@ A few commands work without a conversation, instantly and at no model cost:
 | `/tasks` | your open tasks, a Done button under each |
 | `/remind 18:30 call the dentist` | sets a reminder. Times Trellis reads: `18:30`, `9am`, `tomorrow 9`, `tonight`, `fri 10:00`, `in 45m`, `in 2h`; add `daily` or `weekly` to repeat. No time written: it offers times as buttons |
 | `/checkin 07:30 daily brief me on my map` | the same, but when it fires Trellis wakes up and runs the instruction as a conversation turn |
-| `/reminders` | everything scheduled, a Cancel button under each |
+| `/reminders` | everything scheduled, Cancel and Edit under each |
+| `/checkins` | the same, check-ins only |
 | `/help` | this list, in the chat |
 
+To change a reminder or check-in, send it again with the same first sentence:
+the new one replaces the old. Edit hands you the current command to copy.
 Everything else you send is a conversation.
 ## If it doesn't start
 

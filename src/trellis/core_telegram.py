@@ -126,6 +126,7 @@ class TelegramTrellis:
         application.add_handler(CommandHandler("remind", self.remind))
         application.add_handler(CommandHandler("checkin", self.checkin))
         application.add_handler(CommandHandler("reminders", self.reminders_list))
+        application.add_handler(CommandHandler("checkins", self.checkins_list))
         application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, self.message)
         )
@@ -428,8 +429,12 @@ class TelegramTrellis:
         await self._quick_reply(update, lambda uid, text, now: self._quick.tasks(uid, now))
 
     async def reminders_list(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """What is scheduled, a Cancel button each. No turn."""
+        """What is scheduled, Cancel and Edit under each. No turn."""
         await self._quick_reply(update, lambda uid, text, now: self._quick.reminders(uid, now))
+
+    async def checkins_list(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """The same screen, check-ins only."""
+        await self._quick_reply(update, lambda uid, text, now: self._quick.reminders(uid, now, only_check_ins=True))
 
     async def _quick_reply(self, update: Update, run) -> None:
         user_id = self._user(update)
@@ -649,7 +654,8 @@ COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("tasks", "/tasks", "open tasks, a Done button each"),
     ("remind", "/remind [when] <what>", "set a reminder; no time → pick one"),
     ("checkin", "/checkin [when] <instruction>", "a reminder that wakes Trellis to run it"),
-    ("reminders", "/reminders", "what's scheduled, a Cancel button each"),
+    ("reminders", "/reminders", "everything scheduled; cancel or edit each"),
+    ("checkins", "/checkins", "just the check-ins; cancel or edit each"),
     ("help", "/help", "this list"),
 )
 
@@ -658,15 +664,17 @@ def help_text() -> str:
     lines = ["Commands save or show without a conversation:"]
     lines += [f"{usage} — {blurb}" for _, usage, blurb in COMMANDS]
     lines.append("Times: 18:30, 9am, tomorrow 9, tonight, fri 10:00, in 45m, in 2h; add daily or weekly to repeat.")
+    lines.append("To change a reminder or check-in, send it again with the same first sentence: it replaces the old one.")
     lines.append("Everything else you send is a conversation.")
     return "\n".join(lines)
 
 
 def _keyboard(buttons) -> InlineKeyboardMarkup | None:
-    """Time offers sit two to a row; list rows (one task, one reminder) one each."""
+    """Time offers sit two to a row; a task row is one Done button; a reminder
+    row is its Cancel and Edit side by side."""
     if not buttons:
         return None
-    per_row = 1 if any(data.split(":")[1] in ("done", "cancel") for _, data in buttons) else 2
+    per_row = 1 if any(data.split(":")[1] == "done" for _, data in buttons) else 2
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + per_row]]
          for i in range(0, len(buttons), per_row)])
@@ -717,8 +725,9 @@ class QuickWrites:
         if parsed.when is not None:
             if parsed.when <= now:
                 return f"{_say_when(parsed.when, self._tz, now)} has passed — pick a time ahead.", []
+            replaced = self._replace_same_name(user_id, label, kind)
             reminder = self._reminders.set(user_id, label, parsed.when, recurrence=parsed.recurrence, kind=kind, now=now)
-            return _set_line(noun, reminder, self._tz, now), []
+            return _set_line(noun, reminder, self._tz, now) + replaced, []
         self._sweep(now)
         token = uuid4().hex[:10]
         offers = remind_offers(now.astimezone(self._tz))
@@ -746,21 +755,26 @@ class QuickWrites:
         buttons = [(f"✓ {_short(t.title)}", f"qw:done:{t.id.hex}") for t in shown]
         return "\n".join(lines), buttons
 
-    def reminders(self, user_id, now: datetime) -> tuple[str, Buttons]:
+    def reminders(self, user_id, now: datetime, *, only_check_ins: bool = False) -> tuple[str, Buttons]:
         scheduled = self._reminders.all_scheduled(user_id)
+        if only_check_ins:
+            scheduled = [r for r in scheduled if r.kind == "check_in"]
         if not scheduled:
-            return "Nothing scheduled.", []
+            return ("No check-ins scheduled." if only_check_ins else "Nothing scheduled."), []
         scheduled.sort(key=lambda r: r.remind_at)
         shown = scheduled[:_LIST_CAP]
-        lines = [f"Scheduled ({len(scheduled)}):"]
+        lines = [f"{'Check-ins' if only_check_ins else 'Scheduled'} ({len(scheduled)}):"]
         for r in shown:
             mark = "↻ " if r.kind == "check_in" else ""
             repeat = f", {r.recurrence}" if r.recurrence else ""
             lines.append(f"• {mark}{r.label} — {_say_when(r.remind_at, self._tz, now)}{repeat}")
         if len(scheduled) > _LIST_CAP:
             lines.append(f"… and {len(scheduled) - _LIST_CAP} more")
-        lines.append("↻ = a check-in Trellis runs. Press one to cancel it.")
-        buttons = [(f"✕ {_short(r.label)}", f"qw:cancel:{r.id.hex}") for r in shown]
+        lines.append("↻ = a check-in Trellis runs. ✕ cancels; ✎ hands you the command to change and resend.")
+        buttons: Buttons = []
+        for r in shown:
+            buttons.append((f"✕ {_short(r.label, 22)}", f"qw:cancel:{r.id.hex}"))
+            buttons.append(("✎ edit", f"qw:edit:{r.id.hex}"))
         return "\n".join(lines), buttons
 
     # --- presses ------------------------------------------------------------------
@@ -777,6 +791,8 @@ class QuickWrites:
             return self._done(user_id, rest, now)
         if kind == "cancel":
             return self._cancel(user_id, rest, now)
+        if kind == "edit":
+            return self._edit(user_id, rest, now)
         return self._choose(user_id, kind, rest, now)
 
     def _done(self, user_id, task_hex: str, now: datetime) -> tuple[str, Buttons]:
@@ -812,8 +828,38 @@ class QuickWrites:
             return "That offer has expired — send /remind again.", []
         if when <= now:
             return "That time has passed — send /remind again.", []
+        replaced = self._replace_same_name(user_id, label, kind)
         reminder = self._reminders.set(user_id, label, when, recurrence=recurrence, kind=kind, now=now)
-        return _set_line("Check-in" if kind == "check_in" else "Reminder", reminder, self._tz, now), []
+        return _set_line("Check-in" if kind == "check_in" else "Reminder", reminder, self._tz, now) + replaced, []
+
+    def _replace_same_name(self, user_id, label: str, kind: str) -> str:
+        """Editing is resending: a new one whose NAME (its first sentence) matches
+        a scheduled one of the same kind takes its place. Says what it replaced."""
+        name = _name_of(label)
+        gone = [r for r in self._reminders.all_scheduled(user_id)
+                if r.kind == kind and _name_of(r.label) == name]
+        for r in gone:
+            self._reminders.cancel(r.id)
+        return f"\n(replaced the earlier “{name}”)" if gone else ""
+
+    def _edit(self, user_id, reminder_hex: str, now: datetime) -> tuple[str, Buttons]:
+        """Hand back the command that would set this one, to copy, change and
+        resend — sending it replaces this one because the name matches."""
+        from uuid import UUID
+        try:
+            wanted = UUID(hex=reminder_hex)
+        except ValueError:
+            wanted = None
+        reminder = next((r for r in self._reminders.all_scheduled(user_id) if r.id == wanted), None)
+        if reminder is None:
+            text, buttons = self.reminders(user_id, now)
+            return f"That one isn't scheduled any more.\n\n{text}", buttons
+        command = command_for(reminder, self._tz, now)
+        if command is None:
+            return ("That one is set for a date the commands can't write. Cancel it here and set the new one, "
+                    "or just tell me the change in a message."), []
+        return ("Copy this, change what you want, and send it. Sending it replaces the current one "
+                "(same name = same reminder):\n\n" + command), []
 
     def _sweep(self, now: datetime) -> None:
         for token, held in list(self._offers.items()):
@@ -978,6 +1024,44 @@ def _set_line(noun: str, reminder, tz, now: datetime) -> str:
 
 def _short(text: str, width: int = 28) -> str:
     return text if len(text) <= width else text[:width - 1].rstrip() + "…"
+
+
+def _name_of(label: str) -> str:
+    """A reminder's NAME is its first sentence: "The World Today. Build on…" is
+    The World Today; "call the dentist" is itself."""
+    first = re.split(r"[.!?:]\s|[.!?:]$", label.strip(), maxsplit=1)[0]
+    return " ".join(first.split()).lower()
+
+
+_WEEKDAY_WORDS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def command_for(reminder, tz, now: datetime) -> str | None:
+    """The command that would set this reminder as it stands — the grammar in
+    reverse. None when its date can't be written in that grammar (a one-off
+    more than a week out, or a monthly/yearly repeat)."""
+    local = reminder.remind_at.astimezone(tz)
+    clock = local.strftime("%H:%M")
+    recurrence = reminder.recurrence
+    if recurrence == "daily":
+        when = f"{clock} daily"
+    elif recurrence == "weekly":
+        when = f"{_WEEKDAY_WORDS[local.weekday()]} {clock} weekly"
+    elif recurrence:
+        return None
+    else:
+        today = now.astimezone(tz).date()
+        days = (local.date() - today).days
+        if days == 0:
+            when = clock
+        elif days == 1:
+            when = f"tomorrow {clock}"
+        elif 1 < days < 7:
+            when = f"{_WEEKDAY_WORDS[local.weekday()]} {clock}"
+        else:
+            return None
+    command = "/checkin" if reminder.kind == "check_in" else "/remind"
+    return f"{command} {when} {reminder.label}"
 
 
 _TELEGRAM_LIMIT = 3900  # headroom under Telegram's hard 4096
