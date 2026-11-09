@@ -1,6 +1,6 @@
 # Trellis Build Status
 
-**Last updated:** 20 September 2026
+**Last updated:** 9 November 2026
 **State:** LIVE — in daily use over Telegram since July 2026.
 
 What exists in code now. Working rules: `../CLAUDE.md`. Direction: `DIRECTION.md`. Setup: `SETUP.md`.
@@ -9,9 +9,10 @@ What exists in code now. Working rules: `../CLAUDE.md`. Direction: `DIRECTION.md
 
 - **One oracle turn per message** (`core_oracle`): agentic loop, 18 tools always available. A silent turn after tools gets one nudge call.
 - **Semantic router** (`infra_router`): local embeddings, houses scored by best-matching room, generic chat goes to the big brain. Routing shapes context only, never tools.
-- **Focus** — tasks, seeds, reminders and check-ins, goals, captures, efforts, brain-dump synthesis, web search (web, news, PubMed, scholar, trials).
+- **Focus** — tasks, seeds, reminders and check-ins, goals, captures, efforts, brain-dump synthesis, web search (web, news, PubMed, scholar, trials). News is this week's and dated: the outlets' own feeds ranked locally by meaning, the Guardian by relevance in the window, and the search provider's news index, merged.
 - **Sense** — one tracking log (their words + a facts map; a new kind is data, not schema), cycle maths, Garmin health with loud staleness marking. No computed readiness score.
-- **Move** — running coach: plan authored by Claude, dates from Python, the watch's activity log is the record, Garmin push/read/sync.
+- **Move** — running coach (`docs/COACHING.md`): the coach drives, a block and its weeks are proposed as cards and stored by the user's press, the press sends the week's runs to the watch, the watch's activity log is the record. The athlete record and the assessment hold what the coach knows and how it knows it.
+- **Garmin** (`infra_garmin`) — python-garminconnect 0.3.x, one session holder in the bot process. Log in once with `trellis-garmin-setup`; the bot refreshes the token and never logs in by itself.
 - **Learn** — knowledge maps the user draws; sources fetched, never recalled; retrieval tests.
 - **The Watcher** (`core_watcher`) — weekly discovery by Claude, verification in Python, verdicts stored.
 - **Memory** — semantic index with `recall`; local embedder baked into the image.
@@ -25,16 +26,22 @@ What exists in code now. Working rules: `../CLAUDE.md`. Direction: `DIRECTION.md
 
 ## Operations
 
-- Deploy: `docker compose up --build` (postgres + bot).
-- Migrations: `src/trellis/migrations/001–030`, applied on start.
+- Deploy: `docker compose up --build` (postgres + bot — two containers).
+- Migrations: `src/trellis/migrations/001–037`, applied on start.
 - Nightly DB backup: `scripts/backup_db.sh` → vault `.backups/`.
 - Tests: `.venv/bin/pytest tests/ -q`.
 - Before a push: `scripts/check_public_hygiene.sh` (also the pre-push hook).
 
 
-## Queued next (agreed 30 Aug 2026)
+## Since September
 
-**Paused:** `RELIABILITY_PLAN.md` supersedes this queue while it runs.
+- `RELIABILITY_PLAN.md` ran to completion (stages 1–6 deployed 20–21 Sep 2026); this queue is live again.
+- October went to coaching (`docs/COACHING.md`): less machinery, the block, click-go to the watch, real-model evaluations in `docs/evaluations/`.
+- 9 Nov 2026: Garmin moved to python-garminconnect 0.3.x and the health-worker container was folded into the bot; news search rebuilt (see Focus above). Hosting off the laptop was researched and pinned.
+
+Open from live use, ahead of the queue below: a review of what each turn pulls into context (and a way to see it); a plainer name for the athlete record; efforts have no done state; a second model provider behind `core_main.build_model`; whether Learn recycles toward news and the "how we got here" map; the profile cannot be edited after onboarding.
+
+## Queued next (agreed 30 Aug 2026)
 
 Builds, in order:
 1. Document ingestion — chunking (heading-aware + sentence boundaries), PDF/text

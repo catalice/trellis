@@ -521,11 +521,13 @@ class TestTurnFeedback:
 
 
 class TestGuardianNews:
-    """15 Sep: with a query the Guardian API defaults to RELEVANCE over the
-    whole archive — 'UK news today' returned June pieces about the Today
-    programme. A news source is newest-first."""
+    """15 Sep: relevance over the whole archive — 'UK news today' returned June
+    pieces about the Today programme. 9 Nov: newest-first matching any one word
+    — 'Ukraine ceasefire talks' returned NHS pay talks. Both lessons hold at
+    once only as RELEVANCE INSIDE A WINDOW; the window is the caller's, stated,
+    never hidden in here."""
 
-    def test_guardian_asks_newest(self, monkeypatch):
+    def _ask(self, monkeypatch, **kw):
         from unittest.mock import MagicMock
         import trellis.infra_search as m
         captured = {}
@@ -537,10 +539,19 @@ class TestGuardianNews:
                  "webPublicationDate": "2026-09-15T08:00:00Z", "fields": {"trailText": "t"}}]}}
             return resp
         monkeypatch.setattr(m.httpx, "get", fake_get)
-        out = m.guardian_search("UK news today", "key")
-        assert captured["order-by"] == "newest"
-        assert "from-date" not in captured          # no hidden window — the model decides scope
-        assert out.results[0].snippet.startswith("UK news · 2026-09-15")
+        return captured, m.guardian_search("UK news today", "key", **kw)
+
+    def test_guardian_asks_relevance_and_carries_the_date(self, monkeypatch):
+        captured, out = self._ask(monkeypatch)
+        assert captured["order-by"] == "relevance"
+        assert "from-date" not in captured          # no hidden window: the caller states one
+        assert out.results[0].published == "2026-09-15"
+        assert out.results[0].snippet.startswith("The Guardian · UK news")
+
+    def test_the_callers_window_is_passed_on(self, monkeypatch):
+        from datetime import date
+        captured, _ = self._ask(monkeypatch, since=date(2026, 9, 8))
+        assert captured["from-date"] == "2026-09-08"
 
 
 class TestEarlierConversationCanBeReadBack:

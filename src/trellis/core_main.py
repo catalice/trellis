@@ -31,7 +31,7 @@ from trellis.core_watcher import (
 from trellis.infra_embeddings import LocalEmbedder
 from trellis.infra_memory import MemoryIndex
 from trellis.infra_obsidian import ObsidianVault
-from trellis.infra_search import SearchGateway
+from trellis.infra_search import DEFAULT_NEWS_FEEDS, NewsFeeds, SearchGateway
 from trellis.infra_postgres import PostgresDatabase
 from trellis.core_profile import (
     CurrentContextService,
@@ -206,6 +206,8 @@ class Wiring:
     transcriber: Any
     garmin_sync: Any
     decisions: Any          # what is waiting for their press, and what a press does (PlanDecisions)
+    task_service: Any = None
+    news_feeds: Any = None  # the outlets' feeds — main() warms them so the first news search doesn't wait
 
 
 def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, clock=None) -> Wiring:
@@ -215,16 +217,18 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     scripted or real model, so what is evaluated is what is deployed."""
     brain_dump_claude = BrainDumpClaude(model)
 
-    # Web search — read-only window on the outside world. None if no key configured.
-    # Always constructed: pubmed/scholar/trials need no key, so even a bare
-    # install can cite real papers on day one.
-    web_search = SearchGateway(settings.tavily_api_key, settings.guardian_api_key)
-
     # Embeddings — semantic memory, LOCAL (fastembed/bge-small). No key, no
     # network, no rate limits — always constructed. The model loads lazily on
     # first embed; any runtime failure degrades gracefully (embed returns None ->
     # NULL embedding, recall reports unavailable), nothing crashes.
     embedder = LocalEmbedder()
+
+    # Web search — read-only window on the outside world. Always constructed:
+    # pubmed/scholar/trials and the outlets' own news feeds need no key, so even
+    # a bare install can cite real papers and read the wires on day one. The
+    # feeds are ranked against the query by the same local embedder.
+    news_feeds = NewsFeeds(settings.news_feeds or DEFAULT_NEWS_FEEDS, embedder=embedder)
+    web_search = SearchGateway(settings.tavily_api_key, settings.guardian_api_key, feeds=news_feeds)
 
     # The one Trellis-wide meaning index — every domain files cards here and
     # recall searches across the lot.
@@ -460,7 +464,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
 
     return Wiring(assembler=assembler, reminder_service=reminder_service, move_service=move_service,
                   watcher=watcher, history=history, memory=memory, transcriber=transcriber,
-                  garmin_sync=garmin_sync,
+                  garmin_sync=garmin_sync, task_service=task_service, news_feeds=news_feeds,
                   decisions=Decisions(
                       PlanDecisions(move_service, action_log=lambda uid: PostgresActionLog(database, uid),
                                     history=history),
@@ -510,6 +514,8 @@ def main() -> None:
                         "garmin sync failed for %s", uid, exc_info=True
                     )
 
+    if w.news_feeds is not None:
+        w.news_feeds.warm()
     application = TelegramTrellis(
         settings,
         database,

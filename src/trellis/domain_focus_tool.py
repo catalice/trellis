@@ -925,7 +925,9 @@ WEB_SEARCH_TOOL: dict = {
             "source": {
                 "type": "string", "enum": ["web", "news", "pubmed", "scholar", "trials"],
                 "description": (
-                    "With query. Default web.\n- news: newest first\n- pubmed: peer-reviewed medicine\n"
+                    "With query. Default web.\n- news: this week's, dated, several outlets. One specific "
+                    "query per thing being followed; a vague query finds nothing worth reading\n"
+                    "- pubmed: peer-reviewed medicine\n"
                     "- scholar: scholarly work, every field\n- trials: registered clinical trials"
                 ),
             },
@@ -1174,14 +1176,19 @@ def handle_web_search(
     source = str(input_dict.get("source", "web"))
     if source not in ("web", "news", "pubmed", "scholar", "trials"):
         source = "web"
-    result = web_search.search(query, source=source)
+    result = web_search.search(query, source=source, max_results=_NEWS_RESULTS if source == "news" else 5)
     if result is None or not result.results:
         return "Search came back empty or the search service is unavailable — try rephrasing, or again in a moment."
     lines = [_LISTING_IS_NOT_EVIDENCE]
     for r in result.results:
         snippet = r.snippet[:200] + ("…" if len(r.snippet) > 200 else "")
-        lines.append(f"- {r.title} — {r.url}\n  {snippet}")
+        when = getattr(r, "published", "")
+        dated = f"{when} · " if when else ""
+        lines.append(f"- {dated}{r.title} — {r.url}\n  {snippet}")
     return "\n".join(lines)
+
+
+_NEWS_RESULTS = 8        # several outlets on one question; the web default of 5 is for finding one source
 
 
 _SOURCE_PAGE = 6000      # one part of a source's text

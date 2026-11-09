@@ -8,3 +8,6 @@ __pycache__/
 .claude/
 vault/
 .hygiene-denylist
+# Deep-research working files: a report is read once, then its findings live in docs/ or memory.
+reports/
+research_notes/
