@@ -1,5 +1,6 @@
-"""A command is a save, not a conversation: `/task` and `/remind` land without a
-model turn (the user's design, Oct 2026). Decided in Python, like a press."""
+"""A command is a save, not a conversation: /task, /remind, /checkin, /tasks and
+/reminders land without a model turn (the user's design, Oct 2026). Decided in
+Python, like a press. A time is READ from a small fixed grammar, never guessed."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from trellis.core_telegram import QuickWrites, _after_command, remind_offers
+from trellis.core_telegram import COMMANDS, QuickWrites, _after_command, help_text, parse_when, remind_offers
 
 TZ = ZoneInfo("Europe/Madrid")
 UID = uuid4()
@@ -16,22 +17,57 @@ EVENING = datetime(2026, 11, 9, 19, 45, tzinfo=TZ)
 
 
 class _Tasks:
-    def __init__(self): self.created = []
+    def __init__(self, open_tasks=()):
+        self.created, self.completed = [], []
+        self._open = list(open_tasks)
     def create(self, user_id, title, *, now):
         self.created.append((user_id, title))
         return SimpleNamespace(title=title)
+    def list_open(self, user_id):
+        return list(self._open)
+    def complete(self, user_id, task_id, *, now):
+        for t in self._open:
+            if t.id == task_id:
+                self._open.remove(t); self.completed.append(t.title)
+                return t
+        raise LookupError(task_id)
 
 
 class _Reminders:
-    def __init__(self): self.set_calls = []
-    def set(self, user_id, label, remind_at, *, now, **kw):
-        self.set_calls.append((user_id, label, remind_at))
-        return SimpleNamespace(label=label, remind_at=remind_at)
+    def __init__(self, scheduled=()):
+        self.set_calls, self.cancelled = [], []
+        self._scheduled = list(scheduled)
+    def set(self, user_id, label, remind_at, *, now, recurrence=None, kind="remind", **kw):
+        self.set_calls.append((user_id, label, remind_at, recurrence, kind))
+        return SimpleNamespace(label=label, remind_at=remind_at, recurrence=recurrence, kind=kind)
+    def all_scheduled(self, user_id):
+        return list(self._scheduled)
+    def cancel(self, reminder_id):
+        before = len(self._scheduled)
+        self._scheduled = [r for r in self._scheduled if r.id != reminder_id]
+        self.cancelled.append(reminder_id)
+        return len(self._scheduled) < before
 
 
-def _quick():
-    tasks, reminders = _Tasks(), _Reminders()
+def _task(title, due=None):
+    return SimpleNamespace(id=uuid4(), title=title, due_at=due, created_at=MORNING)
+
+
+def _reminder(label, at, kind="remind", recurrence=None):
+    return SimpleNamespace(id=uuid4(), label=label, remind_at=at, kind=kind, recurrence=recurrence)
+
+
+def _quick(tasks=None, reminders=None):
+    tasks = tasks or _Tasks()
+    reminders = reminders or _Reminders()
     return QuickWrites(tasks, reminders, TZ), tasks, reminders
+
+
+def test_help_names_every_command_and_the_times_it_reads():
+    text = help_text()
+    assert all(f"/{name}" in text for name, _, _ in COMMANDS)
+    assert "tomorrow 9" in text and "daily" in text
+    assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "help"}
 
 
 def test_the_command_word_is_dropped_whatever_follows_it():
@@ -52,72 +88,225 @@ class TestTask:
         assert tasks.created == []
 
 
+# --- the grammar for "when" ----------------------------------------------------------
+
+class TestParseWhen:
+    def _p(self, text, now=MORNING):
+        return parse_when(text, now)
+
+    def test_a_clock_time_today_if_still_ahead(self):
+        p = self._p("18:30 call the dentist")
+        assert (p.when, p.rest, p.recurrence) == (MORNING.replace(hour=18, minute=30), "call the dentist", None)
+
+    def test_a_clock_time_already_past_means_tomorrow(self):
+        p = self._p("9:00 stretch")
+        assert p.when == datetime(2026, 11, 10, 9, 0, tzinfo=TZ)
+
+    def test_am_pm_with_or_without_a_space(self):
+        assert self._p("9pm x").when.hour == 21
+        assert self._p("9 pm x").when.hour == 21 and self._p("9 pm x").rest == "x"
+        assert self._p("12am x").when.hour == 0
+
+    def test_tomorrow_with_a_bare_hour_and_without(self):
+        assert self._p("tomorrow 9 pay the bill").when == datetime(2026, 11, 10, 9, 0, tzinfo=TZ)
+        assert self._p("tomorrow 17:15 x").when == datetime(2026, 11, 10, 17, 15, tzinfo=TZ)
+        p = self._p("tomorrow pay the bill")
+        assert p.when == datetime(2026, 11, 10, 9, 0, tzinfo=TZ) and p.rest == "pay the bill"
+
+    def test_tonight_is_eight(self):
+        assert self._p("tonight water the plants").when == MORNING.replace(hour=20, minute=0)
+
+    def test_a_weekday_is_the_next_one_never_today(self):
+        assert self._p("fri 10:00 x").when == datetime(2026, 11, 13, 10, 0, tzinfo=TZ)
+        assert self._p("monday x").when == datetime(2026, 11, 16, 9, 0, tzinfo=TZ)   # today is Monday
+
+    def test_in_a_span(self):
+        assert self._p("in 45m x").when == MORNING + timedelta(minutes=45)
+        assert self._p("in 2h x").when == MORNING + timedelta(hours=2)
+        p = self._p("in 20 min x")
+        assert p.when == MORNING + timedelta(minutes=20) and p.rest == "x"
+        p = self._p("in 3 hours x")
+        assert p.when == MORNING + timedelta(hours=3) and p.rest == "x"
+
+    def test_a_repeat_word_at_either_edge(self):
+        p = self._p("07:30 daily brief me on the map")
+        assert (p.recurrence, p.rest) == ("daily", "brief me on the map")
+        p = self._p("weekly mon 9 plan the week")
+        assert (p.recurrence, p.when.weekday(), p.rest) == ("weekly", 0, "plan the week")
+        p = self._p("take the meds daily")
+        assert (p.recurrence, p.when, p.rest) == ("daily", None, "take the meds")
+
+    def test_no_time_leaves_everything_as_the_label(self):
+        p = self._p("call the dentist about the thing at some point")
+        assert p.when is None and p.rest == "call the dentist about the thing at some point"
+
+    def test_a_number_that_is_not_a_time_is_not_one(self):
+        assert self._p("3 eggs").when is None          # a bare number with no colon or am/pm
+        assert self._p("25:00 x").when is None
+        assert self._p("in a while x").when is None
+
+    def test_the_time_is_on_their_clock(self):
+        assert self._p("18:30 x").when.tzinfo is TZ
+
+
+# --- /remind and /checkin -----------------------------------------------------------
+
+class TestRemind:
+    def test_a_written_time_sets_it_at_once(self):
+        quick, _, reminders = _quick()
+        text, buttons = quick.remind(UID, "18:30 call the dentist", MORNING)
+        assert (text, buttons) == ("✓ Reminder: call the dentist — today 18:30", [])
+        (call,) = reminders.set_calls
+        assert call == (UID, "call the dentist", MORNING.replace(hour=18, minute=30), None, "remind")
+
+    def test_a_repeat_is_set_and_said(self):
+        quick, _, reminders = _quick()
+        text, _ = quick.remind(UID, "tomorrow 8 daily take the meds", MORNING)
+        assert text == "✓ Reminder: take the meds — tomorrow 08:00, daily"
+        assert reminders.set_calls[0][3] == "daily"
+
+    def test_a_checkin_wakes_trellis(self):
+        quick, _, reminders = _quick()
+        text, _ = quick.remind(UID, "07:30 daily brief me on my map", MORNING, check_in=True)
+        assert text == "✓ Check-in: brief me on my map — tomorrow 07:30, daily"
+        assert reminders.set_calls[0][4] == "check_in"
+
+    def test_a_time_behind_us_is_refused_not_set(self):
+        quick, _, reminders = _quick()
+        text, _ = quick.remind(UID, "in 0m x", MORNING)
+        assert "passed" in text and reminders.set_calls == []
+
+    def test_no_time_offers_the_buttons(self):
+        quick, _, reminders = _quick()
+        text, buttons = quick.remind(UID, "call the dentist", MORNING)
+        assert text == "Reminder: call the dentist\nWhen?"
+        assert [b for b, _ in buttons] == ["In 1 hour", "In 3 hours", "Tonight 20:00", "Tomorrow 09:00",
+                                            "Tomorrow 18:00", "Cancel"]
+        assert all(QuickWrites.is_mine(data) and len(data.encode()) <= 64 for _, data in buttons)
+        assert reminders.set_calls == []
+        text, left = quick.press(UID, buttons[3][1], MORNING + timedelta(seconds=30))
+        assert (text, left) == ("✓ Reminder: call the dentist — tomorrow 09:00", [])
+        assert reminders.set_calls[0][2] == datetime(2026, 11, 10, 9, 0, tzinfo=TZ)
+
+    def test_a_repeat_rides_the_buttons_too(self):
+        quick, _, reminders = _quick()
+        text, buttons = quick.remind(UID, "stretch daily", MORNING)
+        assert text == "Reminder: stretch (daily)\nWhen?"
+        quick.press(UID, buttons[3][1], MORNING)
+        assert reminders.set_calls[0][3] == "daily"
+
+    def test_a_time_only_is_usage(self):
+        quick, _, reminders = _quick()
+        text, buttons = quick.remind(UID, "18:30", MORNING)
+        assert text.startswith("Usage: /remind") and buttons == [] and reminders.set_calls == []
+
+    def test_a_press_is_good_once(self):
+        quick, _, reminders = _quick()
+        _, buttons = quick.remind(UID, "x", MORNING)
+        quick.press(UID, buttons[0][1], MORNING)
+        assert "expired" in quick.press(UID, buttons[0][1], MORNING)[0]
+        assert len(reminders.set_calls) == 1
+
+    def test_cancel_sets_nothing(self):
+        quick, _, reminders = _quick()
+        _, buttons = quick.remind(UID, "x", MORNING)
+        assert quick.press(UID, buttons[-1][1], MORNING) == ("Cancelled — nothing set.", [])
+        assert reminders.set_calls == []
+
+    def test_someone_elses_offer_is_not_theirs_to_press(self):
+        quick, _, reminders = _quick()
+        _, buttons = quick.remind(UID, "x", MORNING)
+        assert "expired" in quick.press(uuid4(), buttons[0][1], MORNING)[0]
+        assert reminders.set_calls == []
+
+    def test_a_forgotten_or_mangled_offer_says_so(self):
+        quick, _, _ = _quick()
+        assert "expired" in quick.press(UID, "qw:nosuch:0", MORNING)[0]
+        assert "expired" in quick.press(UID, "qw:", MORNING)[0]
+
+    def test_an_offer_half_an_hour_old_is_swept(self):
+        quick, _, _ = _quick()
+        _, old = quick.remind(UID, "old", MORNING)
+        quick.remind(UID, "new", MORNING + timedelta(minutes=31))
+        assert "expired" in quick.press(UID, old[0][1], MORNING + timedelta(minutes=32))[0]
+
+
 class TestRemindOffers:
     def test_a_morning_offers_tonight_and_tomorrow(self):
         names = [n for n, _ in remind_offers(MORNING)]
         assert names == ["In 1 hour", "In 3 hours", "Tonight 20:00", "Tomorrow 09:00", "Tomorrow 18:00"]
 
     def test_late_evening_has_no_tonight(self):
-        offers = dict(remind_offers(EVENING))
-        assert "Tonight 20:00" not in offers
-        assert offers["Tomorrow 09:00"] == datetime(2026, 11, 10, 9, 0, tzinfo=TZ)
-
-    def test_times_are_on_their_clock(self):
-        offers = dict(remind_offers(MORNING))
-        assert offers["In 1 hour"] == MORNING + timedelta(hours=1)
-        assert offers["Tonight 20:00"].tzinfo is TZ and offers["Tonight 20:00"].hour == 20
+        assert "Tonight 20:00" not in dict(remind_offers(EVENING))
 
 
-class TestRemind:
-    def test_the_offer_names_the_label_and_a_press_sets_it(self):
-        quick, _, reminders = _quick()
-        text, buttons = quick.offer(UID, "call the dentist", MORNING)
-        assert text == "Remind you: call the dentist\nWhen?"
-        assert [b for b, _ in buttons] == ["In 1 hour", "In 3 hours", "Tonight 20:00", "Tomorrow 09:00",
-                                            "Tomorrow 18:00", "Cancel"]
-        assert all(QuickWrites.is_mine(data) and len(data.encode()) <= 64 for _, data in buttons)
-        reply = quick.press(UID, buttons[3][1], MORNING + timedelta(seconds=30))
-        assert reply == "✓ Reminder: call the dentist — Tue 10 Nov 09:00"
-        (call,) = reminders.set_calls
-        assert call == (UID, "call the dentist", datetime(2026, 11, 10, 9, 0, tzinfo=TZ))
+# --- /tasks and /reminders: one screen, one button a row -------------------------------
 
-    def test_a_press_is_good_once(self):
-        quick, _, reminders = _quick()
-        _, buttons = quick.offer(UID, "x", MORNING)
-        quick.press(UID, buttons[0][1], MORNING)
-        assert "expired" in quick.press(UID, buttons[0][1], MORNING)
-        assert len(reminders.set_calls) == 1
+class TestTasks:
+    def test_lists_open_tasks_due_first_with_a_done_button_each(self):
+        due = _task("pay the bill", due=datetime(2026, 11, 11, 12, 0, tzinfo=TZ))
+        plain = _task("buy milk")
+        quick, tasks, _ = _quick(tasks=_Tasks([plain, due]))
+        text, buttons = quick.tasks(UID, MORNING)
+        assert text == "Open tasks (2):\n• pay the bill — due Wed\n• buy milk\nPress one to mark it done."
+        assert buttons == [("✓ pay the bill", f"qw:done:{due.id.hex}"), ("✓ buy milk", f"qw:done:{plain.id.hex}")]
+        assert all(len(data.encode()) <= 64 for _, data in buttons)
 
-    def test_cancel_sets_nothing(self):
-        quick, _, reminders = _quick()
-        _, buttons = quick.offer(UID, "x", MORNING)
-        assert quick.press(UID, buttons[-1][1], MORNING) == "Cancelled — nothing set."
-        assert reminders.set_calls == []
+    def test_a_press_marks_it_done_and_the_screen_shows_what_is_left(self):
+        a, b = _task("a"), _task("b")
+        quick, tasks, _ = _quick(tasks=_Tasks([a, b]))
+        _, buttons = quick.tasks(UID, MORNING)
+        text, left = quick.press(UID, buttons[0][1], MORNING)
+        assert text.startswith("✓ Done: a\n\nOpen tasks (1):\n• b")
+        assert tasks.completed == ["a"] and [l for l, _ in left] == ["✓ b"]
 
-    def test_someone_elses_offer_is_not_theirs_to_press(self):
-        quick, _, reminders = _quick()
-        _, buttons = quick.offer(UID, "x", MORNING)
-        assert "expired" in quick.press(uuid4(), buttons[0][1], MORNING)
-        assert reminders.set_calls == []
+    def test_the_last_one_done_leaves_no_buttons(self):
+        a = _task("a")
+        quick, _, _ = _quick(tasks=_Tasks([a]))
+        text, left = quick.press(UID, f"qw:done:{a.id.hex}", MORNING)
+        assert text == "✓ Done: a\n\nNo open tasks." and left == []
 
-    def test_a_forgotten_or_mangled_offer_says_so(self):
+    def test_a_task_already_gone_is_said_not_crashed(self):
+        quick, _, _ = _quick(tasks=_Tasks([_task("a")]))
+        text, left = quick.press(UID, f"qw:done:{uuid4().hex}", MORNING)
+        assert text.startswith("That task isn't open any more.") and len(left) == 1
+
+    def test_overdue_is_named_and_long_titles_fit_a_button(self):
+        late = _task("a task with a very long title that will not fit on a button at all",
+                     due=datetime(2026, 11, 1, 9, 0, tzinfo=TZ))
+        quick, _, _ = _quick(tasks=_Tasks([late]))
+        text, buttons = quick.tasks(UID, MORNING)
+        assert "due 01 Nov (overdue)" in text
+        assert buttons[0][0] == "✓ a task with a very long tit…"
+
+    def test_no_tasks_is_said_plainly(self):
         quick, _, _ = _quick()
-        assert "expired" in quick.press(UID, "qw:nosuch:0", MORNING)
-        assert "expired" in quick.press(UID, "qw:", MORNING)
+        assert quick.tasks(UID, MORNING) == ("No open tasks.", [])
 
-    def test_an_offer_half_an_hour_old_is_swept(self):
-        quick, _, reminders = _quick()
-        _, old = quick.offer(UID, "old", MORNING)
-        quick.offer(UID, "new", MORNING + timedelta(minutes=31))
-        assert "expired" in quick.press(UID, old[0][1], MORNING + timedelta(minutes=32))
 
-    def test_a_time_already_past_when_pressed_is_refused(self):
-        quick, _, reminders = _quick()
-        _, buttons = quick.offer(UID, "x", MORNING)
-        assert "passed" in quick.press(UID, buttons[0][1], MORNING + timedelta(hours=2))
-        assert reminders.set_calls == []
+class TestReminders:
+    def test_lists_what_is_scheduled_soonest_first_marking_check_ins(self):
+        later = _reminder("dentist", datetime(2026, 11, 12, 10, 0, tzinfo=TZ))
+        brief = _reminder("brief me", datetime(2026, 11, 10, 7, 30, tzinfo=TZ), kind="check_in", recurrence="daily")
+        quick, _, reminders = _quick(reminders=_Reminders([later, brief]))
+        text, buttons = quick.reminders(UID, MORNING)
+        assert text == ("Scheduled (2):\n• ↻ brief me — tomorrow 07:30, daily\n• dentist — Thu 10:00\n"
+                        "↻ = a check-in Trellis runs. Press one to cancel it.")
+        assert buttons == [("✕ brief me", f"qw:cancel:{brief.id.hex}"), ("✕ dentist", f"qw:cancel:{later.id.hex}")]
 
-    def test_no_label_is_usage(self):
+    def test_a_press_cancels_and_the_screen_shows_what_is_left(self):
+        a = _reminder("a", MORNING + timedelta(hours=2))
+        b = _reminder("b", MORNING + timedelta(hours=3))
+        quick, _, reminders = _quick(reminders=_Reminders([a, b]))
+        text, left = quick.press(UID, f"qw:cancel:{a.id.hex}", MORNING)
+        assert text.startswith("✕ Cancelled.\n\nScheduled (1):\n• b — today 13:00")
+        assert reminders.cancelled == [a.id] and [l for l, _ in left] == ["✕ b"]
+
+    def test_one_already_gone_is_said(self):
+        quick, _, _ = _quick(reminders=_Reminders([_reminder("a", MORNING + timedelta(hours=2))]))
+        text, _ = quick.press(UID, f"qw:cancel:{uuid4().hex}", MORNING)
+        assert text.startswith("That one wasn't scheduled any more.")
+
+    def test_nothing_scheduled_is_said_plainly(self):
         quick, _, _ = _quick()
-        text, buttons = quick.offer(UID, "", MORNING)
-        assert text.startswith("Usage: /remind") and buttons == []
+        assert quick.reminders(UID, MORNING) == ("Nothing scheduled.", [])

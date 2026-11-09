@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -118,8 +120,12 @@ class TelegramTrellis:
             .build()
         )
         application.add_handler(CommandHandler("start", self.start))
+        application.add_handler(CommandHandler("help", self.help))
         application.add_handler(CommandHandler("task", self.task))
+        application.add_handler(CommandHandler("tasks", self.tasks))
         application.add_handler(CommandHandler("remind", self.remind))
+        application.add_handler(CommandHandler("checkin", self.checkin))
+        application.add_handler(CommandHandler("reminders", self.reminders_list))
         application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, self.message)
         )
@@ -134,6 +140,10 @@ class TelegramTrellis:
         self.logger.warning("telegram error: %s", context.error)
 
     async def _post_init(self, application: Application) -> None:
+        try:   # the "/" menu in the chat; best-effort, the commands work without it
+            await application.bot.set_my_commands([(name, blurb) for name, _usage, blurb in COMMANDS])
+        except Exception:
+            self.logger.warning("could not register the command menu", exc_info=True)
         if self.reminders is not None:
             self._reminder_delivery_task = asyncio.create_task(
                 self._deliver_due_reminders_loop(application)
@@ -382,6 +392,12 @@ class TelegramTrellis:
 
     # --- quick writes: a command is a save, not a conversation ---------------------
 
+    async def help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if self._user(update) is None:
+            return
+        self._record_msg(update.message)
+        self._record_msg(await update.message.reply_text(help_text()))
+
     async def task(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """`/task buy milk` → the task repo, no model turn. ✓ comes back at once."""
         user_id = self._user(update)
@@ -397,17 +413,35 @@ class TelegramTrellis:
         self._record_msg(await update.message.reply_text(reply))
 
     async def remind(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """`/remind call the dentist` → the label with times as buttons; their
-        press sets it. Decided in Python, like a press on a card."""
+        """`/remind 18:30 call the dentist` sets it; `/remind call the dentist`
+        offers times as buttons and their press sets it. Decided in Python."""
+        await self._quick_reply(update, lambda uid, text, now: self._quick.remind(uid, text, now))
+
+    async def checkin(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """`/checkin 07:30 daily <instruction>` — a reminder that wakes Trellis
+        and runs the instruction as a turn when it fires."""
+        await self._quick_reply(update, lambda uid, text, now: self._quick.remind(uid, text, now, check_in=True))
+
+    async def tasks(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Open tasks, a Done button each. No turn."""
+        await self._quick_reply(update, lambda uid, text, now: self._quick.tasks(uid, now))
+
+    async def reminders_list(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """What is scheduled, a Cancel button each. No turn."""
+        await self._quick_reply(update, lambda uid, text, now: self._quick.reminders(uid, now))
+
+    async def _quick_reply(self, update: Update, run) -> None:
         user_id = self._user(update)
         if user_id is None or self._quick is None:
             return
         self._record_msg(update.message)
-        text, buttons = self._quick.offer(user_id, _after_command(update.message.text), datetime.now(timezone.utc))
-        markup = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + 2]]
-             for i in range(0, len(buttons), 2)]) if buttons else None
-        self._record_msg(await update.message.reply_text(text, reply_markup=markup))
+        try:
+            text, buttons = await asyncio.to_thread(
+                run, user_id, _after_command(update.message.text), datetime.now(timezone.utc))
+        except Exception:
+            self.logger.exception("a quick command failed for user %s", user_id)
+            text, buttons = "Couldn't do that — try again, or say it in a message.", []
+        self._record_msg(await update.message.reply_text(text, reply_markup=_keyboard(buttons)))
 
     async def voice(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user_id = self._user(update)
@@ -507,12 +541,12 @@ class TelegramTrellis:
         if query is not None and user_id is not None and quick is not None and quick.is_mine(query.data or ""):
             await query.answer()
             try:
-                text = await asyncio.to_thread(quick.press, user_id, query.data, datetime.now(timezone.utc))
+                text, buttons = await asyncio.to_thread(quick.press, user_id, query.data, datetime.now(timezone.utc))
             except Exception:
-                self.logger.exception("a /remind press failed for user %s", user_id)
-                text = "Couldn't set that reminder — send /remind again."
+                self.logger.exception("a quick-command press failed for user %s", user_id)
+                text, buttons = "Couldn't do that — send the command again.", []
             try:
-                await query.edit_message_text(text)
+                await query.edit_message_text(text, reply_markup=_keyboard(buttons))
             except Exception:
                 await self._send_text(context.application, update.effective_chat.id, text)
             return
@@ -608,12 +642,48 @@ def _after_command(text: str | None) -> str:
     return " ".join((text or "").split()[1:])
 
 
+# (name, usage, one-line blurb) — the "/" menu Telegram shows, and /help's text.
+COMMANDS: tuple[tuple[str, str, str], ...] = (
+    ("task", "/task <what>", "save a task at once"),
+    ("tasks", "/tasks", "open tasks, a Done button each"),
+    ("remind", "/remind [when] <what>", "set a reminder; no time → pick one"),
+    ("checkin", "/checkin [when] <instruction>", "a reminder that wakes Trellis to run it"),
+    ("reminders", "/reminders", "what's scheduled, a Cancel button each"),
+    ("help", "/help", "this list"),
+)
+
+
+def help_text() -> str:
+    lines = ["Commands save or show without a conversation:"]
+    lines += [f"{usage} — {blurb}" for _, usage, blurb in COMMANDS]
+    lines.append("Times: 18:30, 9am, tomorrow 9, tonight, fri 10:00, in 45m, in 2h; add daily or weekly to repeat.")
+    lines.append("Everything else you send is a conversation.")
+    return "\n".join(lines)
+
+
+def _keyboard(buttons) -> InlineKeyboardMarkup | None:
+    """Time offers sit two to a row; list rows (one task, one reminder) one each."""
+    if not buttons:
+        return None
+    per_row = 1 if any(data.split(":")[1] in ("done", "cancel") for _, data in buttons) else 2
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + per_row]]
+         for i in range(0, len(buttons), per_row)])
+
+
+Buttons = list[tuple[str, str]]          # (label, callback data) — data stays under Telegram's 64 bytes
+_LIST_CAP = 15                            # rows (and buttons) one screen shows
+
+
 class QuickWrites:
-    """A short, unambiguous save without a model turn (the user's design, Oct 2026,
+    """Saves and reads without a model turn (the user's design, Oct 2026,
     `docs/COACHING.md` "Writes without a turn"). `/task <what>` lands on the task
-    repo; `/remind <what>` offers times as buttons and their press sets the
-    reminder. Decided in Python, like a press on a card. Offers are held in this
-    process for half an hour — a restart forgets them and the press says so."""
+    repo. `/remind [when] <what>` and `/checkin [when] <instruction>` set at once
+    when a time is written, else offer times as buttons. `/tasks` lists open
+    tasks with a Done button each; `/reminders` lists what is scheduled with a
+    Cancel button each. Decided in Python, like a press on a card. Offers are
+    held in this process for half an hour — a restart forgets them and the
+    press says so."""
 
     OFFER_TTL = timedelta(minutes=30)
 
@@ -621,7 +691,9 @@ class QuickWrites:
         self._tasks = tasks
         self._reminders = reminders
         self._tz = tz
-        self._offers: dict[str, tuple] = {}     # token -> (user_id, label, (datetime, ...), offered_at)
+        self._offers: dict[str, tuple] = {}     # token -> (user_id, label, kind, recurrence, (when, ...), offered_at)
+
+    # --- writes ------------------------------------------------------------------
 
     def task(self, user_id, text: str, now: datetime) -> str:
         title = " ".join(text.split())
@@ -630,49 +702,127 @@ class QuickWrites:
         task = self._tasks.create(user_id, title, now=now)
         return f"✓ Task: {task.title}"
 
-    def offer(self, user_id, text: str, now: datetime) -> tuple[str, list[tuple[str, str]]]:
-        label = " ".join(text.split())
+    def remind(self, user_id, text: str, now: datetime, *, check_in: bool = False) -> tuple[str, Buttons]:
+        """A time written in the text sets it now; none offers the buttons."""
+        command = "/checkin" if check_in else "/remind"
+        noun = "Check-in" if check_in else "Reminder"
+        parsed = parse_when(text, now.astimezone(self._tz))
+        label = " ".join(parsed.rest.split())
         if not label:
-            return "Usage: /remind <what> — then pick a time.", []
+            return (f"Usage: {command} [when] <what> — e.g. {command} 18:30 …, {command} tomorrow 9 …, "
+                    f"{command} in 45m …, {command} fri 10:00 …, add daily/weekly to repeat. "
+                    f"No time: pick one from the buttons."), []
+        kind = "check_in" if check_in else "remind"
+        if parsed.when is not None:
+            if parsed.when <= now:
+                return f"{_say_when(parsed.when, self._tz, now)} has passed — pick a time ahead.", []
+            reminder = self._reminders.set(user_id, label, parsed.when, recurrence=parsed.recurrence, kind=kind, now=now)
+            return _set_line(noun, reminder, self._tz, now), []
         self._sweep(now)
         token = uuid4().hex[:10]
         offers = remind_offers(now.astimezone(self._tz))
-        self._offers[token] = (user_id, label, tuple(when for _, when in offers), now)
+        self._offers[token] = (user_id, label, kind, parsed.recurrence, tuple(w for _, w in offers), now)
         buttons = [(name, f"qw:{token}:{i}") for i, (name, _) in enumerate(offers)]
         buttons.append(("Cancel", f"qw:{token}:x"))
-        return f"Remind you: {label}\nWhen?", buttons
+        repeat = f" ({parsed.recurrence})" if parsed.recurrence else ""
+        return f"{noun}: {label}{repeat}\nWhen?", buttons
+
+    # --- reads, with the one button each row needs ------------------------------------
+
+    def tasks(self, user_id, now: datetime) -> tuple[str, Buttons]:
+        open_tasks = self._tasks.list_open(user_id)
+        if not open_tasks:
+            return "No open tasks.", []
+        open_tasks.sort(key=lambda t: (t.due_at is None, t.due_at or now, t.created_at))
+        shown = open_tasks[:_LIST_CAP]
+        lines = [f"Open tasks ({len(open_tasks)}):"]
+        for t in shown:
+            due = f" — due {_say_day(t.due_at, self._tz, now)}" if t.due_at else ""
+            lines.append(f"• {t.title}{due}")
+        if len(open_tasks) > _LIST_CAP:
+            lines.append(f"… and {len(open_tasks) - _LIST_CAP} more")
+        lines.append("Press one to mark it done.")
+        buttons = [(f"✓ {_short(t.title)}", f"qw:done:{t.id.hex}") for t in shown]
+        return "\n".join(lines), buttons
+
+    def reminders(self, user_id, now: datetime) -> tuple[str, Buttons]:
+        scheduled = self._reminders.all_scheduled(user_id)
+        if not scheduled:
+            return "Nothing scheduled.", []
+        scheduled.sort(key=lambda r: r.remind_at)
+        shown = scheduled[:_LIST_CAP]
+        lines = [f"Scheduled ({len(scheduled)}):"]
+        for r in shown:
+            mark = "↻ " if r.kind == "check_in" else ""
+            repeat = f", {r.recurrence}" if r.recurrence else ""
+            lines.append(f"• {mark}{r.label} — {_say_when(r.remind_at, self._tz, now)}{repeat}")
+        if len(scheduled) > _LIST_CAP:
+            lines.append(f"… and {len(scheduled) - _LIST_CAP} more")
+        lines.append("↻ = a check-in Trellis runs. Press one to cancel it.")
+        buttons = [(f"✕ {_short(r.label)}", f"qw:cancel:{r.id.hex}") for r in shown]
+        return "\n".join(lines), buttons
+
+    # --- presses ------------------------------------------------------------------
 
     @staticmethod
     def is_mine(data: str) -> bool:
         return data.startswith("qw:")
 
-    def press(self, user_id, data: str, now: datetime) -> str:
-        _, token, choice = (data.split(":", 2) + ["", ""])[:3]
+    def press(self, user_id, data: str, now: datetime) -> tuple[str, Buttons]:
+        """What a press does, and what the message should now show. An empty
+        button list means the matter is settled and the buttons go."""
+        _, kind, rest = (data.split(":", 2) + ["", ""])[:3]
+        if kind == "done":
+            return self._done(user_id, rest, now)
+        if kind == "cancel":
+            return self._cancel(user_id, rest, now)
+        return self._choose(user_id, kind, rest, now)
+
+    def _done(self, user_id, task_hex: str, now: datetime) -> tuple[str, Buttons]:
+        from uuid import UUID
+        try:
+            task = self._tasks.complete(user_id, UUID(hex=task_hex), now=now)
+        except (ValueError, LookupError):
+            text, buttons = self.tasks(user_id, now)
+            return f"That task isn't open any more.\n\n{text}", buttons
+        text, buttons = self.tasks(user_id, now)
+        return f"✓ Done: {task.title}\n\n{text}", buttons
+
+    def _cancel(self, user_id, reminder_hex: str, now: datetime) -> tuple[str, Buttons]:
+        from uuid import UUID
+        try:
+            cancelled = self._reminders.cancel(UUID(hex=reminder_hex))
+        except ValueError:
+            cancelled = False
+        head = "✕ Cancelled." if cancelled else "That one wasn't scheduled any more."
+        text, buttons = self.reminders(user_id, now)
+        return f"{head}\n\n{text}", buttons
+
+    def _choose(self, user_id, token: str, choice: str, now: datetime) -> tuple[str, Buttons]:
         held = self._offers.pop(token, None)
         if held is None or held[0] != user_id:
-            return "That offer has expired — send /remind again."
-        _, label, whens, _offered = held
+            return "That offer has expired — send /remind again.", []
+        _, label, kind, recurrence, whens, _offered = held
         if choice == "x":
-            return "Cancelled — nothing set."
+            return "Cancelled — nothing set.", []
         try:
             when = whens[int(choice)]
         except (ValueError, IndexError):
-            return "That offer has expired — send /remind again."
+            return "That offer has expired — send /remind again.", []
         if when <= now:
-            return "That time has passed — send /remind again."
-        reminder = self._reminders.set(user_id, label, when, now=now)
-        return f"✓ Reminder: {reminder.label} — {reminder.remind_at.astimezone(self._tz).strftime('%a %d %b %H:%M')}"
+            return "That time has passed — send /remind again.", []
+        reminder = self._reminders.set(user_id, label, when, recurrence=recurrence, kind=kind, now=now)
+        return _set_line("Check-in" if kind == "check_in" else "Reminder", reminder, self._tz, now), []
 
     def _sweep(self, now: datetime) -> None:
         for token, held in list(self._offers.items()):
-            if now - held[3] > self.OFFER_TTL:
+            if now - held[-1] > self.OFFER_TTL:
                 del self._offers[token]
 
 
 def remind_offers(now_local: datetime) -> list[tuple[str, datetime]]:
-    """The times a /remind offers, from the user's clock: soon, tonight if there
-    is still an evening, and tomorrow morning and evening. Python's arithmetic;
-    no parsing of 'tomorrowish'."""
+    """The times offered when none was written, from the user's clock: soon,
+    tonight if there is still an evening, and tomorrow morning and evening."""
     offers = [("In 1 hour", now_local + timedelta(hours=1)), ("In 3 hours", now_local + timedelta(hours=3))]
     tonight = now_local.replace(hour=20, minute=0, second=0, microsecond=0)
     if tonight - now_local >= timedelta(minutes=30):
@@ -681,6 +831,152 @@ def remind_offers(now_local: datetime) -> list[tuple[str, datetime]]:
     offers.append(("Tomorrow 09:00", tomorrow.replace(hour=9, minute=0)))
     offers.append(("Tomorrow 18:00", tomorrow.replace(hour=18, minute=0)))
     return offers
+
+
+# --- a small fixed grammar for "when" — read by Python, never guessed --------------
+
+@dataclass(frozen=True)
+class When:
+    when: datetime | None       # None = no time written: offer the buttons
+    recurrence: str | None      # daily | weekly | monthly | yearly | None
+    rest: str                   # the words that were not the time: the label
+
+
+_WEEKDAYS = {"mon": 0, "monday": 0, "tue": 1, "tues": 1, "tuesday": 1, "wed": 2, "wednesday": 2,
+             "thu": 3, "thur": 3, "thurs": 3, "thursday": 3, "fri": 4, "friday": 4,
+             "sat": 5, "saturday": 5, "sun": 6, "sunday": 6}
+_RECURRENCE = {"daily": "daily", "weekly": "weekly", "monthly": "monthly", "yearly": "yearly",
+               "everyday": "daily", "every day": "daily", "every week": "weekly"}
+_CLOCK = re.compile(r"^(\d{1,2})(?::(\d{2}))?(am|pm|h)?$")
+_SPAN = re.compile(r"^(\d+)\s*(m|min|mins|minutes?|h|hr|hrs|hours?)$")
+_DEFAULT_HOUR = 9
+
+
+def parse_when(text: str, now_local: datetime) -> When:
+    """Reads a time from the START of the text, and a repeat word from its start
+    or end: `18:30`, `9am`, `tomorrow 9`, `tonight`, `fri 10:00`, `in 45m`,
+    `in 2h`, with `daily`/`weekly`/… anywhere at the edges. Anything else is
+    the label — the buttons take over. `18:30` means today if still ahead,
+    otherwise tomorrow."""
+    words = text.split()
+    recurrence = None
+    # a repeat word at either edge…
+    for edge in (0, -1):
+        if words and words[edge].lower() in _RECURRENCE:
+            recurrence = _RECURRENCE[words.pop(edge).lower()]
+            break
+    if len(words) >= 2 and " ".join(w.lower() for w in words[:2]) in _RECURRENCE:
+        recurrence = _RECURRENCE[" ".join(w.lower() for w in words[:2])]
+        words = words[2:]
+    when, used = _read_time(words, now_local)
+    # …or straight after the time: "07:30 daily brief me"
+    if when is not None and recurrence is None and used < len(words) and words[used].lower() in _RECURRENCE:
+        recurrence = _RECURRENCE[words[used].lower()]
+        used += 1
+    return When(when=when, recurrence=recurrence, rest=" ".join(words[used:]))
+
+
+def _read_time(words: list[str], now_local: datetime) -> tuple[datetime | None, int]:
+    if not words:
+        return None, 0
+    first = words[0].lower()
+    if first == "in" and len(words) >= 2:
+        span, used = _read_span(words[1:])
+        if span is not None:
+            return (now_local + span).replace(second=0, microsecond=0), 1 + used
+        return None, 0
+    if first == "tonight":
+        return now_local.replace(hour=20, minute=0, second=0, microsecond=0), 1
+    if first == "tomorrow":
+        day = (now_local + timedelta(days=1)).date()
+        clock, used = _read_clock(words[1:], bare_hour=True)
+        return _at(day, clock or (_DEFAULT_HOUR, 0), now_local), 1 + used
+    if first in _WEEKDAYS:
+        ahead = (_WEEKDAYS[first] - now_local.weekday()) % 7 or 7
+        day = (now_local + timedelta(days=ahead)).date()
+        clock, used = _read_clock(words[1:], bare_hour=True)
+        return _at(day, clock or (_DEFAULT_HOUR, 0), now_local), 1 + used
+    clock, used = _read_clock(words)
+    if clock is not None:
+        when = _at(now_local.date(), clock, now_local)
+        if when <= now_local:
+            when = _at((now_local + timedelta(days=1)).date(), clock, now_local)
+        return when, used
+    return None, 0
+
+
+def _read_clock(words: list[str], *, bare_hour: bool = False) -> tuple[tuple[int, int] | None, int]:
+    """'18:30' | '9am' | '9:30pm' | '9h' → (hour, minute). A bare number ('3')
+    is a time only after 'tomorrow' or a weekday, where '9' is plainly nine
+    o'clock; on its own it is a count ('3 eggs')."""
+    if not words:
+        return None, 0
+    m = _CLOCK.match(words[0].lower())
+    if not m:
+        return None, 0
+    hour, minute, suffix = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+    used = 1
+    if suffix is None and len(words) >= 2 and words[1].lower() in ("am", "pm"):
+        suffix, used = words[1].lower(), 2
+    if suffix is None and m.group(2) is None and not bare_hour:
+        return None, 0
+    if suffix == "pm" and hour < 12:
+        hour += 12
+    if suffix == "am" and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None, 0
+    return (hour, minute), used
+
+
+def _read_span(words: list[str]) -> tuple[timedelta | None, int]:
+    joined = words[0].lower() + (words[1].lower() if len(words) >= 2 and words[1][:1].isalpha() else "")
+    used = 2 if len(words) >= 2 and words[1][:1].isalpha() and not _SPAN.match(words[0].lower()) else 1
+    m = _SPAN.match(joined) or _SPAN.match(words[0].lower())
+    if not m:
+        return None, 0
+    n, unit = int(m.group(1)), m.group(2)
+    return (timedelta(minutes=n) if unit.startswith("m") else timedelta(hours=n)), used
+
+
+def _at(day: date, clock: tuple[int, int], like: datetime) -> datetime:
+    return datetime(day.year, day.month, day.day, clock[0], clock[1], tzinfo=like.tzinfo)
+
+
+# --- how a time is said back ------------------------------------------------------
+
+def _say_when(dt: datetime, tz, now: datetime) -> str:
+    local, today = dt.astimezone(tz), now.astimezone(tz).date()
+    clock = local.strftime("%H:%M")
+    if local.date() == today:
+        return f"today {clock}"
+    if local.date() == today + timedelta(days=1):
+        return f"tomorrow {clock}"
+    if 0 < (local.date() - today).days < 7:
+        return f"{local.strftime('%a')} {clock}"
+    return f"{local.strftime('%a %d %b')} {clock}"
+
+
+def _say_day(dt: datetime, tz, now: datetime) -> str:
+    local, today = dt.astimezone(tz).date(), now.astimezone(tz).date()
+    if local == today:
+        return "today"
+    if local == today + timedelta(days=1):
+        return "tomorrow"
+    if local < today:
+        return f"{local.strftime('%d %b')} (overdue)"
+    if (local - today).days < 7:
+        return local.strftime("%a")
+    return local.strftime("%d %b")
+
+
+def _set_line(noun: str, reminder, tz, now: datetime) -> str:
+    repeat = f", {reminder.recurrence}" if reminder.recurrence else ""
+    return f"✓ {noun}: {reminder.label} — {_say_when(reminder.remind_at, tz, now)}{repeat}"
+
+
+def _short(text: str, width: int = 28) -> str:
+    return text if len(text) <= width else text[:width - 1].rstrip() + "…"
 
 
 _TELEGRAM_LIMIT = 3900  # headroom under Telegram's hard 4096

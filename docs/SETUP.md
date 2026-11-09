@@ -69,9 +69,18 @@ Message your bot on Telegram — it onboards you: who you are, how you talk, wha
 you want held. Everything it learns lands in the DB and your vault, not in this
 repo.
 
-Two commands save without a conversation: `/task buy milk` stores a task at
-once, and `/remind call the dentist` offers times as buttons — press one and the
-reminder is set. Everything else you send is a conversation.
+A few commands work without a conversation, instantly and at no model cost:
+
+| Command | What it does |
+|---|---|
+| `/task buy milk` | stores a task at once |
+| `/tasks` | your open tasks, a Done button under each |
+| `/remind 18:30 call the dentist` | sets a reminder. Times Trellis reads: `18:30`, `9am`, `tomorrow 9`, `tonight`, `fri 10:00`, `in 45m`, `in 2h`; add `daily` or `weekly` to repeat. No time written: it offers times as buttons |
+| `/checkin 07:30 daily brief me on my map` | the same, but when it fires Trellis wakes up and runs the instruction as a conversation turn |
+| `/reminders` | everything scheduled, a Cancel button under each |
+| `/help` | this list, in the chat |
+
+Everything else you send is a conversation.
 ## If it doesn't start
 
 | Symptom | Cause |
