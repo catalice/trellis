@@ -32,6 +32,15 @@ def test_a_scheduled_turn_may_take_its_own_budget():
     assert result.text == "done"                    # it reached the end and spoke
 
 
+def test_a_scheduled_turn_says_how_much_it_used(caplog):
+    """The number the budget is set from: logged when the turn ends normally,
+    counting the tool rounds, not the round that spoke."""
+    import logging
+    with caplog.at_level(logging.INFO, logger="trellis.core_oracle"):
+        _run(_keeps_calling(3), rounds=16)
+    assert "scheduled turn used 3 of 16 tool rounds" in caplog.text
+
+
 def test_the_budget_is_a_stop_not_a_driver():
     result, _ = _run([Step(tools=(("look", {}),)), Step(text="that was enough")], rounds=16)
     assert len(result.tool_calls) == 1 and result.text == "that was enough"

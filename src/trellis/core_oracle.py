@@ -91,6 +91,8 @@ class Oracle:
                         "everything they said.]"
                     )
                     continue
+                if rounds is not None:   # a scheduled turn: how much of its budget it needed is evidence for setting it
+                    _log.info("oracle: scheduled turn used %d of %d tool rounds", used - 1, cap)
                 return self._finish(reply, calls, spoken, done)
 
             if reply.wants_tools:
@@ -126,8 +128,6 @@ class Oracle:
                 session.give_tool_results(outcomes, note)
                 continue
 
-            if rounds is not None:   # a scheduled turn: how much of its budget it needed is evidence for setting it
-                _log.info("oracle: scheduled turn used %d of %d tool rounds", used, cap)
             return self._finish(reply, calls, spoken, done)
 
         _log.warning("oracle hit iteration cap (%d rounds)", cap)
