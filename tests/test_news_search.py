@@ -233,3 +233,41 @@ def test_the_default_feeds_are_direct_publisher_feeds():
     """A Google News redirect cannot be read afterwards (the extractor fails on
     it) — so none of the defaults goes through an aggregator."""
     assert DEFAULT_NEWS_FEEDS and all("news.google" not in u for u in DEFAULT_NEWS_FEEDS)
+
+
+def test_the_default_feeds_are_outlets_whose_articles_can_be_read():
+    """A listing that can never be read is noise the model cites and then
+    apologises for: the first brief (10 Nov 2026) cited the FT and the NYT
+    and reached neither."""
+    assert all(not any(p in u for p in ("nytimes", "ft.com")) for u in DEFAULT_NEWS_FEEDS)
+
+
+# --- a Guardian article is read through the Guardian's own API -------------------
+
+class TestReadingTheGuardian:
+    ARTICLE = "https://www.theguardian.com/world/2026/nov/07/strait-of-hormuz-qatar-plan"
+
+    def test_the_whole_body_arrives_as_full_text(self, monkeypatch):
+        calls = _routes(monkeypatch, get=lambda url, p: _reply({"response": {"content": {
+            "webUrl": self.ARTICLE, "webTitle": "Strait of Hormuz could reopen",
+            "fields": {"headline": "Strait of Hormuz could reopen", "bodyText": "The whole article."}}}}))
+        found = SearchGateway("tkey", "gkey").read(self.ARTICLE)
+        assert found.basis == "full text" and found.text == "The whole article."
+        assert found.title == "Strait of Hormuz could reopen"
+        (call,) = calls          # the API, not the extractor
+        assert call[0] == "GET" and call[1] == (
+            "https://content.guardianapis.com/world/2026/nov/07/strait-of-hormuz-qatar-plan")
+        assert call[2]["show-fields"] == "headline,bodyText"
+
+    def test_without_a_guardian_key_the_extractor_is_tried(self, monkeypatch):
+        calls = _routes(monkeypatch, post=lambda url, body: _reply({"results": [
+            {"url": self.ARTICLE, "title": "T", "raw_content": "page"}]}))
+        found = SearchGateway("tkey", "").read(self.ARTICLE)
+        assert found.basis == "page text" and calls[0][0] == "POST"
+
+    def test_an_api_miss_falls_through_to_the_extractor(self, monkeypatch):
+        calls = _routes(monkeypatch,
+                        get=lambda url, p: _reply({"response": {"status": "error"}}),
+                        post=lambda url, body: _reply({"results": []}))
+        assert SearchGateway("tkey", "gkey").read(self.ARTICLE) is None
+        assert [c[0] for c in calls] == ["GET", "POST"]

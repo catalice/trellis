@@ -41,7 +41,7 @@ Fill in `.env`:
 | `GROQ_API_KEY` | optional, voice notes |
 | `TRELLIS_CHAT_TTL_HOURS` | optional: >0 sweeps Telegram messages older than N hours (the chat matches the bot's verbatim window); 0 keeps chat forever |
 | `TAVILY_API_KEY` | optional, web search |
-| `GUARDIAN_API_KEY` | optional, one more voice in news searches |
+| `GUARDIAN_API_KEY` | optional, one more voice in news searches, and Guardian articles are read in full through it (their pages refuse the extractor) |
 | `TRELLIS_NEWS_FEEDS` | optional, your own news feeds (RSS/Atom URLs, comma-separated). Empty uses a default set of world-news feeds from major outlets, read directly with no key |
 
 Generate each secret with `openssl rand -hex 32`. Two values trip people up:

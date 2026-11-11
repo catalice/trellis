@@ -137,7 +137,7 @@ class TestWhatTheModelIsTold:
         assert "RESULTS: delayed." in reply
 
     def test_a_long_source_is_read_in_parts_and_says_where_the_rest_is(self):
-        found = SourceText("https://a.org", "Long", "x" * 13000, FULL_TEXT)
+        found = SourceText("https://a.org", "Long", "x" * 25000, FULL_TEXT)   # just over two parts
         first = handle_web_search(UID, {"read": found.url}, NOW, web_search=_Reads(found))
         last = handle_web_search(UID, {"read": found.url, "page": 3}, NOW, web_search=_Reads(found))
         assert "Part 1 of 3 — the rest: read=https://a.org page=2" in first

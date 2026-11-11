@@ -152,6 +152,10 @@ class SearchGateway:
                 return found
         if not ref.lower().startswith(("http://", "https://")):
             return None
+        if self._guardian_key and _GUARDIAN_ARTICLE.search(ref):
+            found = guardian_read(ref, self._guardian_key)
+            if found is not None:
+                return found
         return self._extract(ref)
 
     def _extract(self, url: str) -> SourceText | None:
@@ -426,6 +430,33 @@ def guardian_search(query: str, api_key: str, *, max_results: int = 5,
     return SearchResponse(query=query, results=results) if results else None
 
 
+_GUARDIAN_ARTICLE = re.compile(r"^https?://(www\.)?theguardian\.com/(?P<path>[^?#]+)")
+
+
+def guardian_read(url: str, api_key: str) -> SourceText | None:
+    """A Guardian article's whole body from the Guardian's own API — the page
+    itself refuses the extractor, and the API hands over the full text with the
+    same key the search uses. None = not an article, or not reached."""
+    m = _GUARDIAN_ARTICLE.search(url.strip())
+    if not m:
+        return None
+    path = m.group("path").strip("/")
+    params = {"api-key": api_key, "show-fields": "headline,bodyText"}
+    try:
+        resp = httpx.get(f"https://content.guardianapis.com/{path}", params=params, timeout=_TIMEOUT)
+        resp.raise_for_status()
+        content = (resp.json().get("response") or {}).get("content") or {}
+    except Exception:
+        _log.warning("guardian_read failed for %r", url[:80], exc_info=True)
+        return None
+    fields = content.get("fields") or {}
+    body = str(fields.get("bodyText") or "").strip()
+    if not body:
+        return None
+    title = str(fields.get("headline") or content.get("webTitle") or "").strip()
+    return SourceText(url=str(content.get("webUrl") or url), title=title, text=body, basis=FULL_TEXT)
+
+
 def _results(response: SearchResponse | None) -> tuple[SearchResult, ...]:
     return response.results if response else ()
 
@@ -462,6 +493,9 @@ def _outlet(url: str) -> str:
 # locally by meaning against the query (the same embedder memory and routing
 # use), so a feed of two hundred headlines becomes the few about the question.
 # The default list is configuration, not content: TRELLIS_NEWS_FEEDS replaces it.
+# Only outlets whose articles can then be READ: a listing that can never be
+# read is noise the model cites and then apologises for (the FT and the NYT
+# were dropped 11 Nov 2026 — paywalled). The Guardian reads through its API.
 # ---------------------------------------------------------------------------
 
 DEFAULT_NEWS_FEEDS: tuple[str, ...] = (
@@ -471,8 +505,6 @@ DEFAULT_NEWS_FEEDS: tuple[str, ...] = (
     "https://feeds.npr.org/1004/rss.xml",
     "https://rss.dw.com/rdf/rss-en-world",
     "https://www.france24.com/en/rss",
-    "https://rss.nytimes.com/services/xml/rss/nyt/World.xml",
-    "https://www.ft.com/world?format=rss",
 )
 _FEED_TIMEOUT = 8.0
 _FEED_CACHE = timedelta(minutes=15)

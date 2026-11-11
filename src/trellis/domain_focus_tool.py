@@ -1192,7 +1192,8 @@ def handle_web_search(
 _NEWS_RESULTS = 8        # several outlets on one question; the web default of 5 is for finding one source
 
 
-_SOURCE_PAGE = 6000      # one part of a source's text
+_SOURCE_PAGE = 12000     # one part of a source's text — a news article fits in one (6000 left the
+                         # second half of a 10k piece unread, 10 Nov 2026)
 _LISTING_IS_NOT_EVIDENCE = ("LISTING — titles and fragments, not evidence. Nothing here has been read. "
                             "To explain from one, read it first: web_search read=<link>.")
 _NOT_REACHED = ("NOT READ — that source's text could not be reached (paywalled, unavailable, or not a "
