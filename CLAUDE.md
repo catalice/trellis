@@ -340,7 +340,12 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 **The block: what was agreed (migration 034)**
 - A `direction` is the skeleton to the goal: the approach, why it fits them and the goal, what the
   weeks stress, what would change it, its `progression`, when to look again. Sent the turn they
-  settle, unasked. Only their press makes it agreed. The day is Python's.
+  settle, unasked. Only their press makes it agreed. The day is Python's. Two slots are required,
+  `runs` and `quality` (what the hard session is for across the block and how it develops) — a block
+  agreed with a long-run ladder and nothing about the hard work left every Sunday's quality session to
+  be invented from last week's, and it came back as one more rep each time (15 Nov 2026). The coach
+  writes its intention down once; the user presses once; it rides every Move turn. A block agreed
+  before the slot existed shows the hole in context until the coach proposes the direction again.
 - Its own record and its own buttons. A week waiting is not touched by it. The reply is sent beside it.
 - A strategy's numbers are Python's to count: the time left to each dated goal rides Move context; a
   `progression` (from, to, step per week, the goal it is for, rebuild weeks before growth, taper weeks at

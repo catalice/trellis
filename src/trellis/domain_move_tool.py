@@ -118,6 +118,8 @@ MOVE_UPDATE_TOOL: dict = {
                     '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
                     '"steps": [...], "detail": "a note to them, a few words"}, ...], '
                     '"direction": {"runs": "<how many a week and of what kind, and when that changes — one line>", '
+                    '"quality": "<the hard session across the block: what it is for and how it develops, phase by phase '
+                    '— a line or two; none this block: say so and why>", '
                     '"arc": [{"week": "<any date in that week>", "long_km": 10, "note": "<a few words, optional>"}, ...] '
                     '— the outline, one entry per week to the race: the week\'s long run and anything that shapes it '
                     '(an easier week, a trip, the rehearsal). Weeks consecutive. Python finds the peak; your press stores it whole. '
@@ -442,6 +444,8 @@ def _direction_lines(direction: dict | None) -> list[str]:
     ladder = direction.get("arc") if isinstance(direction.get("arc"), list) else None
     if direction.get("runs"):
         lines.append(f"Runs: {direction['runs']}")
+        if direction.get("quality"):
+            lines.append(f"Quality sessions: {direction['quality']}")
         if ladder:
             lines.append(_ladder_summary(ladder))
         elif claim.get("from_km") and claim.get("to_km"):
@@ -1152,6 +1156,9 @@ def _fmt_agreed(direction: dict | None, today: date) -> str | None:
         return None
     when = direction.get("agreed_on")
     head = "AGREED — their press" + (f", {date.fromisoformat(when).strftime('%-d %b')}" if when else "") + ":"
+    if direction.get("runs") and not direction.get("quality"):   # a block agreed before quality was a slot
+        lines.append("Quality sessions: NOTHING AGREED — the hard sessions have no stated purpose or shape across "
+                     "the block. Propose the direction again with quality filled in; the rest can stand as it is.")
     due = direction.get("revisit")
     if due and date.fromisoformat(due) <= today:
         lines.append("It is due to be looked at again — raise it.")

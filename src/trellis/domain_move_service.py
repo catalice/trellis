@@ -207,7 +207,7 @@ def weeks_to_grow(start: float, end: float, *, pct: float | None = None, km: flo
     return weeks
 
 
-_SLOTS = ("runs", "taper_note", "other_training", "eases_when", "why")   # the block, one fact a line (18 Oct 2026)
+_SLOTS = ("runs", "quality", "taper_note", "other_training", "eases_when", "why")   # the block, one fact a line (18 Oct 2026)
 
 
 def _ladder(raw: Any) -> list[dict] | None:
@@ -258,20 +258,27 @@ _LEGACY = ("what", "why", "emphasis", "reconsider")                     # the fi
 def _direction(raw: Any) -> dict | None:
     """The block — what is agreed about the approach — as SLOTS, one fact each,
     so the card is one short line a slot and never a paragraph (18 Oct 2026:
-    a "Direction" box got an essay). `runs` is the one required slot; a
+    a "Direction" box got an essay). Two slots are required: `runs`, and
+    `quality` — what the hard session is for across the block and how it
+    develops (15 Nov 2026: a block agreed with a long-run ladder and "1
+    quality (interval)" left every Sunday's hard session to be invented from
+    last week's, and it came back as one more rep each time). Any other
     missing slot is simply absent, never refused. The first shape (what / why /
     emphasis / reconsider) is still read, for blocks agreed before. None: none
     was sent. MalformedProposal: one was, and can't be held."""
     if raw in (None, "", {}):
         return None
     if not isinstance(raw, dict):
-        raise MalformedProposal('a direction is an object: {"runs": ..., "progression": {...}, "taper_note": ..., '
-                                '"other_training": ..., "eases_when": ..., "why": ..., "revisit": "YYYY-MM-DD"}')
+        raise MalformedProposal('a direction is an object: {"runs": ..., "quality": ..., "progression": {...}, '
+                                '"taper_note": ..., "other_training": ..., "eases_when": ..., "why": ..., "revisit": "YYYY-MM-DD"}')
     held: dict = {"revisit": None, "progression": _progression_claim(raw.get("progression")),
                   "arc": _ladder(raw.get("arc"))}
     if held["arc"] is None:
         held.pop("arc")
     if str(raw.get("runs") or "").strip():
+        if not str(raw.get("quality") or "").strip():
+            raise MalformedProposal('a direction needs "quality": what the hard session is for across the block '
+                                    'and how it develops, phase by phase — a line or two (none this block: say so, and why)')
         for key in _SLOTS:
             held[key] = str(raw.get(key) or "").strip() or None
     elif str(raw.get("what") or "").strip():

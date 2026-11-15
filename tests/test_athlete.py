@@ -597,6 +597,7 @@ class TestTheBlockIsSlots:
     slot is absent, never refused; the first shape still renders."""
 
     BLOCK = {"runs": "4 a week — 3 easy, 1 long on Sunday; hills replace an easy run from week 3",
+             "quality": "hills from week 3 for strength; short reps from week 6; race-pace blocks in the long run from week 8",
              "other_training": "2 strength with the trainer, plus mobility",
              "eases_when": "a checkpoint Sunday shows dragging legs or high easy HR",
              "why": "the base is deep; the gap is the long run",
@@ -608,9 +609,10 @@ class TestTheBlockIsSlots:
         move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
         (held,) = move.propose_plan(pg_user, plan={"direction": self.BLOCK}, replace_week=False, now=T1)
         lines = render_proposal(held).splitlines()
-        assert lines[:8] == [
+        assert lines[:9] == [
             "Proposed — not agreed yet",
             "• Runs: 4 a week — 3 easy, 1 long on Sunday; hills replace an easy run from week 3",
+            "• Quality sessions: hills from week 3 for strength; short reps from week 6; race-pace blocks in the long run from week 8",
             "• Long run: 6km now → 12km on Sun 17 May, +1km a week (6 weeks; fits the 8-week window)",
             "• Taper: last 2 weeks — about half the volume, still 4 runs",
             "• Other training: 2 strength with the trainer, plus mobility",
@@ -620,13 +622,34 @@ class TestTheBlockIsSlots:
         assert "Direction:" not in "\n".join(lines) and "Emphasis" not in "\n".join(lines)
 
     def test_a_missing_slot_is_absent_not_refused(self, move, pg_user):
-        (held,) = move.propose_plan(pg_user, plan={"direction": {"runs": "3 easy runs a week"}}, replace_week=False, now=T1)
+        block = {"runs": "3 easy runs a week", "quality": "none this block: all easy, time on feet first"}
+        (held,) = move.propose_plan(pg_user, plan={"direction": block}, replace_week=False, now=T1)
         assert render_proposal(held).splitlines() == [
-            "Proposed — not agreed yet", "• Runs: 3 easy runs a week", "(Your training week is not changed by this.)"]
+            "Proposed — not agreed yet", "• Runs: 3 easy runs a week",
+            "• Quality sessions: none this block: all easy, time on feet first",
+            "(Your training week is not changed by this.)"]
 
     def test_without_runs_it_is_refused_by_name(self, move, pg_user):
         with pytest.raises(MalformedProposal, match='a direction needs "runs"'):
             move.propose_plan(pg_user, plan={"direction": {"why": "x"}}, replace_week=False, now=T1)
+
+    def test_without_quality_it_is_refused_by_name(self, move, pg_user):
+        """15 Nov 2026: a block with a long-run ladder and '1 quality (interval)'
+        left every Sunday's hard session to be invented from last week's — one
+        more rep each time. The coach writes what the hard work is for, once."""
+        with pytest.raises(MalformedProposal, match='a direction needs "quality"'):
+            move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week: 1 quality, 2 easy, 1 long"}},
+                              replace_week=False, now=T1)
+
+    def test_a_block_agreed_before_the_slot_shows_the_hole_in_context(self, move, pg_user, pg_database):
+        """A block stored before quality was a slot (as the record holds it — no
+        validation re-run on what is already agreed) names the hole every turn."""
+        from trellis.domain_move_models import TrainingPlan
+        PostgresMoveRepository(pg_database, TZ).upsert(TrainingPlan(
+            user_id=pg_user, goal_id=None, baseline=None,
+            plan={"direction": {"runs": "4 a week: 1 quality, 2 easy, 1 long", "agreed_on": "2026-03-01"}}))
+        context = _context(move, pg_user, T1)
+        assert "Quality sessions: NOTHING AGREED" in context and "Propose the direction again with quality" in context
 
     def test_the_press_stores_the_slots_and_the_first_shape_still_renders(self, pg_database, pg_user):
         move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
@@ -652,12 +675,13 @@ class TestTheArcIsTheLadder:
 
     def test_weeks_are_normalised_rendered_and_stored_whole(self, pg_database, pg_user):
         move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
-        plan = {"direction": {"runs": "4 a week", "arc": self.LADDER}}
+        plan = {"direction": {"runs": "4 a week", "quality": "hills", "arc": self.LADDER}}
         (held,) = move.propose_plan(pg_user, plan=plan, replace_week=False, now=T1)
         assert [w["week"] for w in held.plan["direction"]["arc"]] == ["2026-03-09", "2026-03-16", "2026-03-23"]
         lines = render_proposal(held).splitlines()
-        assert lines[1:7] == [
+        assert lines[1:8] == [
             "• Runs: 4 a week",
+            "• Quality sessions: hills",
             "• Long run: 10km now → peak 14km in the week of 23 Mar, over 3 weeks",
             "• Long runs, by week:",
             "  w/c 9 Mar — 10km",
@@ -678,14 +702,14 @@ class TestTheArcIsTheLadder:
     ])
     def test_a_broken_ladder_is_refused_by_name(self, move, pg_user, arc, why):
         with pytest.raises(MalformedProposal, match=why):
-            move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "arc": arc}}, replace_week=False, now=T1)
+            move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "quality": "hills", "arc": arc}}, replace_week=False, now=T1)
 
     def test_a_ladder_past_the_race_is_refused(self, pg_database, pg_user):
         move = _assessed_service(pg_database, pg_user, _DatedGoals(date(2026, 5, 31)))
         weeks = [{"week": (date(2026, 3, 9) + timedelta(weeks=i)).isoformat(), "long_km": 10 + i} for i in range(13)]
         assert weeks[-1]["week"] == "2026-06-01"
         with pytest.raises(MalformedProposal, match="runs past the race"):
-            move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "arc": weeks}}, replace_week=False, now=T1)
+            move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "quality": "hills", "arc": weeks}}, replace_week=False, now=T1)
 
     def test_the_old_free_text_arc_still_shows_when_there_is_no_ladder(self, move, pg_user):
         (held,) = move.propose_plan(pg_user, plan={"arc": "back to base, then build", "week": WEEK["week"]},
@@ -708,7 +732,7 @@ class TestAnAgreedRevisitIsAScheduledReview:
         the block left knowing no check-in. Never again."""
         reminders = _Reminders()
         move = self._service(pg_database, reminders, pg_user)
-        block = {"runs": "4 a week: 1 quality, 2 easy, 1 long", "revisit": "2026-04-05"}
+        block = {"runs": "4 a week: 1 quality, 2 easy, 1 long", "quality": "short reps, then threshold", "revisit": "2026-04-05"}
         (held,) = move.propose_plan(pg_user, plan={"direction": block}, replace_week=False, now=T1)
         move.approve_proposal(pg_user, held.id, goal_id=None, now=T2)
         (made,) = reminders.set_calls
@@ -1077,7 +1101,7 @@ class TestThePrescriptionIsSetAgainstTheRecord:
     def test_the_record_line_reads_the_peak_from_the_ladder(self, move, pg_user, pg_database):
         self._nine_weeks(pg_database, pg_user)
         ladder = [{"week": "2026-03-15", "long_km": 9}, {"week": "2026-03-22", "long_km": 11}]
-        (held,) = move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "arc": ladder}}, replace_week=False, now=T1)
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"runs": "4 a week", "quality": "hills", "arc": ladder}}, replace_week=False, now=T1)
         assert held.plan["record"].startswith("peak long run proposed 11km; longest run on record 12.1km")
 
     def test_a_block_without_a_progression_still_carries_the_record(self, move, pg_user, pg_database):

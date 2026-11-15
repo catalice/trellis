@@ -353,6 +353,7 @@ class TestWhatWasAgreedOutlivesTheConversation:
 
     @pytest.mark.parametrize("direction, why", [
         ({"why": "tired"}, 'a direction needs "runs"'),
+        ({"runs": "4 a week: 1 quality, 2 easy, 1 long"}, 'a direction needs "quality"'),
         ({"what": "easier", "revisit": "after the holiday"}, "revisit needs a real date"),
         ("easier running", 'a direction is an object'),
     ])
