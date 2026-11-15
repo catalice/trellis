@@ -115,7 +115,7 @@ MOVE_UPDATE_TOOL: dict = {
                 "type": "object",
                 "description": (
                     'plan: {"week": [{"date": "YYYY-MM-DD", '
-                    '"type": "easy|long|intervals|tempo|recovery|strength|assessment|rest", '
+                    '"type": "easy|long|intervals|tempo|hills|fartlek|progression|recovery|strength|assessment|rest", '
                     '"steps": [...], "detail": "a note to them, a few words"}, ...], '
                     '"direction": {"runs": "<how many a week and of what kind, and when that changes — one line>", '
                     '"quality": "<the hard session across the block: what it is for and how it develops, phase by phase '
@@ -248,13 +248,12 @@ PUSH_TO_WATCH_TOOL: dict = {
             "workout": {
                 "type": "object",
                 "description": (
-                    '{"name": "6x400m intervals", "steps": [ ... ]}. Step: "kind" '
+                    '{"name": "<what the session is>", "steps": [ ... ]}. Step: "kind" '
                     '(warmup|cooldown|interval|run|recovery|rest|repeat) + "duration" ("10min"/"90s"/"45:00") '
                     'OR "distance" ("400m"/"5km") or neither (open, press lap). Optional "note", '
-                    '"pace" ("4:30-4:50" per km), "hr" ("140-150"). "repeat" takes "times" + nested "steps". '
-                    'Example: {"name":"6x400m","steps":[{"kind":"warmup","duration":"10min"},'
-                    '{"kind":"repeat","times":6,"steps":[{"kind":"interval","distance":"400m","pace":"4:20-4:40"},'
-                    '{"kind":"recovery","duration":"90s"}]},{"kind":"cooldown","duration":"10min"}]}'
+                    '"pace" ("<min:sec>-<min:sec>" per km), "hr" ("<low>-<high>"). "repeat" takes "times" + nested "steps". '
+                    'The grammar carries any session: one long run step is a tempo or a progression; a repeat is reps, '
+                    'hills or a ladder; open steps are a fartlek.'
                 ),
             },
         },

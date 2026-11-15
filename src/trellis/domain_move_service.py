@@ -126,7 +126,7 @@ _DECISIONS_SHOWN = 6     # agreed weeks, agreed directions, reviews — each
 _SOURCE_READ_WITHIN = timedelta(minutes=30)   # a source cited on a direction was read this recently
 _REVIEW_HOUR = 9         # a review check-in wakes at this hour, their clock
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
-_RUN_TYPES = ("easy", "long", "intervals", "tempo", "recovery", "assessment")
+_RUN_TYPES = ("easy", "long", "intervals", "tempo", "hills", "fartlek", "progression", "recovery", "assessment")
 _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
@@ -333,7 +333,7 @@ class WeekPush:
 
 _ONE_DURATION = re.compile(r"(?<![\dx×])(\d+)\s*(?:min|mins|minutes)\b", re.I)
 _ONE_DISTANCE = re.compile(r"(?<![\dx×])(\d+(?:\.\d+)?)\s*(?:km|k)\b", re.I)
-_STRUCTURED = ("intervals", "tempo")      # the detail is a structure, not one figure: pushed open, detail in the name
+_STRUCTURED = ("intervals", "tempo", "hills", "fartlek")   # the detail is a structure, not one figure: pushed open, detail in the name
 
 
 def steps_summary(steps: list) -> str:
@@ -1793,7 +1793,7 @@ def _mmss(seconds: float) -> str:
 # spec; this turns it into valid Garmin Connect workout JSON for add_workout.
 #
 # Spec grammar (what the coach writes):
-#   {"name": "6x400m intervals",
+#   {"name": "<what the session is>",
 #    "steps": [
 #      {"kind": "warmup", "duration": "10min", "note": "easy jog"},
 #      {"kind": "repeat", "times": 6, "steps": [
