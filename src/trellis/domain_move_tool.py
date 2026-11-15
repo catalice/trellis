@@ -1100,11 +1100,12 @@ def _fmt_background(bg) -> str | None:
         return None
     lines = ["Training record. From the watch: observations, not conclusions.",
              "planned = intention. done = the record. nothing recorded = not known, not skipped."]
+    cover = bg.days_cover or f"the last {len(bg.days)} days"
     if bg.days:
-        lines.append(f"Last {len(bg.days)} days with anything planned or done:")
+        lines.append(f"Day by day, planned beside done ({cover}; days with nothing are left out):")
         lines.extend(_fmt_day(d, bg.today) for d in bg.days)
     else:
-        lines.append("Nothing planned or done in the last 14 days.")
+        lines.append(f"Nothing planned or done in {cover}.")
     if bg.awaiting:
         lines.append("Their words, awaiting an activity:")
         for note, fits in bg.awaiting:

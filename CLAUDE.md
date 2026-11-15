@@ -297,7 +297,10 @@ the background (`recent_workouts`).
 - How far back the weeks in context reach is Python's (`MoveService._weeks_window`): at least the last
   8 whole weeks; back to the Monday the block was agreed when that is further, cut at 16. The header
   says which. Born of run 1 of the less-machinery evaluation: the wake-up read seven days and called
-  two runs "solid".
+  two runs "solid". The days, planned beside done, reach the same way (`_days_window`: at least 14
+  days, back to the block, the same cap) — a week is built from the block's SESSIONS, not its totals
+  (15 Nov 2026: the coach saw three weeks of kilometres and a fortnight of sessions and proposed
+  intervals blind to the last four).
 
 **A change to the week is their decision (migration 032).** Nothing is read
 from their words — two attempts at that were each broken in review. Every

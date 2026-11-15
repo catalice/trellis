@@ -1593,7 +1593,7 @@ class TestTheCoachStartsFromWhatWasDone:
             week=[{"date": "2026-03-09", "type": "long", "detail": "65min"},
                   {"date": "2026-03-07", "type": "easy", "detail": "30min"},
                   {"date": "2026-03-10", "type": "rest", "detail": ""}])
-        days = self._section(context, "Last 4 days with anything planned or done:", "By week")
+        days = self._section(context, "Day by day, planned beside done (the last 14 days; days with nothing are left out):", "By week")
         assert days == [
             "  Tue 10 Mar (today) | planned: rest | done: nothing recorded yet",
             '  Mon 9 Mar | planned: long: 65min | done: running 6.0km, 47:00, 7:50/km, avg HR 155 (Morning Run)'

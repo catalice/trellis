@@ -980,6 +980,28 @@ class TestThePrescriptionIsSetAgainstTheRecord:
         block_monday = agreed_on - timedelta(days=agreed_on.weekday())
         assert f"  {block_monday.strftime('%-d %b')} – {(block_monday + timedelta(days=6)).strftime('%-d %b')}:" in context
 
+    def test_the_days_reach_a_fortnight_back_before_any_block(self, move, pg_user, pg_database):
+        self._nine_weeks(pg_database, pg_user)
+        context = _context(move, pg_user, T1)
+        assert "Day by day, planned beside done (the last 14 days; days with nothing are left out):" in context
+        assert "  Mon 5 Jan |" not in context
+
+    def test_the_days_reach_back_to_the_block_once_one_is_agreed(self, move, pg_user, pg_database):
+        """A week is built from the block's SESSIONS, not its totals (15 Nov 2026:
+        the coach had three weeks of kilometres and a fortnight of sessions, and
+        proposed intervals without knowing what the last four had been). The
+        days in context now reach as far as the weeks do."""
+        self._nine_weeks(pg_database, pg_user)
+        self._one_run(pg_database, pg_user, date(2025, 11, 2))
+        long_ago = T1 - timedelta(weeks=11)
+        (held,) = move.propose_plan(pg_user, plan={"direction": {"what": "build the long run first"}}, replace_week=False, now=long_ago)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=long_ago)
+        context = _context(move, pg_user, T1)
+        agreed_on = long_ago.astimezone(move.timezone).date()
+        assert (f"Day by day, planned beside done (the block since it was agreed, {agreed_on.strftime('%-d %b')}; "
+                "days with nothing are left out):") in context
+        assert "  Mon 5 Jan | planned: nothing | done: running 5.0km, 33:00" in context   # the block's first run
+
     def test_a_block_older_than_the_cap_is_cut_at_the_cap(self, move, pg_user, pg_database):
         self._nine_weeks(pg_database, pg_user)
         self._one_run(pg_database, pg_user, date(2025, 6, 1))

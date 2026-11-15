@@ -886,7 +886,7 @@ class MoveService:
         monday = today - timedelta(days=today.weekday())
         far = max(begins, (today.replace(day=1) - timedelta(days=31 * (_MONTHS_OF_BACKGROUND - 1))).replace(day=1))
         every = self._repo.workouts_between(user_id, far, today, limit=_LOGBOOK_CEILING)
-        since = today - timedelta(days=_DAYS_OF_BACKGROUND - 1)
+        first_day, days_cover = self._days_window(user_id, today)
         planned: dict[date, list[dict]] = {}
         for session in self.week_sessions(user_id):
             try:
@@ -898,7 +898,7 @@ class MoveService:
             done.setdefault(w.ran_on, []).append(w)
         days = tuple(
             DayView(day=d, planned=tuple(planned.get(d, ())), done=tuple(done.get(d, ())))
-            for d in (today - timedelta(days=i) for i in range(_DAYS_OF_BACKGROUND))
+            for d in (today - timedelta(days=i) for i in range((today - first_day).days + 1))
             if d in planned or d in done
         )
         first_week, cover = self._weeks_window(user_id, monday)
@@ -909,28 +909,48 @@ class MoveService:
             awaiting=tuple((note, len(fits)) for note, fits in self.held_words(user_id)),
             marks=self.marks(user_id, now=now),
             weeks_cover=cover,
+            days_cover=days_cover,
         )
+
+    def _block_agreed(self, user_id: UUID) -> date | None:
+        """The day the current block was agreed, by their press — or None."""
+        agreed = existing_direction(self._repo.get(user_id)) or {}
+        try:
+            return date.fromisoformat(str(agreed.get("agreed_on"))) if agreed.get("agreed_on") else None
+        except ValueError:
+            return None
 
     def _weeks_window(self, user_id: UUID, monday: date) -> tuple[date, str]:
         """How far back the weeks in context reach: at least the last
         _WEEKS_OF_BACKGROUND whole weeks; back to the Monday the block was
         agreed when that is further, cut at _WEEKS_OF_BACKGROUND_CAP. Python
         decides, so a wake-up never reads a week and calls it the story."""
-        first_week = monday - timedelta(weeks=_WEEKS_OF_BACKGROUND)
-        cover = f"the last {_WEEKS_OF_BACKGROUND} whole weeks"
-        agreed = existing_direction(self._repo.get(user_id)) or {}
-        try:
-            agreed_on = date.fromisoformat(str(agreed.get("agreed_on"))) if agreed.get("agreed_on") else None
-        except ValueError:
-            agreed_on = None
+        return self._reach(user_id, monday, monday - timedelta(weeks=_WEEKS_OF_BACKGROUND),
+                           f"the last {_WEEKS_OF_BACKGROUND} whole weeks")
+
+    def _days_window(self, user_id: UUID, today: date) -> tuple[date, str]:
+        """How far back the days in context reach, planned beside done: at least
+        the last _DAYS_OF_BACKGROUND days; back to the Monday the block was agreed
+        when that is further, cut at the same cap as the weeks. A week is built
+        from the block's sessions, not its totals (15 Nov 2026: the coach saw
+        three weeks of kilometres and a fortnight of sessions, and proposed
+        intervals without knowing what the last four had been)."""
+        monday = today - timedelta(days=today.weekday())
+        return self._reach(user_id, monday, today - timedelta(days=_DAYS_OF_BACKGROUND - 1),
+                           f"the last {_DAYS_OF_BACKGROUND} days")
+
+    def _reach(self, user_id: UUID, monday: date, at_least: date, cover: str) -> tuple[date, str]:
+        """The common rule: `at_least`, or the block's first Monday when that is
+        further back, never more than _WEEKS_OF_BACKGROUND_CAP weeks before this one."""
+        agreed_on = self._block_agreed(user_id)
         if agreed_on is not None:
             block_monday = agreed_on - timedelta(days=agreed_on.weekday())
             floor = monday - timedelta(weeks=_WEEKS_OF_BACKGROUND_CAP)
-            if block_monday < first_week:
-                first_week = max(block_monday, floor)
+            if block_monday < at_least:
+                at_least = max(block_monday, floor)
                 cover = (f"the block since it was agreed, {agreed_on.strftime('%-d %b')}"
                          + (f" — cut at {_WEEKS_OF_BACKGROUND_CAP} weeks" if block_monday < floor else ""))
-        return first_week, cover
+        return at_least, cover
 
     def week_against_record(self, user_id: UUID, week: list, *, now: datetime) -> str | None:
         """One line of Python's facts under a proposed week: how many runs it
