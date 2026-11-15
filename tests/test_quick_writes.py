@@ -59,17 +59,37 @@ def _reminder(label, at, kind="remind", recurrence=None):
     return SimpleNamespace(id=uuid4(), label=label, remind_at=at, kind=kind, recurrence=recurrence)
 
 
-def _quick(tasks=None, reminders=None):
+class _History:
+    def __init__(self):
+        self.cuts = []
+    def cut(self, user_id, at=None):
+        self.cuts.append(user_id)
+
+
+def _quick(tasks=None, reminders=None, history=None):
     tasks = tasks or _Tasks()
     reminders = reminders or _Reminders()
-    return QuickWrites(tasks, reminders, TZ), tasks, reminders
+    return QuickWrites(tasks, reminders, TZ, history=history), tasks, reminders
+
+
+class TestFresh:
+    def test_a_fresh_start_cuts_the_window_at_now_and_deletes_nothing(self):
+        history = _History()
+        quick, _, _ = _quick(history=history)
+        text = quick.fresh(UID, EVENING)
+        assert history.cuts == [UID]
+        assert text.startswith("✓ Fresh start") and "Nothing is deleted" in text
+
+    def test_without_a_history_it_says_so(self):
+        quick, _, _ = _quick()
+        assert quick.fresh(UID, EVENING).startswith("Can't start fresh")
 
 
 def test_help_names_every_command_and_the_times_it_reads():
     text = help_text()
     assert all(f"/{name}" in text for name, _, _ in COMMANDS)
     assert "tomorrow 9" in text and "daily" in text
-    assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "checkins", "help"}
+    assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "checkins", "fresh", "help"}
 
 
 def test_the_command_word_is_dropped_whatever_follows_it():

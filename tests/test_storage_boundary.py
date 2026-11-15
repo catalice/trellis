@@ -163,6 +163,18 @@ class TestConversationReadBackInFull:
         now = datetime.now(timezone.utc)
         return now - timedelta(hours=1), now + timedelta(hours=1)
 
+    def test_a_fresh_start_opens_the_window_there_and_keeps_the_past_for_recall(self, pg_database, pg_user):
+        """/fresh (15 Nov 2026): the next turn reads nothing said before the cut;
+        nothing is deleted, so recall (between) still reaches it."""
+        history = self._said(pg_database, pg_user, [("user", "a tangled evening"), ("assistant", "yes")])
+        history.cut(pg_user)
+        history.append(pg_user, "user", "a clean morning")
+        since, until = self._window()
+        window = history.recent_window(pg_user, since=since, cap=60)
+        assert [t.content for t in window] == ["a clean morning"]
+        turns, _ = history.between(pg_user, since, until, limit=10)
+        assert "a tangled evening" in [t.content for t in turns]
+
     def test_the_words_are_searched_before_anything_is_cut_off(self, pg_database, pg_user):
         """The newest turns were taken first and searched second: an agreement
         just before them was reported as never said."""

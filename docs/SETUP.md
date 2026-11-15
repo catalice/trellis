@@ -79,6 +79,7 @@ A few commands work without a conversation, instantly and at no model cost:
 | `/checkin 07:30 daily brief me on my map` | the same, but when it fires Trellis wakes up and runs the instruction as a conversation turn |
 | `/reminders` | everything scheduled, Cancel and Edit under each |
 | `/checkins` | the same, check-ins only |
+| `/fresh` | a fresh start: Trellis stops reading the chat before this point. Nothing is deleted; what's saved stays and recall still reaches it |
 | `/help` | this list, in the chat |
 
 To change a reminder or check-in, send it again with the same first sentence:

@@ -87,17 +87,20 @@ class PostgresConversationHistory:
 
     def recent_window(self, user_id: UUID, *, since, cap: int = 60) -> list[ConversationTurn]:
         """Verbatim memory is TIME-based (the user's design): everything since `since`,
-        capped so a wild day can't run away. Newest-first query, returned oldest-first."""
+        capped so a wild day can't run away — and never from before a fresh start
+        (`cut`). Newest-first query, returned oldest-first."""
         with self.database.connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT id, user_id, role, content, created_at
                     FROM conversation_turns
-                    WHERE user_id = %s AND created_at >= %s
+                    WHERE user_id = %s
+                      AND created_at >= GREATEST(
+                          %s, COALESCE((SELECT cut_at FROM conversation_cuts WHERE user_id = %s), %s))
                     ORDER BY created_at DESC LIMIT %s
                     """,
-                    (user_id, since, cap),
+                    (user_id, since, user_id, since, cap),
                 )
                 rows = cur.fetchall()
         return [
@@ -107,6 +110,21 @@ class PostgresConversationHistory:
             )
             for row in reversed(rows)
         ]
+
+    def cut(self, user_id: UUID, at: datetime | None = None) -> None:
+        """A fresh start: the verbatim window opens here from now on. Nothing is
+        deleted — recall and the summaries still reach everything before it.
+        Stamped by the database clock, the one that stamps the turns, so a turn
+        saved a moment before the cut is always before it."""
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO conversation_cuts (user_id, cut_at) VALUES (%s, COALESCE(%s, NOW()))
+                    ON CONFLICT (user_id) DO UPDATE SET cut_at = EXCLUDED.cut_at
+                    """,
+                    (user_id, at),
+                )
 
     def between(self, user_id: UUID, since: datetime, until: datetime, *, limit: int,
                 words: tuple[str, ...] = (), before: UUID | None = None) -> tuple[list[ConversationTurn], int]:

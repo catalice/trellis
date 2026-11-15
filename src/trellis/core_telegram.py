@@ -83,7 +83,7 @@ class TelegramTrellis:
         self.database = database
         self.assembler = assembler
         self.reminders = reminders
-        self._quick = (QuickWrites(tasks, reminders, settings.timezone)
+        self._quick = (QuickWrites(tasks, reminders, settings.timezone, history=message_log)
                        if tasks is not None and reminders is not None else None)
         self.transcriber = transcriber
         self.memory = memory
@@ -127,6 +127,7 @@ class TelegramTrellis:
         application.add_handler(CommandHandler("checkin", self.checkin))
         application.add_handler(CommandHandler("reminders", self.reminders_list))
         application.add_handler(CommandHandler("checkins", self.checkins_list))
+        application.add_handler(CommandHandler("fresh", self.fresh))
         application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, self.message)
         )
@@ -436,6 +437,10 @@ class TelegramTrellis:
         """The same screen, check-ins only."""
         await self._quick_reply(update, lambda uid, text, now: self._quick.reminders(uid, now, only_check_ins=True))
 
+    async def fresh(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """A fresh start: the next turn reads nothing said before this moment."""
+        await self._quick_reply(update, lambda uid, text, now: (self._quick.fresh(uid, now), []))
+
     async def _quick_reply(self, update: Update, run) -> None:
         user_id = self._user(update)
         if user_id is None or self._quick is None:
@@ -656,6 +661,7 @@ COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("checkin", "/checkin [when] <instruction>", "a reminder that wakes Trellis to run it"),
     ("reminders", "/reminders", "everything scheduled; cancel or edit each"),
     ("checkins", "/checkins", "just the check-ins; cancel or edit each"),
+    ("fresh", "/fresh", "start fresh: the chat before this point is no longer read; what's saved stays"),
     ("help", "/help", "this list"),
 )
 
@@ -696,13 +702,24 @@ class QuickWrites:
 
     OFFER_TTL = timedelta(minutes=30)
 
-    def __init__(self, tasks, reminders, tz) -> None:
+    def __init__(self, tasks, reminders, tz, history=None) -> None:
         self._tasks = tasks
         self._reminders = reminders
         self._tz = tz
+        self._history = history                  # for /fresh; None = the command says it can't
         self._offers: dict[str, tuple] = {}     # token -> (user_id, label, kind, recurrence, (when, ...), offered_at)
 
     # --- writes ------------------------------------------------------------------
+
+    def fresh(self, user_id, now: datetime) -> str:
+        """A fresh start (15 Nov 2026): a long, tangled chat was confusing the
+        next turn. The verbatim window opens here from now on. Nothing is
+        deleted — the stores are the truth, and recall still reads the past."""
+        if self._history is None:
+            return "Can't start fresh here — the conversation history isn't wired."
+        self._history.cut(user_id)                # the database stamps it, on the clock that stamps the turns
+        return ("✓ Fresh start. Trellis no longer reads the chat before this point. "
+                "Nothing is deleted: what's saved stays, and recall can still find what was said.")
 
     def task(self, user_id, text: str, now: datetime) -> str:
         title = " ".join(text.split())
