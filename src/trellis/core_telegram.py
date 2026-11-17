@@ -694,10 +694,11 @@ def help_text() -> str:
 
 def _keyboard(buttons) -> InlineKeyboardMarkup | None:
     """Time offers sit two to a row; a task row is one Done button; a reminder
-    row is its Cancel and Edit side by side."""
+    row is its Cancel and Edit side by side; numbered rule removers, five a row."""
     if not buttons:
         return None
-    per_row = 1 if any(data.split(":")[1] == "done" for _, data in buttons) else 2
+    kinds = {data.split(":")[1] for _, data in buttons}
+    per_row = 1 if "done" in kinds else 5 if kinds == {"unrule"} else 2
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + per_row]]
          for i in range(0, len(buttons), per_row)])
@@ -744,15 +745,18 @@ class QuickWrites:
         if not rules:
             return ("No rules yet." if not house else f"No {house} rules yet.") + " /pref <rule> adds one.", []
         lines, buttons, current = [f"Your rules ({len(rules)}):"], [], None
-        for r in rules[:_RULES_CAP]:
+        for n, r in enumerate(rules[:_RULES_CAP], start=1):
             if r["domain"] != current:
                 current = r["domain"]
-                lines.append(f"{current}:" if current != "global" else "everywhere:")
-            lines.append(f"• {r['rule']}")
-            buttons.append((f"✕ {_short(r['rule'], 24)}", f"qw:unrule:{r['id'].hex}"))
+                lines.append("")
+                lines.append("EVERYWHERE — every turn, whatever it's about" if current == "global"
+                             else f"{current.upper()} — only when that house is in play")
+            lines.append(f"{n}. {r['rule']}")
+            buttons.append((f"✕ {n}", f"qw:unrule:{r['id'].hex}"))
         if len(rules) > _RULES_CAP:
             lines.append(f"… and {len(rules) - _RULES_CAP} more — /prefs <house> to see a house's own")
-        lines.append("✕ removes a rule. To change one: ✕ it, then /pref the new wording.")
+        lines.append("")
+        lines.append("✕ with the number removes that rule. To change one: ✕ it, then /pref the new wording.")
         return "\n".join(lines), buttons
 
     def pref(self, user_id, text: str, now: datetime) -> str:
