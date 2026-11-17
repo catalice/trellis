@@ -80,6 +80,8 @@ A few commands work without a conversation, instantly and at no model cost:
 | `/reminders` | everything scheduled, Cancel and Edit under each |
 | `/checkins` | the same, check-ins only |
 | `/fresh` | a fresh start: Trellis stops reading the chat before this point. Nothing is deleted; what's saved stays and recall still reaches it |
+| `/prefs` | your standing rules for how Trellis talks and works, a ✕ under each; `/prefs move` shows one house's |
+| `/pref A good run gets said so first.` | adds a rule, ten words at most; start with `move`, `sense`, `focus` or `learn` to scope it to one house. To change a rule: ✕ the old one, `/pref` the new |
 | `/help` | this list, in the chat |
 
 To change a reminder or check-in, send it again with the same first sentence:

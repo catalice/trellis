@@ -13,6 +13,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 from trellis.core_assembler import Assembler
 from trellis.core_config import Settings
 from trellis.core_history import SCHEDULED_TURN
+from trellis.core_profile import WORD_LIMIT
 from trellis.infra_memory import MemoryIndex
 from trellis.infra_postgres import PostgresDatabase
 from trellis.domain_focus_service import ReminderService, TaskService
@@ -78,12 +79,15 @@ class TelegramTrellis:
         message_log=None,        # history repo: telegram message registry (chat sweep)
         decisions=None,          # what is waiting for a button press, and what a press does
         tasks: TaskService | None = None,   # with reminders: /task and /remind save without a turn
+        preferences=None,        # the preference rows: /prefs and /pref
+        brain_changed=None,      # re-projects the vault's Brain pages after a rule changes
     ):
         self.settings = settings
         self.database = database
         self.assembler = assembler
         self.reminders = reminders
-        self._quick = (QuickWrites(tasks, reminders, settings.timezone, history=message_log)
+        self._quick = (QuickWrites(tasks, reminders, settings.timezone, history=message_log,
+                                   preferences=preferences, brain_changed=brain_changed)
                        if tasks is not None and reminders is not None else None)
         self.transcriber = transcriber
         self.memory = memory
@@ -128,6 +132,8 @@ class TelegramTrellis:
         application.add_handler(CommandHandler("reminders", self.reminders_list))
         application.add_handler(CommandHandler("checkins", self.checkins_list))
         application.add_handler(CommandHandler("fresh", self.fresh))
+        application.add_handler(CommandHandler("prefs", self.prefs))
+        application.add_handler(CommandHandler("pref", self.pref))
         application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, self.message)
         )
@@ -441,6 +447,14 @@ class TelegramTrellis:
         """A fresh start: the next turn reads nothing said before this moment."""
         await self._quick_reply(update, lambda uid, text, now: (self._quick.fresh(uid, now), []))
 
+    async def prefs(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Their rules, a ✕ under each; a house name after the command narrows the list."""
+        await self._quick_reply(update, self._quick.prefs)
+
+    async def pref(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """/pref [house] <rule> — a rule they wrote is saved at once; no card, their words ARE the press."""
+        await self._quick_reply(update, lambda uid, text, now: (self._quick.pref(uid, text, now), []))
+
     async def _quick_reply(self, update: Update, run) -> None:
         user_id = self._user(update)
         if user_id is None or self._quick is None:
@@ -662,6 +676,8 @@ COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("reminders", "/reminders", "everything scheduled; cancel or edit each"),
     ("checkins", "/checkins", "just the check-ins; cancel or edit each"),
     ("fresh", "/fresh", "start fresh: the chat before this point is no longer read; what's saved stays"),
+    ("prefs", "/prefs [house]", "your rules for how Trellis talks and works; ✕ removes one"),
+    ("pref", "/pref [house] <rule>", "add a rule, 10 words at most; house = move, sense, focus or learn, else it applies everywhere"),
     ("help", "/help", "this list"),
 )
 
@@ -671,6 +687,7 @@ def help_text() -> str:
     lines += [f"{usage} — {blurb}" for _, usage, blurb in COMMANDS]
     lines.append("Times: 18:30, 9am, tomorrow 9, tonight, fri 10:00, in 45m, in 2h; add daily or weekly to repeat.")
     lines.append("To change a reminder or check-in, send it again with the same first sentence: it replaces the old one.")
+    lines.append("To change a rule, ✕ the old one in /prefs and /pref the new one.")
     lines.append("Everything else you send is a conversation.")
     return "\n".join(lines)
 
@@ -688,6 +705,8 @@ def _keyboard(buttons) -> InlineKeyboardMarkup | None:
 
 Buttons = list[tuple[str, str]]          # (label, callback data) — data stays under Telegram's 64 bytes
 _LIST_CAP = 15                            # rows (and buttons) one screen shows
+_RULES_CAP = 40                           # rules shown at once (a ✕ each; Telegram allows 100 buttons)
+_HOUSES = ("move", "sense", "focus", "learn")
 
 
 class QuickWrites:
@@ -702,12 +721,78 @@ class QuickWrites:
 
     OFFER_TTL = timedelta(minutes=30)
 
-    def __init__(self, tasks, reminders, tz, history=None) -> None:
+    def __init__(self, tasks, reminders, tz, history=None, preferences=None, brain_changed=None) -> None:
         self._tasks = tasks
         self._reminders = reminders
         self._tz = tz
         self._history = history                  # for /fresh; None = the command says it can't
+        self._prefs = preferences                # the preference rows; None = /prefs and /pref say they can't
+        self._brain_changed = brain_changed      # re-projects the vault after a rule changes; may be None
         self._offers: dict[str, tuple] = {}     # token -> (user_id, label, kind, recurrence, (when, ...), offered_at)
+
+    # --- rules (preferences) --------------------------------------------------------
+    # A rule the model proposes needs their press (migration 034). A rule THEY type
+    # is their press: saved at once, shaped only as the model's would be — ten words.
+
+    def prefs(self, user_id, text: str, now: datetime) -> tuple[str, Buttons]:
+        if self._prefs is None:
+            return "Rules aren't wired here.", []
+        house = " ".join(text.split()).lower()
+        if house and house not in _HOUSES:
+            return f"Houses: {', '.join(_HOUSES)} — or no house for all your rules.", []
+        rules = self._prefs.list_rules(user_id, house or None)
+        if not rules:
+            return ("No rules yet." if not house else f"No {house} rules yet.") + " /pref <rule> adds one.", []
+        lines, buttons, current = [f"Your rules ({len(rules)}):"], [], None
+        for r in rules[:_RULES_CAP]:
+            if r["domain"] != current:
+                current = r["domain"]
+                lines.append(f"{current}:" if current != "global" else "everywhere:")
+            lines.append(f"• {r['rule']}")
+            buttons.append((f"✕ {_short(r['rule'], 24)}", f"qw:unrule:{r['id'].hex}"))
+        if len(rules) > _RULES_CAP:
+            lines.append(f"… and {len(rules) - _RULES_CAP} more — /prefs <house> to see a house's own")
+        lines.append("✕ removes a rule. To change one: ✕ it, then /pref the new wording.")
+        return "\n".join(lines), buttons
+
+    def pref(self, user_id, text: str, now: datetime) -> str:
+        if self._prefs is None:
+            return "Rules aren't wired here."
+        words = text.split()
+        house = "global"
+        if words and words[0].lower() in _HOUSES:
+            house, words = words[0].lower(), words[1:]
+        rule = " ".join(words)
+        if not rule:
+            return ("Usage: /pref [house] <rule> — e.g. /pref A good run gets said so first, then the numbers. "
+                    f"Houses: {', '.join(_HOUSES)}; none = everywhere. Ten words at most.")
+        if len(words) > WORD_LIMIT:
+            return (f"That's {len(words)} words; a rule is {WORD_LIMIT} at most — one line the model reads "
+                    "every turn, not a paragraph. Shorten it and send again.")
+        self._prefs.add_rule(user_id, house, rule)
+        self._refresh(user_id)
+        where = "everywhere" if house == "global" else f"in {house}"
+        return f"✓ Rule, {where}: {rule}"
+
+    def _unrule(self, user_id, rule_hex: str, now: datetime) -> tuple[str, Buttons]:
+        from uuid import UUID
+        try:
+            removed = self._prefs.remove_rule(user_id, UUID(hex=rule_hex)) if self._prefs else False
+        except ValueError:
+            removed = False
+        if removed:
+            self._refresh(user_id)
+        head = "✕ Removed." if removed else "That rule was already gone."
+        text, buttons = self.prefs(user_id, "", now)
+        return f"{head}\n\n{text}", buttons
+
+    def _refresh(self, user_id) -> None:
+        if self._brain_changed is None:
+            return
+        try:
+            self._brain_changed(user_id)
+        except Exception:
+            logging.getLogger(__name__).warning("vault refresh after a rule change failed", exc_info=True)
 
     # --- writes ------------------------------------------------------------------
 
@@ -810,6 +895,8 @@ class QuickWrites:
             return self._cancel(user_id, rest, now)
         if kind == "edit":
             return self._edit(user_id, rest, now)
+        if kind == "unrule":
+            return self._unrule(user_id, rest, now)
         return self._choose(user_id, kind, rest, now)
 
     def _done(self, user_id, task_hex: str, now: datetime) -> tuple[str, Buttons]:

@@ -66,10 +66,70 @@ class _History:
         self.cuts.append(user_id)
 
 
-def _quick(tasks=None, reminders=None, history=None):
+class _Prefs:
+    def __init__(self, rules=()):
+        self.rules = [dict(r) for r in rules]
+    def list_rules(self, user_id, domain=None):
+        return [r for r in self.rules if domain is None or r["domain"] == domain]
+    def add_rule(self, user_id, domain, rule):
+        self.rules.append({"id": uuid4(), "domain": domain, "rule": rule})
+    def remove_rule(self, user_id, rule_id):
+        before = len(self.rules)
+        self.rules = [r for r in self.rules if r["id"] != rule_id]
+        return len(self.rules) < before
+
+
+def _quick(tasks=None, reminders=None, history=None, prefs=None, brain_changed=None):
     tasks = tasks or _Tasks()
     reminders = reminders or _Reminders()
-    return QuickWrites(tasks, reminders, TZ, history=history), tasks, reminders
+    return QuickWrites(tasks, reminders, TZ, history=history, preferences=prefs, brain_changed=brain_changed), tasks, reminders
+
+
+class TestRules:
+    """A rule the model proposes needs their press; a rule THEY type is the press.
+    Saved at once, shaped like the model's would be: ten words."""
+
+    def test_a_typed_rule_is_saved_everywhere_and_the_vault_refreshed(self):
+        prefs, refreshed = _Prefs(), []
+        quick, _, _ = _quick(prefs=prefs, brain_changed=refreshed.append)
+        text = quick.pref(UID, "A good run gets said so first, then the numbers.", EVENING)
+        assert text == "✓ Rule, everywhere: A good run gets said so first, then the numbers."
+        assert prefs.rules[0]["domain"] == "global" and refreshed == [UID]
+
+    def test_a_house_named_first_scopes_the_rule(self):
+        prefs = _Prefs()
+        quick, _, _ = _quick(prefs=prefs)
+        assert quick.pref(UID, "move Say well done before the numbers.", EVENING) == "✓ Rule, in move: Say well done before the numbers."
+        assert prefs.rules[0]["domain"] == "move"
+
+    def test_more_than_ten_words_is_refused_not_trimmed(self):
+        prefs = _Prefs()
+        quick, _, _ = _quick(prefs=prefs)
+        text = quick.pref(UID, "one two three four five six seven eight nine ten eleven", EVENING)
+        assert text.startswith("That's 11 words; a rule is 10 at most") and prefs.rules == []
+
+    def test_the_list_groups_by_house_with_a_remove_button_each(self):
+        prefs = _Prefs([{"id": uuid4(), "domain": "global", "rule": "Short by default."},
+                        {"id": uuid4(), "domain": "move", "rule": "One exact prescription per session."}])
+        quick, _, _ = _quick(prefs=prefs)
+        text, buttons = quick.prefs(UID, "", EVENING)
+        assert text.splitlines()[:5] == ["Your rules (2):", "everywhere:", "• Short by default.", "move:",
+                                         "• One exact prescription per session."]
+        assert [data for _, data in buttons] == [f"qw:unrule:{r['id'].hex}" for r in prefs.rules]
+        only_move, move_buttons = quick.prefs(UID, "move", EVENING)
+        assert "Short by default" not in only_move and len(move_buttons) == 1
+        assert quick.prefs(UID, "kitchen", EVENING)[0].startswith("Houses: move, sense, focus, learn")
+
+    def test_the_remove_button_removes_and_shows_the_rest(self):
+        prefs, refreshed = _Prefs([{"id": uuid4(), "domain": "global", "rule": "No reassurance she didn't ask for."},
+                                   {"id": uuid4(), "domain": "global", "rule": "Short by default."}]), []
+        quick, _, _ = _quick(prefs=prefs, brain_changed=refreshed.append)
+        gone = prefs.rules[0]["id"]
+        text, buttons = quick.press(UID, f"qw:unrule:{gone.hex}", EVENING)
+        assert text.startswith("✕ Removed.") and "No reassurance" not in text and "Short by default" in text
+        assert len(buttons) == 1 and refreshed == [UID]
+        again, _ = quick.press(UID, f"qw:unrule:{gone.hex}", EVENING)
+        assert again.startswith("That rule was already gone.")
 
 
 class TestFresh:
@@ -89,7 +149,8 @@ def test_help_names_every_command_and_the_times_it_reads():
     text = help_text()
     assert all(f"/{name}" in text for name, _, _ in COMMANDS)
     assert "tomorrow 9" in text and "daily" in text
-    assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "checkins", "fresh", "help"}
+    assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "checkins",
+                                                 "fresh", "prefs", "pref", "help"}
 
 
 def test_the_command_word_is_dropped_whatever_follows_it():

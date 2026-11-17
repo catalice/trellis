@@ -208,6 +208,8 @@ class Wiring:
     decisions: Any          # what is waiting for their press, and what a press does (PlanDecisions)
     task_service: Any = None
     news_feeds: Any = None  # the outlets' feeds — main() warms them so the first news search doesn't wait
+    preferences: Any = None  # the preference rows — /prefs and /pref
+    brain_changed: Any = None  # re-projects the vault's Brain pages after a rule or context change
 
 
 def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, clock=None) -> Wiring:
@@ -466,6 +468,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     return Wiring(assembler=assembler, reminder_service=reminder_service, move_service=move_service,
                   watcher=watcher, history=history, memory=memory, transcriber=transcriber,
                   garmin_sync=garmin_sync, task_service=task_service, news_feeds=news_feeds,
+                  preferences=preferences_repository, brain_changed=brain_refresh,
                   decisions=Decisions(
                       PlanDecisions(move_service, action_log=lambda uid: PostgresActionLog(database, uid),
                                     history=history),
@@ -523,6 +526,8 @@ def main() -> None:
         w.assembler,
         w.reminder_service,
         tasks=w.task_service,
+        preferences=w.preferences,
+        brain_changed=w.brain_changed,
         transcriber=w.transcriber,
         memory=w.memory,
         garmin_sync=background_garmin_sync,
