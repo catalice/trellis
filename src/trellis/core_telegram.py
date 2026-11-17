@@ -698,7 +698,7 @@ def _keyboard(buttons) -> InlineKeyboardMarkup | None:
     if not buttons:
         return None
     kinds = {data.split(":")[1] for _, data in buttons}
-    per_row = 1 if "done" in kinds or kinds == {"unrule"} else 2
+    per_row = 1 if "done" in kinds or "unrule" in kinds else 2
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + per_row]]
          for i in range(0, len(buttons), per_row)])
@@ -747,10 +747,14 @@ class QuickWrites:
         # The rule IS the button: read it and remove it in one place, no list to
         # scroll against (17 Nov 2026). A house's rule is marked; unmarked = every turn.
         lines = [f"Your rules ({len(rules)}). Tap one to remove it. "
-                 "Unmarked rules apply every turn; [move] and the like only in that house. "
                  "To change one: remove it, then /pref the new wording."]
-        buttons = [(("✕ " if r["domain"] == "global" else f"✕ [{r['domain']}] ") + r["rule"],
-                    f"qw:unrule:{r['id'].hex}") for r in rules[:_RULES_CAP]]
+        buttons, current = [], None
+        for r in rules[:_RULES_CAP]:
+            if r["domain"] != current:          # a header row: a button that does nothing
+                current = r["domain"]
+                buttons.append(("— everywhere, every turn —" if current == "global"
+                                else f"— {current}, only in that house —", "qw:noop:"))
+            buttons.append((f"✕ {r['rule']}", f"qw:unrule:{r['id'].hex}"))
         if len(rules) > _RULES_CAP:
             lines.append(f"… and {len(rules) - _RULES_CAP} more — /prefs <house> shows a house's own")
         return "\n".join(lines), buttons
@@ -897,6 +901,8 @@ class QuickWrites:
             return self._edit(user_id, rest, now)
         if kind == "unrule":
             return self._unrule(user_id, rest, now)
+        if kind == "noop":                      # a header row in /prefs
+            return self.prefs(user_id, "", now)
         return self._choose(user_id, kind, rest, now)
 
     def _done(self, user_id, task_hex: str, now: datetime) -> tuple[str, Buttons]:
