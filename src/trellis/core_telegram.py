@@ -694,11 +694,11 @@ def help_text() -> str:
 
 def _keyboard(buttons) -> InlineKeyboardMarkup | None:
     """Time offers sit two to a row; a task row is one Done button; a reminder
-    row is its Cancel and Edit side by side; a rule is one full-width button."""
+    row is its Cancel and Edit side by side; numbered rule removers, five a row."""
     if not buttons:
         return None
     kinds = {data.split(":")[1] for _, data in buttons}
-    per_row = 1 if "done" in kinds or "unrule" in kinds else 2
+    per_row = 1 if "done" in kinds else 5 if kinds == {"unrule"} else 2
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + per_row]]
          for i in range(0, len(buttons), per_row)])
@@ -744,17 +744,20 @@ class QuickWrites:
         rules = self._prefs.list_rules(user_id, house or None)
         if not rules:
             return ("No rules yet." if not house else f"No {house} rules yet.") + " /pref <rule> adds one.", []
-        # The rule IS the button: read it and remove it in one place, no list to
-        # scroll against (17 Nov 2026). A house's rule is marked; unmarked = every turn.
-        lines = [f"Your rules ({len(rules)}). Tap one to remove it. "
-                 "To change one: remove it, then /pref the new wording."]
-        buttons, current = [], None
-        for r in rules[:_RULES_CAP]:
-            if r["domain"] != current:          # a header row: a button that does nothing
+        # The whole rule is in the text (a button label is cut at the screen's
+        # edge, 17 Nov 2026); the buttons carry its number. A house at a time
+        # (/prefs learn) fits one screen.
+        lines, buttons, current = [f"Your rules ({len(rules)}):"], [], None
+        for n, r in enumerate(rules[:_RULES_CAP], start=1):
+            if r["domain"] != current:
                 current = r["domain"]
-                buttons.append(("— everywhere, every turn —" if current == "global"
-                                else f"— {current}, only in that house —", "qw:noop:"))
-            buttons.append((f"✕ {r['rule']}", f"qw:unrule:{r['id'].hex}"))
+                lines.append("")
+                lines.append("EVERYWHERE, every turn:" if current == "global" else f"{current.upper()}, only in that house:")
+            lines.append(f"{n}. {r['rule']}")
+            buttons.append((f"✕ {n}", f"qw:unrule:{r['id'].hex}"))
+        lines.append("")
+        lines.append("✕ with the number removes that rule. To change one: ✕ it, then /pref the new wording."
+                     + ("" if house else " One house at a time fits a screen: /prefs learn."))
         if len(rules) > _RULES_CAP:
             lines.append(f"… and {len(rules) - _RULES_CAP} more — /prefs <house> shows a house's own")
         return "\n".join(lines), buttons
@@ -901,8 +904,6 @@ class QuickWrites:
             return self._edit(user_id, rest, now)
         if kind == "unrule":
             return self._unrule(user_id, rest, now)
-        if kind == "noop":                      # a header row in /prefs
-            return self.prefs(user_id, "", now)
         return self._choose(user_id, kind, rest, now)
 
     def _done(self, user_id, task_hex: str, now: datetime) -> tuple[str, Buttons]:

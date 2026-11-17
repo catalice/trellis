@@ -113,14 +113,11 @@ class TestRules:
                         {"id": uuid4(), "domain": "move", "rule": "One exact prescription per session."}])
         quick, _, _ = _quick(prefs=prefs)
         text, buttons = quick.prefs(UID, "", EVENING)
-        assert text.startswith("Your rules (2). Tap one to remove it.")
-        assert buttons == [("— everywhere, every turn —", "qw:noop:"),
-                           ("✕ Short by default.", f"qw:unrule:{prefs.rules[0]['id'].hex}"),
-                           ("— move, only in that house —", "qw:noop:"),
-                           ("✕ One exact prescription per session.", f"qw:unrule:{prefs.rules[1]['id'].hex}")]
-        assert quick.press(UID, "qw:noop:", EVENING) == (text, buttons)        # a header does nothing
+        assert text.splitlines()[:7] == ["Your rules (2):", "", "EVERYWHERE, every turn:", "1. Short by default.", "",
+                                         "MOVE, only in that house:", "2. One exact prescription per session."]
+        assert buttons == [("✕ 1", f"qw:unrule:{prefs.rules[0]['id'].hex}"), ("✕ 2", f"qw:unrule:{prefs.rules[1]['id'].hex}")]
         only_move, move_buttons = quick.prefs(UID, "move", EVENING)
-        assert "Short by default" not in str(move_buttons) and len(move_buttons) == 2   # header + the one rule
+        assert "Short by default" not in only_move and len(move_buttons) == 1
         assert quick.prefs(UID, "kitchen", EVENING)[0].startswith("Houses: move, sense, focus, learn")
 
     def test_the_remove_button_removes_and_shows_the_rest(self):
@@ -129,8 +126,8 @@ class TestRules:
         quick, _, _ = _quick(prefs=prefs, brain_changed=refreshed.append)
         gone = prefs.rules[0]["id"]
         text, buttons = quick.press(UID, f"qw:unrule:{gone.hex}", EVENING)
-        assert text.startswith("✕ Removed.") and refreshed == [UID]
-        assert [label for label, _ in buttons] == ["— everywhere, every turn —", "✕ Short by default."]
+        assert text.startswith("✕ Removed.") and "Short by default" in text and "No reassurance" not in text
+        assert [label for label, _ in buttons] == ["✕ 1"] and refreshed == [UID]
         again, _ = quick.press(UID, f"qw:unrule:{gone.hex}", EVENING)
         assert again.startswith("That rule was already gone.")
 
