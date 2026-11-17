@@ -113,10 +113,9 @@ class TestRules:
                         {"id": uuid4(), "domain": "move", "rule": "One exact prescription per session."}])
         quick, _, _ = _quick(prefs=prefs)
         text, buttons = quick.prefs(UID, "", EVENING)
-        assert text.splitlines()[:7] == ["Your rules (2):", "", "EVERYWHERE — every turn, whatever it's about",
-                                         "1. Short by default.", "", "MOVE — only when that house is in play",
-                                         "2. One exact prescription per session."]
-        assert buttons == [("✕ 1", f"qw:unrule:{prefs.rules[0]['id'].hex}"), ("✕ 2", f"qw:unrule:{prefs.rules[1]['id'].hex}")]
+        assert text.startswith("Your rules (2). Tap one to remove it.")
+        assert buttons == [("✕ Short by default.", f"qw:unrule:{prefs.rules[0]['id'].hex}"),
+                           ("✕ [move] One exact prescription per session.", f"qw:unrule:{prefs.rules[1]['id'].hex}")]
         only_move, move_buttons = quick.prefs(UID, "move", EVENING)
         assert "Short by default" not in only_move and len(move_buttons) == 1
         assert quick.prefs(UID, "kitchen", EVENING)[0].startswith("Houses: move, sense, focus, learn")
@@ -127,8 +126,8 @@ class TestRules:
         quick, _, _ = _quick(prefs=prefs, brain_changed=refreshed.append)
         gone = prefs.rules[0]["id"]
         text, buttons = quick.press(UID, f"qw:unrule:{gone.hex}", EVENING)
-        assert text.startswith("✕ Removed.") and "No reassurance" not in text and "Short by default" in text
-        assert len(buttons) == 1 and refreshed == [UID]
+        assert text.startswith("✕ Removed.") and refreshed == [UID]
+        assert [label for label, _ in buttons] == ["✕ Short by default."]
         again, _ = quick.press(UID, f"qw:unrule:{gone.hex}", EVENING)
         assert again.startswith("That rule was already gone.")
 

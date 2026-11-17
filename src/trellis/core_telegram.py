@@ -694,11 +694,11 @@ def help_text() -> str:
 
 def _keyboard(buttons) -> InlineKeyboardMarkup | None:
     """Time offers sit two to a row; a task row is one Done button; a reminder
-    row is its Cancel and Edit side by side; numbered rule removers, five a row."""
+    row is its Cancel and Edit side by side; a rule is one full-width button."""
     if not buttons:
         return None
     kinds = {data.split(":")[1] for _, data in buttons}
-    per_row = 1 if "done" in kinds else 5 if kinds == {"unrule"} else 2
+    per_row = 1 if "done" in kinds or kinds == {"unrule"} else 2
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + per_row]]
          for i in range(0, len(buttons), per_row)])
@@ -744,19 +744,15 @@ class QuickWrites:
         rules = self._prefs.list_rules(user_id, house or None)
         if not rules:
             return ("No rules yet." if not house else f"No {house} rules yet.") + " /pref <rule> adds one.", []
-        lines, buttons, current = [f"Your rules ({len(rules)}):"], [], None
-        for n, r in enumerate(rules[:_RULES_CAP], start=1):
-            if r["domain"] != current:
-                current = r["domain"]
-                lines.append("")
-                lines.append("EVERYWHERE — every turn, whatever it's about" if current == "global"
-                             else f"{current.upper()} — only when that house is in play")
-            lines.append(f"{n}. {r['rule']}")
-            buttons.append((f"✕ {n}", f"qw:unrule:{r['id'].hex}"))
+        # The rule IS the button: read it and remove it in one place, no list to
+        # scroll against (17 Nov 2026). A house's rule is marked; unmarked = every turn.
+        lines = [f"Your rules ({len(rules)}). Tap one to remove it. "
+                 "Unmarked rules apply every turn; [move] and the like only in that house. "
+                 "To change one: remove it, then /pref the new wording."]
+        buttons = [(("✕ " if r["domain"] == "global" else f"✕ [{r['domain']}] ") + r["rule"],
+                    f"qw:unrule:{r['id'].hex}") for r in rules[:_RULES_CAP]]
         if len(rules) > _RULES_CAP:
-            lines.append(f"… and {len(rules) - _RULES_CAP} more — /prefs <house> to see a house's own")
-        lines.append("")
-        lines.append("✕ with the number removes that rule. To change one: ✕ it, then /pref the new wording.")
+            lines.append(f"… and {len(rules) - _RULES_CAP} more — /prefs <house> shows a house's own")
         return "\n".join(lines), buttons
 
     def pref(self, user_id, text: str, now: datetime) -> str:
