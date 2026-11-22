@@ -180,7 +180,7 @@ class BlockPoint:
     easy: RunRange
     hard: RunRange
     long: RunRange
-    unlabelled: int                # runs no planned type or name could place; in the week totals only
+    unlabelled: int                # runs neither name, their words nor the day's kind could place; in the week totals only
 
 
 @dataclass(frozen=True)

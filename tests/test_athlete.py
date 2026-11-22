@@ -614,6 +614,11 @@ class TestTheBlockIsADestination:
         assert run_kind(run("Morning Run"), "fartlek") == "hard"
         assert run_kind(run("Morning Run"), "recovery") == "easy"
         assert run_kind(run("Morning Run"), None) is None                     # never guessed from size
+        noted = lambda words: RunLog(id=uuid4(), user_id=uuid4(), ran_on=date(2026, 3, 1), note="", name="Morning Run",
+                                     activity_type="running", user_note=words)
+        assert run_kind(noted("long, boring, slow"), None) == "long"           # their words count
+        assert run_kind(noted("running group's birthday run, not easy"), None) is None
+        assert run_kind(noted("easy run with 4 strides at the end"), "long") == "easy"   # their words before the day's kind
 
 
 class TestAnAgreedRevisitIsAScheduledReview:

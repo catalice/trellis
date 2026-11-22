@@ -352,7 +352,7 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - **The gap** (`MoveService.gap`, `_fmt_gap`) rides every Move turn, recomputed, never stored: weeks to
   the race and build weeks left; where they are now (the last 4 whole weeks — on a Sunday the week
   just run counts — per kind of run: easy / hard / long, told by the watch's name first, then the
-  kind set for that day, else "of no named kind"); the destination they pressed; and their last race
+  their own words on it, then the kind set for that day, else "of no named kind" — never by size: an easy run and intervals can be the same length); the destination they pressed; and their last race
   on record (a past `race` goal) — the same weeks out from it, and its peak week. The coach was always
   told WHEN the race was; it had never been told where the weeks were going or where its last build was.
 - Its own record and its own buttons. A week waiting is not touched by it. The reply is sent beside it.

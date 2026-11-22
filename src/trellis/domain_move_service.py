@@ -1025,7 +1025,7 @@ class MoveService:
         for w in runs:
             kind = run_kind(w, planned.get(w.ran_on))
             if kind is None:
-                unlabelled += 1
+                unlabelled += 1          # never placed by size: an easy run and intervals can be the same length
             else:
                 kinds[kind].append(w)
         return BlockPoint(first=first, last=last, weeks=len(weeks),
@@ -1666,16 +1666,29 @@ def type_totals(detail: Any) -> tuple[list[dict], list[dict]]:
     return moving, phases
 
 
-def run_kind(w: RunLog, planned_type: str | None) -> str | None:
-    """easy, hard or long — from words in the watch's name first, else from the
-    kind of session set for that date; None when neither says. Never guessed from size."""
-    name = w.name or ""
-    if _LONG_WORDS.search(name):          # the watch's name first: it is what they ran, whatever the day was set as
+def _kind_in(text: str) -> str | None:
+    if _LONG_WORDS.search(text):
         return "long"
-    if _HARD_WORDS.search(name):
+    if _HARD_WORDS.search(text):
         return "hard"
-    if _EASY_WORDS.search(name):
+    if _EASY_WORDS.search(text):
         return "easy"
+    return None
+
+
+_NEGATED = re.compile(r"\bnot\s+\w+", re.I)   # "not easy" does not say easy
+
+
+def run_kind(w: RunLog, planned_type: str | None) -> str | None:
+    """easy, hard or long — from words in the watch's name first (it is what they
+    ran, whatever the day was set as), then their own words on the run, then the
+    kind of session set for that date; None when none says. Never guessed from
+    size: an easy run and intervals can be the same length."""
+    found = _kind_in(w.name or "")
+    if found is None and w.user_note:
+        found = _kind_in(_NEGATED.sub("", w.user_note))
+    if found is not None:
+        return found
     kind = (planned_type or "").lower()
     if kind in _LONG_TYPES:
         return "long"
