@@ -778,28 +778,6 @@ class ObsidianVault:
                 f"_Updated {now.strftime('%d %b %Y, %H:%M')}_\n",
             ]
             plan_doc = plan.plan if plan is not None and plan.plan else {}
-            direction = plan_doc.get("direction") or {}
-            if direction.get("destination") or direction.get("what"):
-                strategy = [f"## Destination (agreed {direction['agreed_on']})" if direction.get("agreed_on") else "## Destination"]
-                if direction.get("destination"):
-                    dest = direction["destination"]
-                    strategy.append(f"- {dest['week_km']:g}km a week · easy runs {dest['easy_km']:g}km · hard session "
-                                    f"{dest['hard_km']:g}km · long run {dest['long_km']:g}km"
-                                    + (f" — by w/c {direction['by']}" if direction.get("by") else ""))
-                    if direction.get("taper_weeks") is not None:
-                        strategy.append(f"- Taper: {direction['taper_weeks']} weeks" + (f" to {direction['goal']}" if direction.get("goal") else ""))
-                    for key, label in (("why", "Why"), ("revisit", "Look again")):
-                        if direction.get(key):
-                            strategy.append(f"- {label}: {direction[key]}")
-                    for cited in direction.get("sources") or []:
-                        strategy.append(f"- Source ({cited.get('reached') or 'read'}): {cited.get('title') or cited['url']} — {cited['url']}")
-                else:
-                    strategy.append(f"- {direction['what']}")
-                    for key, label in (("why", "Why"), ("emphasis", "Emphasis now"), ("reconsider", "Reconsider if"),
-                                       ("revisit", "Look again")):
-                        if direction.get(key):
-                            strategy.append(f"- {label}: {direction[key]}")
-                parts.append("\n".join(strategy) + "\n")
             arc = plan_doc.get("arc")
             if arc and isinstance(arc, str):
                 parts.append(f"## Arc\n{arc}\n")

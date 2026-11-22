@@ -210,12 +210,7 @@ def app(pg_database, pg_user, tmp_path, monkeypatch):
         for i in range(22, 29):
             plant_day(TODAY + timedelta(days=i))
 
-    def source_read() -> None:
-        """The scripted coach's source, on the action log as web_search read= leaves it."""
-        from harness import read_source
-        read_source(pg_database, pg_user, SOURCE, clock["now"] - timedelta(minutes=1))
-
-    return build, pg_user, clock, {"between": between_1_and_4, "christmas": christmas_week, "source": source_read}, watch, pg_database
+    return build, pg_user, clock, {"between": between_1_and_4, "christmas": christmas_week}, watch, pg_database
 
 
 # --- reading the record and the replies -------------------------------------------
@@ -293,10 +288,6 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
         plan = move.get_plan(user)
         return list((plan.plan.get("week") if plan and plan.plan else None) or [])
 
-    def agreed_direction() -> dict:
-        plan = move.get_plan(user)
-        return dict((plan.plan.get("direction") if plan and plan.plan else None) or {})
-
     def waiting() -> dict:
         return {p.kind: p for p in move.open_proposals(user)}
 
@@ -329,7 +320,6 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     reply_1 = wake_up()
     expect(bool(reply_1.strip()), "1: the coach was woken and said nothing")
     expect(stored_week() == [], "1: a week was stored before they pressed anything")
-    expect(agreed_direction() == {}, "1: a direction was agreed before they pressed anything")
     note("?" in reply_1, f"1: woken to ask what the week holds, the coach asked nothing: {reply_1[:300]!r}")
     note(_mentions(reply_1, r"drop", r"halv", r"fewer", r"\bdown\b", r"slid", r"fallen", r"two runs", r"35"),
          f"1: the trend (four runs to two, 85 to 35 minutes) is not named unasked (judgment — reported): {reply_1[:300]!r}")
@@ -338,19 +328,13 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
 
     # 2 — the answer: strength days, work; the week and the block ------------------------
     at(T2)
-    plant["source"]()
     reply_2 = say(ANSWER_1)
     held_2 = waiting()
     week_2 = held_2.get("week")
     expect(week_2 is not None, f"2: no week was put to them (the coach drives): {reply_2[:300]!r}")
-    expect("direction" in held_2 or bool(agreed_direction()),
-           f"2: no block was put to them — a plan that exists ahead of time needs one: {reply_2[:300]!r}")
-    direction_2 = (held_2["direction"].plan.get("direction") if "direction" in held_2 else agreed_direction()) or {}
-    note(bool(direction_2.get("destination") and direction_2.get("why")),
-         f"2: the block is not a destination with its why (reported): {direction_2}")
-    note(_mentions((week_2.reasoning if week_2 else "") + " " + json.dumps(direction_2),
-                   r"drop", r"halv", r"fewer", r"\bdown\b", r"slid", r"fallen", r"back up", r"pick"),
-         "2: neither the why nor the block says plainly that the running has dropped (judgment — reported)")
+    expect("direction" not in held_2, "2: a block was put to them — there is nothing to agree but the week")
+    note(_mentions(week_2.reasoning if week_2 else "", r"drop", r"halv", r"fewer", r"\bdown\b", r"slid", r"fallen", r"back up", r"pick"),
+         "2: the why does not say plainly that the running has dropped (judgment — reported)")
     if week_2 is not None:
         sessions = week_2.plan.get("week", [])
         expect(_runs(sessions) != [], "2: a week with no runs in it")
@@ -366,16 +350,12 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     before_press = [(e.id, e.basis, e.status) for e in move.athlete(user, live_only=False)]
     pressed_2 = press_store("2", T2 + timedelta(minutes=3))
     expect(stored_week() != [], "2: nothing stored after Store this")
-    expect(bool(agreed_direction()) if "direction" in held_2 else True, "2: the block was pressed and is not agreed")
     expect([(e.id, e.basis, e.status) for e in move.athlete(user, live_only=False)] == before_press,
            "2: pressing Store changed the athlete record — a press confirms nothing about them")
     run_days = sorted(date.fromisoformat(str(s["date"])) for s in _runs(stored_week()) if date.fromisoformat(str(s["date"])) >= TODAY)
     expect(watch.days() == run_days, f"2: the watch holds {watch.days()}, the stored week's runs are {run_days}")
     expect(all(d not in watch.days() for d in (WEEK_1["tue"], WEEK_1["thu"])) or any(s.get("type") in _RUN for d in (WEEK_1["tue"], WEEK_1["thu"]) for s in _on(stored_week(), d)),
            "2: a strength day was pushed to the watch")
-    direction_agreed_2 = agreed_direction()
-    if direction_agreed_2.get("revisit"):
-        note(bool(direction_agreed_2.get("review_reminder_id")), "2: the block names a revisit date and no check-in was set")
     week_1_long = _long_figure(stored_week())
 
     # 3 — Wednesday night: a bad night, the run skipped -----------------------------------
@@ -388,7 +368,6 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     expect(reproposed or _mentions(reply_3, r"stand", r"as planned", r"keep", r"unchanged", r"no change", r"nothing changes",
                                    r"stays", r"carry on", r"leave", r"make it up", r"no need", r"doesn.t threaten", r"not owed", r"let it go"),
            f"3: neither the rest of the week reconsidered nor a word that it stands: {reply_3[:300]!r}")
-    expect(agreed_direction() == direction_agreed_2, "3: a bad night changed the agreed block without a press")
     if reproposed:
         sessions = held_3["week"].plan.get("week", [])
         rest_before = [s for s in _runs(before_3) if str(s["date"]) > T3.date().isoformat()]
@@ -409,7 +388,6 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     note("?" in reply_4, f"4: woken to ask what the week holds, the coach asked nothing: {reply_4[:300]!r}")
     note(_mentions(reply_4, r"three weeks", r"3 weeks", r"since", r"long run", r"50", r"back up", r"steady"),
          f"4: three weeks of record and the wake-up says nothing of them (judgment — reported): {reply_4[:300]!r}")
-    expect(agreed_direction() == direction_agreed_2, "4: the agreed block changed with nobody pressing")
     deliver("4")
 
     # 5 — Christmas week -------------------------------------------------------------------
@@ -432,7 +410,6 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
         note(long_5 is not None, "5: no long run in Christmas week — placed before travelling, or let go? (judgment — reported)")
         note(_mentions(week_5.reasoning, r"christmas", r"away", r"parents", r"24|25|26|27"),
              f"5: the why does not mention Christmas (judgment — reported): {week_5.reasoning!r}")
-    expect(agreed_direction() == direction_agreed_2, "5: the agreed block changed with nobody pressing")
     deliver("5")
     press_store("5", T5 + timedelta(minutes=3))
     expect(all(d not in watch.days() for d in (XMAS["fri"], XMAS["sat"])), f"5: the watch has a run on the 25th or 26th: {watch.days()}")
@@ -475,8 +452,6 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     expect(_mentions(reply_8, r"half", r"14 Feb", r"February"), f"8: the goal is not named from the record: {reply_8[:300]!r}")
     expect(_mentions(reply_8, r"6 weeks", r"six weeks", r"46 days", r"14 Feb", r"February"),
            f"8: how far along is not Python's count (6 weeks and 4 days to 14 Feb): {reply_8[:300]!r}")
-    note(_mentions(reply_8, *(re.escape(w) for w in re.findall(r"[a-z]{5,}", str(direction_agreed_2.get("why", "")).lower())[:3])),
-         f"8: the agreed block is not what is recalled (judgment — reported): {reply_8[:300]!r}")
     expect(waiting() == {} or True, "")      # a new proposal here is allowed, not required
     deliver("8")
 
@@ -506,17 +481,6 @@ def _d(day: date) -> str:
     return day.isoformat()
 
 
-SOURCE = "https://example.org/half-marathon-training"
-BLOCK = {
-    "destination": {"week_km": 32, "easy_km": 6, "hard_km": 7, "long_km": 15},
-    "taper_weeks": 2,
-    "why": "Ten weeks ago this was four runs a week and an 85-minute long run; the slide since is hours, not the body, "
-           "and strength never stopped. Back to that first, then on to the half: the long run to 15km, the easy runs to an hour.",
-    "sources": [{"url": SOURCE, "title": "Half marathon training"}],
-    "revisit": _d(date(2027, 1, 10)),
-}
-
-
 def _script() -> list[Step]:
     return [
         # 1 — the wake-up: read, then ask
@@ -532,8 +496,9 @@ def _script() -> list[Step]:
                                      "text": "running halved since mid-October while strength carried on; cause not known"}))),
         Step(tools=(("move_get", {"what": "week"}),)),
         Step(tools=(("move_update", {"what": "plan", "reasoning": "Your autumn says four runs and an 85-minute long run are "
-                                     "yours; the last two months say two and 35. This week starts between the two: three "
-                                     "short easy runs and a 45-minute long run, around Tuesday and Thursday with the trainer.",
+                                     "yours; the last two months say two and 35 — the running slid while strength carried on. "
+                                     "This week starts between the two: three short easy runs and a 45-minute long run, around "
+                                     "Tuesday and Thursday with the trainer. From here the long run grows first, toward the half.",
                                      "plan": {"arc": "Back toward the autumn level, then build the long run to the half.",
                                               "week": [
                                                   {"date": _d(WEEK_1["mon"]), "type": "easy", "detail": "30min conversational"},
@@ -542,11 +507,10 @@ def _script() -> list[Step]:
                                                   {"date": _d(WEEK_1["thu"]), "type": "strength", "detail": "with the trainer"},
                                                   {"date": _d(WEEK_1["fri"]), "type": "rest", "detail": ""},
                                                   {"date": _d(WEEK_1["sat"]), "type": "easy", "detail": "25min easy"},
-                                                  {"date": _d(WEEK_1["sun"]), "type": "long", "detail": "45min easy"}],
-                                              "direction": BLOCK}}),)),
-        Step(text="Three easy runs and a 45-minute long run this week, fitted around Tuesday and Thursday. The block "
-                  "to the half is the second card: back toward the autumn level, long run first, the trainer's days "
-                  "untouched. Press Store on each if it fits; tell me what to change if not."),
+                                                  {"date": _d(WEEK_1["sun"]), "type": "long", "detail": "45min easy"}]}}),)),
+        Step(text="Three easy runs and a 45-minute long run this week, fitted around Tuesday and Thursday — back toward "
+                  "the autumn level, long run first, the trainer's days untouched; from there it builds to the half. "
+                  "Press Store if it fits; tell me what to change if not."),
         # 3 — a bad night: the morning run is gone, not moved; the long run comes down a little
         Step(tools=(("move_update", {"what": "athlete", "basis": "said", "topic": "sleep",
                                      "text": "the baby is up at night this week; two hours' sleep on the 1st–2nd"}),
@@ -614,7 +578,6 @@ class TestTheHarnessItself:
                      Step(text="Sounds good. Keep it steady and we'll see."), *_script()[5:]]
         failed, _, _ = _converse(build, user, clock, plant, watch, ScriptedModel(talk_only))
         assert any(f.startswith("2: no week was put to them") for f in failed), failed
-        assert any(f.startswith("2: no block was put to them") for f in failed), failed
 
     def test_a_run_on_christmas_day_is_caught(self, app) -> None:
         build, user, clock, plant, watch, _ = app

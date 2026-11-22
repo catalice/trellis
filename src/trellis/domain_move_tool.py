@@ -51,13 +51,13 @@ MOVE_GET_TOOL: dict = {
                 "type": "string",
                 "enum": list(_KNOWN_READS),
                 "description": (
-                    "plan: the agreed destination and the stored week's sessions. "
+                    "plan: the stored week's sessions. "
                     "week: this week's real dates + what's stored on each. "
                     "today: today's stored session. "
                     "athlete: everything held about them — each entry with how it is known (said / read / "
                     "hypothesis / unknown), its date, id and the evidence it rests on; corrections under what "
                     "replaced them. The whole record; context carries a cut. "
-                    "decisions: what they agreed — the sessions of each stored week, and each destination, newest first. "
+                    "decisions: the sessions of each week they pressed Store on, newest first. "
                     "history: a stretch of days — sums per sport and per week, then each workout with its [activity:<id>] to cite. Recorded time: walks in, paused time out. "
                     "run_detail: one workout — the latest, or the one on date. Whole session, moving, phases, laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
@@ -89,7 +89,7 @@ MOVE_UPDATE_TOOL: dict = {
     "name": "move_update",
     "description": (
         "Write to the training record. "
-        "what=plan: ANY change to the week or the direction — yours or one they asked for — "
+        "what=plan: ANY change to the week — yours or one they asked for — "
         "is HELD as a proposal; nothing is stored. Trellis sends it to them as its own message, built from the "
         "record, with your reasoning on it and Store this / Change it buttons. Only their press stores it; you "
         "cannot. Your reply IS sent beside it: answer what they said, and don't call it settled. The plan you send "
@@ -114,24 +114,11 @@ MOVE_UPDATE_TOOL: dict = {
                 "description": (
                     'plan: {"week": [{"date": "YYYY-MM-DD", '
                     '"type": "easy|long|intervals|tempo|hills|fartlek|progression|recovery|strength|assessment|rest", '
-                    '"steps": [...], "detail": "a note to them, a few words"}, ...], '
-                    '"direction": {"destination": {"week_km": <the week\'s km>, "easy_km": <one easy run>, '
-                    '"hard_km": <the hard session, warm-up and cool-down in>, "long_km": <the long run>}, '
-                    '"taper_weeks": <weeks of taper before the race>, '
-                    '"why": "<why that last build week fits them and the race — a line or two>", '
-                    '"sources": [{"url": "...", "title": "..."}], '
-                    '"goal": "<which race, when more than one is dated>", "revisit": "YYYY-MM-DD"}}. '
-                    'week, direction or both. Real dates from move_get week. '
-                    'direction: WHERE the weeks are going — the last build week in four numbers. Not a plan of sessions: '
-                    'each week\'s sessions are chosen that week, from the record and the gap in context. Python places the '
-                    'last build week (the race\'s week less the taper) and counts the build weeks left. '
-                    'sources: at least one, read THIS turn with web_search read= — what is known about training for this '
-                    'distance at their level; the log is checked. '
-                    'revisit: on their press a review check-in is set for that morning. '
-                    'Strength days are "strength", never "rest". An assessment session says in detail what it would show. '
-                    'direction: send it the turn they settle, unasked; it becomes AGREED on their press. Thinking aloud is '
-                    'not settling. It goes to them apart from any week, with its own buttons: send a week only when they '
-                    'ask for the week to change.'
+                    '"steps": [...], "detail": "a note to them, a few words"}, ...]}. Real dates from move_get week. '
+                    'The week is the only thing they press: where it is heading, and how the weeks build to the race, '
+                    'is yours to judge each week from the goal and the record, and goes in the reasoning, in words. '
+                    'There is no block, ladder or destination to agree. '
+                    'Strength days are "strength", never "rest". An assessment session says in detail what it would show.'
                 ),
             },
             "reasoning": {
@@ -317,25 +304,16 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         return "\n".join(lines)
 
     if what == "plan":
-        plan = move_service.get_plan(user_id)
-        if plan is None or not plan.plan:
-            return "No plan stored yet. Understand their goal + starting point, then build one."
-        lines = []
-        agreed = _fmt_agreed(plan.plan.get("direction"), now.astimezone(move_service.timezone).date())
-        if agreed:
-            lines.append(agreed)
         sessions = move_service.week_sessions(user_id)
-        if sessions:
-            lines.append("Stored week:")
-            lines.extend("  " + _fmt_session(s) for s in sessions)
-        return "\n".join(lines) or "Nothing agreed and no week stored."
+        if not sessions:
+            return "No week stored yet. Understand their goal + starting point, then build one."
+        return "Stored week:\n" + "\n".join("  " + _fmt_session(s) for s in sessions)
 
     if what == "athlete":
         return _fmt_athlete(move_service.athlete(user_id, live_only=False))
 
     if what == "decisions":
-        weeks, directions = move_service.decisions(user_id)
-        return _fmt_decisions(weeks, directions, move_service.timezone)
+        return _fmt_decisions(move_service.decisions(user_id), move_service.timezone)
 
     if what == "history":
         if since is not None and until is not None and until < since:
@@ -405,62 +383,8 @@ def handle_move_update(user_id: UUID, input_dict: dict, now: datetime, *, move_s
     return refused("Unknown request. Use what: plan, athlete, or workout.")
 
 
-def _destination_line(direction: dict) -> str:
-    """'Destination: 40km a week · easy runs 7.5km · hard session 8.5km · long run 19km — by w/c 18 Jan,
-    the last build week; then 3 weeks of taper to <race>'. The dates are Python's."""
-    dest = direction["destination"]
-    line = (f"Destination: {dest['week_km']:g}km a week · easy runs {dest['easy_km']:g}km · "
-            f"hard session {dest['hard_km']:g}km · long run {dest['long_km']:g}km")
-    if direction.get("by"):
-        line += f" — by w/c {date.fromisoformat(direction['by']).strftime('%-d %b')}, the last build week"
-        taper = direction.get("taper_weeks")
-        if taper is not None and direction.get("goal"):
-            line += f"; then {taper} week{'s' if int(taper) != 1 else ''} of taper to {direction['goal']}"
-    return line
-
-
-def _direction_lines(direction: dict | None) -> list[str]:
-    """The block as lines: the card, the stored message and the decisions read
-    all use these. A destination; the first shape's lines for a block agreed
-    before; a block of the retired shape is named, not read."""
-    if not direction:
-        return []
-    lines: list[str] = []
-    if direction.get("destination"):
-        lines.append(_destination_line(direction))
-        if direction.get("why"):
-            lines.append(f"Why: {direction['why']}")
-    elif direction.get("runs"):
-        lines.append("Agreed in an older shape — a plan of sessions and a long-run ladder — which is no longer read. "
-                     "Propose a destination.")
-    elif direction.get("what"):
-        lines.append(f"Direction: {direction['what']}")
-        if direction.get("why"):
-            lines.append(f"Why: {direction['why']}")
-        if direction.get("emphasis"):
-            lines.append(f"Emphasis now: {direction['emphasis']}")
-        if direction.get("reconsider"):
-            lines.append(f"Reconsider if: {direction['reconsider']}")
-    else:
-        return []
-    for cited in direction.get("sources") or []:
-        lines.append(f"Source read ({cited.get('reached') or 'reached'}): {cited.get('title') or cited['url']}"
-                     + (f" — {cited['url']}" if cited.get("title") else ""))
-    if direction.get("revisit"):
-        when = date.fromisoformat(direction["revisit"]).strftime("%a %-d %b")
-        if "review_reminder_id" not in direction:
-            lines.append(f"Look again: {when} — a review check-in is set that morning on your press")
-        elif direction.get("review_reminder_id"):
-            lines.append(f"Review check-in: {when}, morning")
-        else:
-            lines.append(f"Look again: {when} — no check-in could be set; the date alone is not a scheduled review")
-    return lines
-
-
 _BESIDE_A_WEEK = Beside(closing="The week is in the next message, with why and its buttons. "
                                 "That record is what gets stored.")
-_BESIDE_AN_AGREEMENT = Beside(closing="What we'd be agreeing is in the next message, with its buttons. "
-                                      "That record is what gets stored.")
 
 
 def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service) -> str:
@@ -472,7 +396,7 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
         except json.JSONDecodeError:
             plan = None
     if not isinstance(plan, dict):
-        return refused("A plan change needs a plan: {'week': [{'date', 'type', 'detail'}], 'direction': {...}}.")
+        return refused("A plan change needs a plan: {'week': [{'date', 'type', 'steps', 'detail'}, ...]}.")
     try:
         held = move_service.propose_plan(
             user_id, plan=plan, replace_week=bool(input_dict.get("replace_week", False)), now=now,
@@ -482,29 +406,15 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
     except Exception:
         _log.warning("move_update propose failed", exc_info=True)
         return unknown("Holding the proposal hit an error — it may or may not be held. Nothing was stored in the plan.")
-    block = next((p.plan.get("record") for p in held if p.kind == "direction" and p.plan.get("record")), None)
-    block_line = (f"On the block's card, from the record: {block}. A block set below what they have done is visible "
-                  "as one — if that is right, the why says so; if not, propose again.\n" if block else "")
-    if not any(p.kind == "week" for p in held):
-        return done(
-            "PROPOSED — NOT AGREED. Nothing is stored.\n" + block_line
-            + "Your reply IS sent this turn. The agreement follows it as its own message, built from the record, "
-            "with Store this / Change it buttons — only their press makes it agreed. Answer what they said; "
-            "don't call it settled.",
-            beside=_BESIDE_AN_AGREEMENT,
-        )
     against = next((p.plan.get("record") for p in held if p.kind == "week" and p.plan.get("record")), None)
     return done(
         "PROPOSED — NOT STORED. The stored plan is unchanged.\n"
         + (f"On the card, from the record: {against}. A week well below what they have done is visible as one — "
            "if that is right, the reasoning says why; if not, propose again.\n" if against else "")
-        + block_line
         + "Trellis sends them the week itself as the next message, built from the record, with Store this / "
         "Change it buttons — only their press stores it. Your reply IS sent beside it: answer what they said; "
         "don't restate the sessions and don't call it stored. If they want it different, propose again with the "
-        "full prescription — this one is replaced."
-        + ("\nThe direction you sent goes to them as a SEPARATE message, with its own buttons."
-           if len(held) > 1 else ""),
+        "full prescription — this one is replaced.",
         beside=_BESIDE_A_WEEK,
     )
 
@@ -516,13 +426,8 @@ def render_proposal(proposal, *, to_watch: bool = False) -> str:
     a 90-word why over a 40-word record line over the sessions was unreadable).
     `to_watch`: a watch is wired, so the card says the press sends the runs."""
     glance = proposal.plan.get("glance")
-    if proposal.kind == "direction":
-        lines = ["Proposed — not agreed yet",
-                 *((f"  {line.strip()}" if line.startswith(" ") else f"• {line}")        # a sub-line stays under its bullet
-                   for line in _direction_lines(proposal.plan.get("direction")))]
-        if glance:
-            lines += ["", f"Record: {glance}"]
-        return "\n".join([*lines, "(Your training week is not changed by this.)"])
+    if proposal.kind == "direction":                      # a block held by an older Trellis: its button only retires it
+        return "Proposed by an older Trellis — blocks are no longer agreed; the week is what you press.\n(Press either button to clear it.)"
     lines = ["Proposed — not stored yet"]
     for session in proposal.plan.get("week", []):
         day = date.fromisoformat(str(session["date"]))
@@ -627,12 +532,6 @@ class PlanDecisions:
                              + ". Ask me to push them with steps.")
             text = str(stored) + ("\n" + "\n".join(lines) if lines else "")
             return partial(text) if sent.failed else done(text)
-        if proposal.kind == "direction":
-            agreed = (self._move.get_plan(user_id).plan.get("direction") or {})
-            if agreed.get("review_reminder_id"):
-                return done(str(stored) + f"\nReview check-in set: {date.fromisoformat(agreed['revisit']).strftime('%a %-d %b')}, morning.")
-            if agreed.get("revisit"):
-                return done(str(stored) + "\nNo review check-in could be set — the date alone is not a scheduled review.")
         return stored
 
     def _remember(self, user_id: UUID, content: str) -> None:
@@ -1047,20 +946,6 @@ def _fmt_marks(marks) -> str | None:
     return "\n".join(lines)
 
 
-def _fmt_agreed(direction: dict | None, today: date) -> str | None:
-    """What they agreed to, by their press — not what was only suggested. The
-    plan read; the gap carries the destination in context."""
-    lines = _direction_lines(direction)
-    if not lines:
-        return None
-    when = direction.get("agreed_on")
-    head = "AGREED — their press" + (f", {date.fromisoformat(when).strftime('%-d %b')}" if when else "") + ":"
-    due = direction.get("revisit")
-    if due and date.fromisoformat(due) <= today:
-        lines.append("It is due to be looked at again — raise it.")
-    return head + "\n" + "\n".join("  " + line for line in lines)
-
-
 def _run_range_text(r, what: str) -> str:
     if r.count == 0:
         return f"{what}: none"
@@ -1084,41 +969,20 @@ def _days_span(first: date, last: date) -> str:
 
 
 def _fmt_gap(gap) -> str | None:
-    """Where they are and where the record says they need to be — Python's
-    count, every planning turn. The destination they pressed rides here; a
-    block of an older shape is named and not read."""
+    """Where they are, and what the record holds of where they have been —
+    Python's count, every planning turn. Where they need to be, and this
+    week's step, are the coach's to say."""
     if gap is None:
         return None
-    lines = ["Where they are, and where the record says they need to be (Python's count, from the watch):"]
+    lines = ["Where they are, and what the record holds of where they have been (Python's count, from the watch):"]
     if gap.race_title:
-        head = f"Weeks to {gap.race_title} ({gap.race_on.strftime('%-d %b %Y')}): {gap.weeks_to_race}."
-        if gap.taper_weeks is not None:
-            head += (f" Taper: {gap.taper_weeks} weeks (agreed). Build weeks left: {gap.build_weeks_left}; "
-                     f"the last build week is w/c {gap.last_build_monday.strftime('%-d %b')}.")
-        else:
-            head += " Taper: not agreed — the build weeks are counted once a destination is."
-        lines.append("  " + head)
+        lines.append(f"  Weeks to {gap.race_title} ({gap.race_on.strftime('%-d %b %Y')}): {gap.weeks_to_race}.")
     else:
         lines.append("  No dated race ahead.")
     if gap.now is not None:
         lines.append(f"  Now (the last {gap.now.weeks} whole weeks, {_days_span(gap.now.first, gap.now.last)}): {_block_point_text(gap.now)}")
     else:
         lines.append("  Now: nothing recorded yet.")
-    if gap.destination:
-        when = gap.destination.get("agreed_on")
-        lines.append("  " + _destination_line(gap.destination).replace(
-            "Destination:", "Destination (agreed, their press" + (f" {date.fromisoformat(when).strftime('%-d %b')}" if when else "") + "):", 1))
-    elif gap.legacy_block:
-        lines.append(f"  Destination: NONE. {gap.legacy_block} Propose a destination "
-                     "(move_update what=plan, direction.destination), with a source read this turn.")
-    else:
-        lines.append("  Destination: NONE YET. Propose one (move_update what=plan, direction.destination): the last "
-                     "build week in four numbers, with a source read this turn.")
-    if gap.revisit is not None:
-        if gap.revisit <= gap.today:
-            lines.append("  It is due to be looked at again — raise it.")
-        else:
-            lines.append(f"  Look again: {gap.revisit.strftime('%a %-d %b')}.")
     if gap.reference_title:
         lines.append(f"  Last race: {gap.reference_title}, {gap.reference_on.strftime('%-d %b %Y')}"
                      + (f" — {gap.reference_notes}" if gap.reference_notes else ""))
@@ -1128,7 +992,7 @@ def _fmt_gap(gap) -> str | None:
         if gap.reference_peak is not None:
             lines.append(f"    Peak week (w/c {gap.reference_peak.first.strftime('%-d %b %Y')}, {gap.reference_peak_weeks_out} weeks out): "
                          f"{_block_point_text(gap.reference_peak)}")
-    lines.append("  A week is a step from now toward the destination, or says why it isn't.")
+    lines.append("  Where they need to be by the race, and the step this week, are yours to say.")
     return "\n".join(lines)
 
 
@@ -1145,17 +1009,10 @@ def _fmt_entry(entry, *, with_id: bool) -> str:
     return line
 
 
-def _fmt_decisions(weeks: list, directions: list, tz) -> str:
-    """What they pressed Store on. The sessions, not the reasoning written
+def _fmt_decisions(weeks: list, tz) -> str:
+    """The weeks they pressed Store on. The sessions, not the reasoning written
     beside them: the coach's old notes were what it copied (22 Nov 2026)."""
-    lines = ["Agreed directions (their press), newest first:"]
-    if not directions:
-        lines.append("  none yet")
-    for p in directions:
-        when = (p.resolved_at or p.created_at).astimezone(tz).strftime("%-d %b")
-        lines.append(f"  agreed {when}:")
-        lines.extend("    " + line for line in _direction_lines(p.plan.get("direction")))
-    lines.append("Agreed weeks (their press), newest first:")
+    lines = ["Agreed weeks (their press), newest first:"]
     if not weeks:
         lines.append("  none yet")
     for p in weeks:
@@ -1363,7 +1220,7 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
             _log.warning("training_context: goals load failed", exc_info=True)
 
         # The gap: where they are, where the record says they need to be, and
-        # the destination they pressed — Python's, recomputed every turn. The
+        # their last build — Python's, recomputed every turn. The
         # coach's own notes (the stored week's why, its assessment, the bodies
         # of its unanswered proposals) no longer ride the turn: they were what
         # it copied (22 Nov 2026).
@@ -1395,9 +1252,10 @@ def move_context_loader(move_service, goal_reader) -> ContextLoader:
         # they haven't answered is shown until they do.
         try:
             for waiting in move_service.open_proposals(user_id):
-                what = "a direction (NOT AGREED)" if waiting.kind == "direction" else "a week (NOT STORED)"
+                if waiting.kind != "week":               # a block held by an older Trellis: its button only retires it
+                    continue
                 parts.append(
-                    f"You proposed {what} on {waiting.created_at.astimezone(move_service.timezone).strftime('%a %-d %b %H:%M')}; "
+                    f"You proposed a week (NOT STORED) on {waiting.created_at.astimezone(move_service.timezone).strftime('%a %-d %b %H:%M')}; "
                     "it is with them, with Store this / Change it buttons, not answered yet. Only their press stores it. "
                     "If they want it different, propose again — the new one replaces it."
                 )
@@ -1442,22 +1300,12 @@ def move_snapshot(move_service) -> ContextLoader:
             _log.warning("move_snapshot session failed", exc_info=True)
         try:
             for waiting in move_service.open_proposals(user_id):
-                what = "an agreement" if waiting.kind == "direction" else "a week"
-                lines.append(f"Training: {what} you proposed is waiting for their answer.")
+                if waiting.kind == "week":
+                    lines.append("Training: a week you proposed is waiting for their answer.")
         except Exception:
             _log.warning("move_snapshot proposal failed", exc_info=True)
-        # Whatever the message is about: what they agreed, and words still waiting.
+        # Whatever the message is about: words still waiting for their activity.
         try:
-            plan = move_service.get_plan(user_id)
-            agreed = (plan.plan.get("direction") if plan and plan.plan else None) or {}
-            if agreed.get("destination"):
-                dest, by = agreed["destination"], agreed.get("by")
-                lines.append(f"Training destination, agreed with them: {dest['week_km']:g}km a week, long run {dest['long_km']:g}km"
-                             + (f" by w/c {date.fromisoformat(by).strftime('%-d %b')}" if by else ""))
-            elif agreed.get("what"):
-                due = agreed.get("revisit")
-                lines.append(f"Training, agreed with them: {agreed['what']}"
-                             + (f" (look again {date.fromisoformat(due).strftime('%-d %b')})" if due else ""))
             waiting = len(move_service.held_words(user_id))
             if waiting:
                 lines.append(f"Training: their words on {waiting} workout{'s' if waiting != 1 else ''} await the activity.")

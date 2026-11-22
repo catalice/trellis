@@ -127,48 +127,25 @@ class TestProposalsMadeBeforeTheyHadKinds:
             def list_training_goals(self, uid): return []
         return MoveService(PostgresMoveRepository(database, ZoneInfo("UTC")), Goals(), ZoneInfo("UTC"))
 
-    def test_an_agreement_waiting_is_still_an_agreement_under_the_same_button(self, before_kinds):
-        from datetime import datetime, timezone
-        from trellis.domain_move_tool import render_proposal
-        user = _user(before_kinds)
-        ref = self._plant(before_kinds, user, {"week": [], "direction": self.OLD})
-        move = self._upgrade(before_kinds)
-        (waiting,) = move.open_proposals(user)
-        assert (waiting.id, waiting.kind) == (ref, "direction")
-        assert "Direction: easier running" in render_proposal(waiting)            # the card shows what it stores
-        move.approve_proposal(user, ref, goal_id=None, now=datetime(2026, 3, 9, tzinfo=timezone.utc))
-        assert move.get_plan(user).plan["direction"]["what"] == "easier running"
-
-    def test_a_week_and_an_agreement_waiting_are_put_again_as_two_and_the_old_button_is_retired(self, before_kinds):
+    def test_an_agreement_waiting_from_before_is_offered_once_more_only_to_be_cleared(self, before_kinds):
+        """The upgrade of 034 split an old record into a week and an agreement.
+        Since 22 Nov 2026 there is nothing to agree but the week: the agreement's
+        card says so, and its button only retires it; the week still stores."""
         from datetime import datetime, timezone
         from trellis.domain_move_service import ProposalNotOpen
-        from trellis.domain_move_tool import PlanDecisions
+        from trellis.domain_move_tool import render_proposal
         user = _user(before_kinds)
-        old = self._plant(before_kinds, user, {"arc": "building", "week": self.WEEK, "direction": self.OLD})
+        self._plant(before_kinds, user, {"arc": "building", "week": self.WEEK, "direction": self.OLD})
         move = self._upgrade(before_kinds)
-        assert move.proposal_status(user, old) == "superseded"
-        with pytest.raises(ProposalNotOpen):
-            move.approve_proposal(user, old, goal_id=None, now=datetime(2026, 3, 9, tzinfo=timezone.utc))
         week, agreement = sorted(move.open_proposals(user), key=lambda p: p.kind, reverse=True)
         assert (week.kind, week.plan) == ("week", {"arc": "building", "week": self.WEEK})
-        assert (agreement.kind, agreement.plan) == ("direction", {"direction": self.OLD})
-        assert len(PlanDecisions(move).waiting(user)) == 2                        # each goes out again, as its own card
-
-    def test_an_old_week_cannot_overwrite_an_agreement_approved_since(self, before_kinds):
-        from datetime import datetime, timezone
-        user = _user(before_kinds)
-        self._plant(before_kinds, user, {"week": self.WEEK, "direction": self.OLD})
-        move = self._upgrade(before_kinds)
+        assert "blocks are no longer agreed" in render_proposal(agreement)
         now = datetime(2026, 3, 9, tzinfo=timezone.utc)
-        from harness import assessed
-        assessed(move, user, now)
-        (newer,) = move.propose_plan(user, plan={"direction": {"what": "back to the full plan"}},
-                                     replace_week=False, now=now)
-        move.approve_proposal(user, newer.id, goal_id=None, now=now)
-        (week,) = [p for p in move.open_proposals(user) if p.kind == "week"]
+        with pytest.raises(ProposalNotOpen):
+            move.approve_proposal(user, agreement.id, goal_id=None, now=now)
         move.approve_proposal(user, week.id, goal_id=None, now=now)
         stored = move.get_plan(user).plan
-        assert stored["direction"]["what"] == "back to the full plan" and stored["week"] == self.WEEK
+        assert stored["week"] == self.WEEK and "direction" not in stored
 
     def test_what_was_already_answered_is_left_as_it_was(self, before_kinds):
         user = _user(before_kinds)

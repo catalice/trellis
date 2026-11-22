@@ -185,20 +185,15 @@ class BlockPoint:
 
 @dataclass(frozen=True)
 class Gap:
-    """Where they are and where the record says they need to be, computed
-    every planning turn and never stored (22 Nov 2026: the coach copied its
-    own notes; what it was never given was the distance left to cover)."""
+    """Where they are, and what the record holds of where they have been —
+    computed every planning turn and never stored (22 Nov 2026: the coach
+    copied its own notes; what it had never been shown was its last build).
+    Where they need to be, and this week's step, are the coach's to say."""
     today: date
     race_title: str | None
     race_on: date | None
     weeks_to_race: int | None
-    taper_weeks: int | None            # from the agreed destination
-    build_weeks_left: int | None       # weeks to the race less the taper
-    last_build_monday: date | None
     now: BlockPoint | None
-    destination: dict | None           # the agreed direction's destination, with agreed_on and by
-    legacy_block: str | None           # a block agreed in an older shape: named, not read
-    revisit: date | None = None        # the agreement's look-again date, whatever its shape
     reference_title: str | None = None # the last race on record, if any
     reference_on: date | None = None
     reference_notes: str | None = None

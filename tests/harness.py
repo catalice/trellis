@@ -219,18 +219,6 @@ def run(scenario: Scenario, model=None, system_base: str | None = None, read_onl
 
 # --- a coach that has done its homework ---------------------------------------------
 
-def read_source(database, user, url: str, at, *, status: str = "succeeded",
-                summary: str = "SOURCE TEXT — FULL TEXT — Half marathon training — {url}") -> None:
-    """A web_search read on the action log, as the oracle would have left it:
-    what a destination's cited source is checked against."""
-    from trellis.core_actions import PostgresActionLog, Status
-    log = PostgresActionLog(database, user)
-    handle = log.begin("web_search", {"read": url})
-    with database.connect() as conn, conn.cursor() as cur:
-        cur.execute("UPDATE action_log SET started_at = %s WHERE id = %s", (at, handle.id))
-    log.finish(handle, Status.SUCCEEDED if status == "succeeded" else Status.FAILED, summary.format(url=url))
-
-
 def assessed(move, user, now, **_ignored):
     """One said entry on the athlete record, for tests about what comes after.
     (It once also kept an assessment; the assessment was retired 22 Nov 2026 —

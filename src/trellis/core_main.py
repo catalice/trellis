@@ -334,7 +334,6 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
         garmin_sync=garmin_sync,
         health_repo=health_reader,
         projection=vault,
-        reminders=reminder_service,
     )
 
     # --- Registry ---

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
@@ -100,9 +100,7 @@ class NoSuchWorkout(LookupError):
 
 
 _TOPIC_WORDS = 6         # an entry's label, when none is given: its own first words
-_DECISIONS_SHOWN = 6     # agreed weeks, agreed directions, reviews — each
-_SOURCE_READ_WITHIN = timedelta(minutes=30)   # a source cited on a direction was read this recently
-_REVIEW_HOUR = 9         # a review check-in wakes at this hour, their clock
+_DECISIONS_SHOWN = 6     # agreed weeks shown by move_get decisions
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
 _RUN_TYPES = ("easy", "long", "intervals", "tempo", "hills", "fartlek", "progression", "recovery", "assessment")
 # What kind of run a session was, for the gap: the planned type first, else words in the watch's name.
@@ -120,7 +118,6 @@ _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
 _RECENT_DAYS = 28        # the stretch read when no days are named
 _WEEKS_OF_BACKGROUND = 8      # whole weeks before this one that ride the coach's context — at least
-_WEEKS_OF_BACKGROUND_CAP = 16 # ...and at most, however old the block (docs/COACHING.md: the block so far, or a cap)
 _DAYS_OF_BACKGROUND = 14 # days shown one by one, planned beside done
 _MONTHS_OF_BACKGROUND = 12
 _PACED = ("run", "walk", "hik")   # the sports spoken of in minutes per km
@@ -129,26 +126,10 @@ _MOVING = {"run": "running", "walk": "walking", "stand": "standing"}
 _PHASES = {"warmup": "warmup", "work": "work", "recovery": "rest/recovery", "cooldown": "cooldown"}
 
 
-def existing_direction(plan: TrainingPlan | None) -> dict | None:
-    return (plan.plan.get("direction") if plan and plan.plan else None) or None
-
-
-def _direction_label(direction: dict) -> str:
-    """A direction in a few words, for a reminder's label."""
-    dest = direction.get("destination")
-    if dest:
-        by = direction.get("by")
-        return (f"{dest['week_km']:g}km a week, long run {dest['long_km']:g}km"
-                + (f", by w/c {date.fromisoformat(by).strftime('%-d %b')}" if by else ""))
-    return str(direction.get("what") or "")
-
-
 def _of_its_kind(proposal: PlanProposal) -> dict:
-    """What a press on this proposal may store: a direction stores the
-    direction alone; a week stores no direction — and nothing its card
-    did not show."""
-    if proposal.kind == "direction":
-        return {"direction": proposal.plan.get("direction")}
+    """What a press on this proposal may store: the week — and nothing its card
+    did not show. A `direction` key a record happens to hold is not stored:
+    there are no blocks to agree (22 Nov 2026)."""
     return {k: v for k, v in proposal.plan.items() if k != "direction"}
 
 
@@ -157,109 +138,6 @@ def _text(text: Any) -> str | None:
     the coach's; only always-loaded slots are shaped by Python."""
     cleaned = str(text or "").strip()
     return cleaned or None
-
-
-_DESTINATION = ("week_km", "easy_km", "hard_km", "long_km")   # the last build week in four numbers (22 Nov 2026)
-
-
-def _destination(raw: Any) -> dict:
-    """The last build week in four numbers, each a positive km figure."""
-    if not isinstance(raw, dict):
-        raise MalformedProposal('destination is {"week_km": .., "easy_km": .., "hard_km": .., "long_km": ..} — the last '
-                                "build week in four numbers: the week's km, one easy run, the hard session, the long run")
-    held = {}
-    for key in _DESTINATION:
-        try:
-            value = float(raw.get(key))
-        except (TypeError, ValueError):
-            raise MalformedProposal(f"destination needs {key} as a number of km")
-        if value <= 0:
-            raise MalformedProposal(f"destination {key} must be above zero")
-        held[key] = value
-    return held
-
-
-def _taper_weeks(raw: Any) -> int:
-    if raw in (None, ""):
-        raise MalformedProposal("a destination needs taper_weeks: how many weeks before the race the build ends (0 for none)")
-    try:
-        weeks = int(raw)
-    except (TypeError, ValueError):
-        raise MalformedProposal("taper_weeks needs a whole number of weeks")
-    if weeks < 0:
-        raise MalformedProposal("taper_weeks cannot be negative")
-    return weeks
-
-
-def _sources(raw: Any) -> list[dict] | None:
-    if raw in (None, "", []):
-        return None
-    if not isinstance(raw, list) or not all(isinstance(x, (str, dict)) for x in raw):
-        raise MalformedProposal('sources is a list: [{"url": ..., "title": ...}, ...]')
-    held = []
-    for x in raw:
-        entry = {"url": str(x.get("url") if isinstance(x, dict) else x).strip(),
-                 "title": str(x.get("title") or "").strip() if isinstance(x, dict) else ""}
-        if isinstance(x, dict) and x.get("reached"):
-            entry["reached"] = str(x["reached"])          # the log's word, kept when a held direction is re-read
-        held.append(entry)
-    if any(not x["url"] for x in held):
-        raise MalformedProposal("every source needs its url")
-    return held
-
-
-_LEGACY = ("what", "why", "emphasis", "reconsider")     # the first shape: a line and why; still read, no longer asked for
-_RETIRED = ("runs", "quality", "arc", "progression", "taper_note", "other_training", "eases_when")   # the block of sessions and a ladder, 18 Oct – 22 Nov 2026
-_PLACED = ("goal", "by", "race_on")                     # Python's, on a held destination; kept when it is re-read
-
-
-def _direction(raw: Any) -> dict | None:
-    """The block is a DESTINATION: the last build week in four numbers, how many
-    weeks of taper follow it, why it fits them, and the sources it rests on —
-    read this turn (22 Nov 2026). Not a plan of sessions: the block that
-    scripted thirteen hard sessions and a long-run ladder was read off week by
-    week, and the easy runs it said nothing about were copied from the week
-    before for six weeks. Sessions are chosen each week from the record; the
-    destination says where the weeks are going. The first shape (what / why /
-    emphasis / reconsider) is still read, for blocks agreed before. None: none
-    was sent. MalformedProposal: one was, and can't be held."""
-    if raw in (None, "", {}):
-        return None
-    if not isinstance(raw, dict):
-        raise MalformedProposal('a direction is an object: {"destination": {"week_km": .., "easy_km": .., "hard_km": .., '
-                                '"long_km": ..}, "taper_weeks": .., "why": ..., "sources": [...], "revisit": "YYYY-MM-DD"}')
-    held: dict = {"revisit": None}
-    if raw.get("destination") not in (None, "", {}):
-        held["destination"] = _destination(raw["destination"])
-        held["taper_weeks"] = _taper_weeks(raw.get("taper_weeks"))
-        held["why"] = _text(raw.get("why"))
-        if held["why"] is None:
-            raise MalformedProposal('a destination needs "why": why that last build week fits them and the race — a line or two')
-        held["sources"] = _sources(raw.get("sources"))
-        if not held["sources"]:
-            raise MalformedProposal("a destination rests on something read: web_search read= a source on training for "
-                                    "this distance this turn, then cite it in sources")
-        for key in _PLACED:
-            if raw.get(key) not in (None, ""):
-                held[key] = str(raw[key]).strip()
-    elif any(str(raw.get(key) or "").strip() for key in _RETIRED):
-        raise MalformedProposal('the block is a destination, not a plan of sessions: send {"destination": {"week_km", '
-                                '"easy_km", "hard_km", "long_km"}, "taper_weeks", "why", "sources"}. There is no long-run '
-                                "ladder, quality list or runs line — sessions are chosen each week from the record")
-    elif str(raw.get("what") or "").strip():
-        for key in _LEGACY:
-            held[key] = str(raw.get(key) or "").strip() or None
-        cited = _sources(raw.get("sources"))
-        if cited is not None:
-            held["sources"] = cited
-    else:
-        raise MalformedProposal('a direction needs "destination": the last build week in four numbers')
-    if raw.get("revisit"):
-        try:
-            held["revisit"] = date.fromisoformat(str(raw["revisit"])).isoformat()
-        except ValueError:
-            raise MalformedProposal(f"revisit needs a real date (YYYY-MM-DD): {raw['revisit']!r}")
-    return held
 
 
 def _sport_is(name: str | None, sport: str) -> bool:
@@ -363,7 +241,6 @@ class MoveService:
         garmin_sync: GarminSyncPort | None = None,
         health_repo=None,  # stored activity details (fetch-through cache)
         projection=None,   # vault view with .plan_changed(user_id); best-effort
-        reminders=None,    # the check-in machinery: .set(user_id, label, remind_at, kind=, now=) / .cancel(id)
     ) -> None:
         self._repo = repo
         self._goals = goals
@@ -373,7 +250,6 @@ class MoveService:
         self._garmin_sync = garmin_sync
         self._health = health_repo
         self._projection = projection
-        self._reminders = reminders
 
     @property
     def timezone(self) -> tzinfo:
@@ -414,43 +290,11 @@ class MoveService:
                                         weeks=days // 7 if days >= 0 else -((-days) // 7), extra_days=abs(days) % 7))
         return found
 
-    def _race_for(self, user_id: UUID, named: str | None, *, now: datetime) -> TimeToGoal:
-        """The dated race a destination is for: the one named (a few words of its
-        title), or the only dated goal ahead. None ahead, or several and none
-        named: refused by name — a destination without a race date has no last
-        build week."""
-        ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
-        if not ahead:
-            raise MalformedProposal("a destination is for a dated race, and no dated goal is ahead — give the goal its date first")
-        if named:
-            matches = [t for t in ahead if named.lower() in t.title.lower() or t.title.lower() in named.lower()]
-            if len(matches) == 1:
-                return matches[0]
-            if matches:
-                raise MalformedProposal(f"{named!r} fits {len(matches)} dated goals: " + "; ".join(t.title for t in matches))
-        if len(ahead) == 1:
-            return ahead[0]                            # a name that fits none describes the only goal there is
-        raise MalformedProposal("which race? " + "; ".join(f"{t.title} ({t.weeks}w)" for t in ahead) + " — name it in goal")
-
-    def _place_destination(self, user_id: UUID, direction: dict, *, now: datetime) -> dict:
-        """Where the last build week falls: the race's week less the taper.
-        Python's dates, on the held direction."""
-        race = self._race_for(user_id, direction.get("goal"), now=now)
-        today = now.astimezone(self._tz).date()
-        race_monday = race.on - timedelta(days=race.on.weekday())
-        by = race_monday - timedelta(weeks=int(direction["taper_weeks"]))
-        if by < today - timedelta(days=today.weekday()):
-            raise MalformedProposal(f"a {direction['taper_weeks']}-week taper before {race.title} ({race.on.isoformat()}) "
-                                    "leaves no build week ahead — fewer taper weeks, or this is the taper")
-        return {"goal": race.title, "by": by.isoformat(), "race_on": race.on.isoformat()}
-
     def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime,
                      reasoning: str | None = None) -> list[PlanProposal]:
         """Held exactly as it will be stored. Storing merges BY DATE, so two
         entries on one date would show as two and save as one — refused here,
         as is any entry without a real date (it used to be dropped silently).
-        A week and a direction are held SEPARATELY, each with its own answer:
-        approving an approach never approves a schedule with it.
         A week needs its reasoning: it is on the card they press under. Nothing
         checks the reasoning against the sessions — the sessions are the
         prescription; the reasoning is why."""
@@ -475,25 +319,11 @@ class MoveService:
                     build_garmin_workout({"name": str(session.get("type") or "run"), "steps": steps})
                 except WorkoutSpecError as problem:
                     raise MalformedProposal(f"{day} {session.get('type')}: the steps can't go on the watch — {problem}")
-        direction = _direction(plan.get("direction"))
-        if not seen and direction is None:
-            raise MalformedProposal("no dated days and no direction")
-        if direction is not None:
-            # A source cited on a strategy was READ this turn, or it is not cited:
-            # the action log is the witness.
-            for cited in direction.get("sources") or []:
-                reached = self._repo.source_reached(user_id, cited["url"], since=now - _SOURCE_READ_WITHIN)
-                if reached is None:
-                    raise MalformedProposal(
-                        f"source {cited['url']} was not read this turn (web_search read= returned its text) — only "
-                        "what was read is cited; drop it or read it")
-                cited["reached"] = reached                       # the log's word on how much, not the model's
-            if direction.get("destination"):
-                # The last build week is Python's date: the race's week less the taper.
-                direction.update(self._place_destination(user_id, direction, now=now))
-        if not seen and replace_week:
-            raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
-                                    "session. Send it without replace_week, or send the week you mean")
+        if plan.get("direction") not in (None, "", {}):
+            raise MalformedProposal("there is no block to agree — the week is what they press (22 Nov 2026). Where it "
+                                    "is heading belongs in the reasoning, in words")
+        if not seen:
+            raise MalformedProposal("no dated days")
         rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning", "record", "glance")}
         made = []
         if seen:
@@ -507,17 +337,6 @@ class MoveService:
                 plan={**rest, "week": sorted(week, key=lambda s: str(s["date"])),
                       **({"record": record} if record else {}), **({"glance": glance} if glance else {})},
                 replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
-            )))
-        if direction is not None:
-            # A direction card shows the direction — and the record it is set
-            # against, so a soft block is visible as one. The press stores the
-            # direction alone (_of_its_kind); the record line is the card's.
-            record = self.block_against_record(user_id, direction, now=now)
-            glance = self.record_glance(user_id, now=now)
-            made.append(self._repo.save_proposal(PlanProposal(
-                id=uuid4(), user_id=user_id,
-                plan={"direction": direction, **({"record": record} if record else {}), **({"glance": glance} if glance else {})},
-                replace_week=False, status="open", created_at=now, kind="direction",
             )))
         return made
 
@@ -542,67 +361,26 @@ class MoveService:
             raise NoSuchProposal(str(proposal_id))
         if proposal.status != "open":
             raise ProposalNotOpen(proposal.status)
+        if proposal.kind == "direction":
+            # A block held from before 22 Nov 2026: blocks are no longer agreed. Its button retires.
+            self._repo.resolve_proposal(proposal.id, "withdrawn", now)
+            raise ProposalNotOpen("a block from an older Trellis — blocks are no longer agreed, the week is what you press")
         today = now.astimezone(self._tz).date()
         week = proposal.plan.get("week") or []
         if week and all(date.fromisoformat(str(s["date"])) < today for s in week):
             self._repo.resolve_proposal(proposal.id, "withdrawn", now)
             raise ProposalNotOpen("out of date — every day in it has passed")
-        # What a press stores is what its card showed: a direction card shows the
-        # direction; a week card shows the sessions and the reasoning on it.
+        # What a press stores is what its card showed: the sessions and the reasoning on it.
         agreed = _of_its_kind(proposal)
         agreed.pop("reasoning", None)
         if proposal.kind == "week" and proposal.reasoning:
             agreed["reasoning"] = proposal.reasoning
         record = self._merged(user_id, plan=agreed, baseline=None, goal_id=goal_id,
                               replace_week=proposal.replace_week, agreed_on=today)
-        previous = existing_direction(self._repo.get(user_id))
-        if proposal.kind == "direction":
-            # The old check-in is carried until the store has committed: a failed
-            # write leaves the old strategy AND its review as they were.
-            record = TrainingPlan(user_id=record.user_id, goal_id=record.goal_id, baseline=record.baseline,
-                                  plan={**record.plan, "direction": {**record.plan["direction"],
-                                                                     "review_reminder_id": (previous or {}).get("review_reminder_id")}},
-                                  updated_at=record.updated_at)
         if not self._repo.store_agreed(proposal.id, record, now):      # one transaction; one press wins
             raise ProposalNotOpen("no longer open")
-        if proposal.kind == "direction":
-            record = self._reschedule_review(user_id, record, previous=previous, now=now)
         self._project_plan(user_id)
         return proposal, record
-
-    def _reschedule_review(self, user_id: UUID, record: TrainingPlan, *, previous: dict | None,
-                           now: datetime) -> TrainingPlan:
-        """An agreed revisit date is a scheduled review, not a line on a card:
-        a check-in on that morning, through the reminder machinery they already
-        use. Runs AFTER the direction is stored. The old check-in is cancelled
-        and the new one set, and the stored direction is told its id; if any of
-        that fails, the direction is left knowing no check-in — the record then
-        says none could be set, never that one was. No reminder machinery wired
-        (tests, a bare service): nothing is scheduled, and the record says so."""
-        direction = dict(record.plan.get("direction") or {})
-        old_id = (previous or {}).get("review_reminder_id")
-        new_id = None
-        try:
-            if old_id and self._reminders is not None:
-                self._reminders.cancel(UUID(str(old_id)))
-            if direction.get("revisit") and self._reminders is not None:
-                when = datetime.combine(date.fromisoformat(direction["revisit"]), time(hour=_REVIEW_HOUR), tzinfo=self._tz)
-                if when > now:
-                    new_id = str(self._reminders.set(
-                        user_id, f"Review the training direction: {_direction_label(direction)}".rstrip(': '),
-                        when, kind="check_in", now=now).id)
-        except Exception:
-            _log.warning("the review check-in could not be rescheduled", exc_info=True)
-            new_id = None
-        direction["review_reminder_id"] = new_id
-        updated = TrainingPlan(user_id=record.user_id, goal_id=record.goal_id, baseline=record.baseline,
-                               plan={**record.plan, "direction": direction}, updated_at=record.updated_at)
-        try:
-            self._repo.upsert(updated)
-        except Exception:
-            _log.warning("the stored direction could not be told its check-in", exc_info=True)
-            return record
-        return updated
 
     def proposal_status(self, user_id: UUID, proposal_id: UUID) -> str | None:
         proposal = self._repo.get_proposal(user_id, proposal_id)
@@ -624,10 +402,6 @@ class MoveService:
                 merged["arc"] = plan["arc"]
             if plan.get("reasoning"):
                 merged["reasoning"] = str(plan["reasoning"])
-            direction = _direction(plan.get("direction"))
-            if direction is not None:
-                # A new direction replaces the old one. The day is their press.
-                merged["direction"] = {**direction, "agreed_on": agreed_on.isoformat() if agreed_on else None}
             incoming = plan.get("week")
             if isinstance(incoming, list) and (incoming or replace_week):
                 incoming = [s for s in incoming if isinstance(s, dict) and s.get("date")]
@@ -740,13 +514,9 @@ class MoveService:
     # every turn as if current. The gap below says the same things from the
     # record, recomputed each turn. A stored one is left in the row, unread.)
 
-    def decisions(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> tuple[list[PlanProposal], list[PlanProposal]]:
-        """What they agreed: weeks with their reasoning, directions — newest
-        first, each to a limit."""
-        agreed = self._repo.agreed_proposals(user_id, limit=limit * 2)
-        weeks = [p for p in agreed if p.kind == "week"][:limit]
-        directions = [p for p in agreed if p.kind == "direction"][:limit]
-        return weeks, directions
+    def decisions(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> list[PlanProposal]:
+        """The weeks they pressed Store on, newest first, to a limit."""
+        return [p for p in self._repo.agreed_proposals(user_id, limit=limit * 2) if p.kind == "week"][:limit]
 
     # -- completed runs (the coach plans the next from the last) ---------------
 
@@ -811,45 +581,16 @@ class MoveService:
             days_cover=days_cover,
         )
 
-    def _block_agreed(self, user_id: UUID) -> date | None:
-        """The day the current block was agreed, by their press — or None."""
-        agreed = existing_direction(self._repo.get(user_id)) or {}
-        try:
-            return date.fromisoformat(str(agreed.get("agreed_on"))) if agreed.get("agreed_on") else None
-        except ValueError:
-            return None
-
     def _weeks_window(self, user_id: UUID, monday: date) -> tuple[date, str]:
-        """How far back the weeks in context reach: at least the last
-        _WEEKS_OF_BACKGROUND whole weeks; back to the Monday the block was
-        agreed when that is further, cut at _WEEKS_OF_BACKGROUND_CAP. Python
-        decides, so a wake-up never reads a week and calls it the story."""
-        return self._reach(user_id, monday, monday - timedelta(weeks=_WEEKS_OF_BACKGROUND),
-                           f"the last {_WEEKS_OF_BACKGROUND} whole weeks")
+        """How far back the weeks in context reach: the last _WEEKS_OF_BACKGROUND
+        whole weeks. Python decides, so a wake-up never reads a week and calls it
+        the story."""
+        return monday - timedelta(weeks=_WEEKS_OF_BACKGROUND), f"the last {_WEEKS_OF_BACKGROUND} whole weeks"
 
     def _days_window(self, user_id: UUID, today: date) -> tuple[date, str]:
-        """How far back the days in context reach, planned beside done: at least
-        the last _DAYS_OF_BACKGROUND days; back to the Monday the block was agreed
-        when that is further, cut at the same cap as the weeks. A week is built
-        from the block's sessions, not its totals (15 Nov 2026: the coach saw
-        three weeks of kilometres and a fortnight of sessions, and proposed
-        intervals without knowing what the last four had been)."""
-        monday = today - timedelta(days=today.weekday())
-        return self._reach(user_id, monday, today - timedelta(days=_DAYS_OF_BACKGROUND - 1),
-                           f"the last {_DAYS_OF_BACKGROUND} days")
-
-    def _reach(self, user_id: UUID, monday: date, at_least: date, cover: str) -> tuple[date, str]:
-        """The common rule: `at_least`, or the block's first Monday when that is
-        further back, never more than _WEEKS_OF_BACKGROUND_CAP weeks before this one."""
-        agreed_on = self._block_agreed(user_id)
-        if agreed_on is not None:
-            block_monday = agreed_on - timedelta(days=agreed_on.weekday())
-            floor = monday - timedelta(weeks=_WEEKS_OF_BACKGROUND_CAP)
-            if block_monday < at_least:
-                at_least = max(block_monday, floor)
-                cover = (f"the block since it was agreed, {agreed_on.strftime('%-d %b')}"
-                         + (f" — cut at {_WEEKS_OF_BACKGROUND_CAP} weeks" if block_monday < floor else ""))
-        return at_least, cover
+        """How far back the days in context reach, planned beside done: the last
+        _DAYS_OF_BACKGROUND days. A week is built from sessions, not totals."""
+        return today - timedelta(days=_DAYS_OF_BACKGROUND - 1), f"the last {_DAYS_OF_BACKGROUND} days"
 
     def week_against_record(self, user_id: UUID, week: list, *, now: datetime) -> str | None:
         """One line of Python's facts under a proposed week: how many runs it
@@ -860,25 +601,6 @@ class MoveService:
             return None
         runs = sum(1 for s in week if isinstance(s, dict) and str(s.get("type", "")).lower() in _RUN_TYPES)
         return "; ".join([f"this week {runs} run{'s' if runs != 1 else ''}", *self._marks_parts(marks)])
-
-    def block_against_record(self, user_id: UUID, direction: dict, *, now: datetime) -> str | None:
-        """The same facts under a proposed block: the destination it names,
-        beside the longest run, the biggest week, the biggest month and the
-        last four weeks on record. The block was where a soft peak hid (15 Oct
-        2026: 19km proposed over a 20km record, three runs over a four-run
-        habit) — the week carried the marks, the block did not. None when
-        there is no record."""
-        marks = self.marks(user_id, now=now)
-        if marks is None or marks.longest is None:
-            return None
-        dest = (direction or {}).get("destination") or {}
-        peak = (f"destination week {dest['week_km']:g}km, long run {dest['long_km']:g}km" if dest
-                else "no destination named")
-        parts = [peak, *self._marks_parts(marks)]
-        month = self._biggest_month(user_id, now=now)
-        if month is not None:
-            parts.insert(3, f"biggest month {month[1]:g}km ({month[0]})")
-        return "; ".join(parts)
 
     def record_glance(self, user_id: UUID, *, now: datetime) -> str | None:
         """The record at a glance, for the CARD: one short line a person reads
@@ -912,11 +634,11 @@ class MoveService:
             parts.append(f"longest lately {marks.longest_recent.distance_km:g}km")
         return parts
 
-    # -- the gap: where they are, where the record says they need to be -----------
+    # -- the gap: where they are, and what the record holds of where they have been --
     # Computed every planning turn from the watch and the goals, never stored
     # (22 Nov 2026). The coach had always been told WHEN the race was; it had
-    # never been told where the weeks were going, or where its last build was
-    # at the same point — so it copied the week before.
+    # never been shown its last build at the same point — so it copied the week
+    # before. Where they need to be, and this week's step, are the coach's to say.
 
     def gap(self, user_id: UUID, *, now: datetime) -> Gap | None:
         today = now.astimezone(self._tz).date()
@@ -924,43 +646,15 @@ class MoveService:
         # "Now" is the last whole weeks. On a Sunday the week just run is one of them:
         # the planning turn happens on Sunday night, and that week is its evidence.
         end = monday + timedelta(days=7) if today.weekday() == 6 else monday
-        direction = existing_direction(self._repo.get(user_id)) or {}
-        destination = dict(direction) if direction.get("destination") else None
-        legacy = None
-        when = direction.get("agreed_on")
-        pressed = f"their press, {date.fromisoformat(when).strftime('%-d %b')}" if when else "their press"
-        if destination is None and direction.get("runs"):
-            legacy = (f"A block agreed ({pressed}) in an older shape — a plan of sessions and a long-run ladder — "
-                      "is on record and is not read.")
-        elif destination is None and direction.get("what"):
-            legacy = (f"Agreed instead ({pressed}): {direction['what']}"
-                      + (f" — why: {direction['why']}" if direction.get("why") else "") + ".")
-        revisit = None
-        if direction.get("revisit"):
-            try:
-                revisit = date.fromisoformat(str(direction["revisit"]))
-            except ValueError:
-                revisit = None
         ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
-        race = None
-        if destination is not None and destination.get("goal"):
-            race = next((t for t in ahead if t.title == destination["goal"]), None)
-        if race is None and ahead:
-            race = min(ahead, key=lambda t: t.days)
-        taper = int(destination["taper_weeks"]) if destination is not None else None
-        build_left = last_build = None
-        if race is not None and taper is not None:
-            build_left = max(race.weeks - taper, 0)
-            last_build = race.on - timedelta(days=race.on.weekday()) - timedelta(weeks=taper)
+        race = min(ahead, key=lambda t: t.days) if ahead else None
         planned = self._planned_types(user_id)
         begins = self._repo.first_workout_day(user_id)
         now_point = None
         if begins is not None:
             now_point = self._block_point(user_id, end - timedelta(weeks=_GAP_WEEKS), end - timedelta(days=1), planned)
         made = Gap(today=today, race_title=race.title if race else None, race_on=race.on if race else None,
-                   weeks_to_race=race.weeks if race else None, taper_weeks=taper, build_weeks_left=build_left,
-                   last_build_monday=last_build, now=now_point, destination=destination, legacy_block=legacy,
-                   revisit=revisit)
+                   weeks_to_race=race.weeks if race else None, now=now_point)
         reference = self._last_race(user_id, before=today)
         if reference is None or begins is None:
             return made

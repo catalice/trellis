@@ -52,19 +52,15 @@ around a hole already filled.
 
 ## The shape
 
-**Block.** Where the weeks are going, pressed once, revised when life or the
-record says. It is the existing *direction*, now a DESTINATION (22 Nov 2026):
-the last build week in four numbers (the week's km, an easy run, the hard
-session, the long run), the taper, why it fits, the sources it rests on, read
-that turn, and the revisit date. Python places the last build week (the race's
-week less the taper) and counts the build weeks left. It is NOT a plan of
-sessions: the block that scripted thirteen hard sessions and a long-run ladder
-was read off week by week, and the easy runs it said nothing about were copied
-from the week before for six weeks. Sessions are chosen each week, from the
-record and the gap. One thing, one press. Nothing new is stored.
+**Block.** None, since 22 Nov 2026. Three were built — a strategy, then
+slots with a quality list and a long-run ladder, then a destination in four
+numbers — and each was the coach's own writing, pressed by the user and read
+back every turn, and each became the thing it copied. Where the weeks are
+going is the coach's to judge every Sunday from the goal and the record, said
+in the week's why. The user: "it should COACH."
 
 **Week.** Proposed by the coach, unasked, at a time the user sets, from the
-block, the record and their life. Pressed. On the press its running sessions
+goal, the record and their life. Pressed. On the press its running sessions
 go to the watch. When life moves mid-week — a late night, a trip, a sore
 calf — the coach reconsiders the rest of the week, that turn, and proposes
 the change; a missed session is not a debt to move. Its "why" carries last
@@ -118,11 +114,11 @@ are Python's; the reply is the coach's.
 
 ## Kept, gone, added
 
-**Kept:** press-to-store for week and block · athlete record with basis ·
+**Kept:** press-to-store for the week · athlete record with basis ·
 decisions read · capability marks and background · time-to-goal ·
 `[activity:<id>]` on history lines · ✓ lines. Retired later (22 Nov 2026): the
-assessment, the progression arithmetic and the long-run ladder — replaced by
-the destination and the gap (`MoveService.gap`).
+block in every shape, the assessment, the progression arithmetic and the
+long-run ladder — the gap (`MoveService.gap`) shows the record instead.
 
 **Gone:** the reply contract (`what=reply`) · the held-questions machinery
 (`what=question`, `coach_questions`) · the review record and gate
