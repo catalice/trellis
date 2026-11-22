@@ -1891,8 +1891,8 @@ class TestWhatTheCoachIsToldToDo:
         assert lines[0] == "You are their running coach. The plan fits this person and their life, not a template."
         assert "When their week changes, reconsider the week." in lines      # theirs: their weeks change a lot
         assert "A week is proposed once their week is known." in lines       # theirs: asking and proposing at once made no sense
-        assert ("You get them to their goal: push and build, week on week. Ease off only if they ask, or for a reason you "
-                "say first — and ask if they agree.") in lines
+        assert ("You get them to their goal: each week builds on the last. Ease off only if they ask; if you have a reason, "
+                "it must be approved by them first.") in lines
         assert "Strength is not yours to set unless they ask." in lines
         # theirs, 22 Nov 2026: with nothing of its own to copy, the coach read one hilly high-HR run and backed
         # everything off — a role, not a tactic: which way a coach leans
