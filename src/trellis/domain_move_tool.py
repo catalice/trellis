@@ -39,7 +39,7 @@ ContextLoader = Callable[[UUID, datetime], "str | None"]
 # ---------------------------------------------------------------------------
 
 _HISTORY_SHOWN = 40      # workouts LISTED for a stretch; the totals always cover all of them
-_KNOWN_READS = ("plan", "week", "today", "athlete", "decisions", "history", "run_detail", "watch")
+_KNOWN_READS = ("plan", "week", "today", "athlete", "history", "run_detail", "watch")
 
 MOVE_GET_TOOL: dict = {
     "name": "move_get",
@@ -51,13 +51,13 @@ MOVE_GET_TOOL: dict = {
                 "type": "string",
                 "enum": list(_KNOWN_READS),
                 "description": (
-                    "plan: the stored week's sessions. "
-                    "week: this week's real dates + what's stored on each. "
+                    "week (plan is the same): this week's real dates and what is set on each — days still to come in full, "
+                    "days gone by as their kind only (what was done is in context; the wording of a week that has been is not "
+                    "the next one's). "
                     "today: today's stored session. "
                     "athlete: everything held about them — each entry with how it is known (said / read / "
                     "hypothesis / unknown), its date, id and the evidence it rests on; corrections under what "
                     "replaced them. The whole record; context carries a cut. "
-                    "decisions: the sessions of each week they pressed Store on, newest first. "
                     "history: a stretch of days — sums per sport and per week, then each workout with its [activity:<id>] to cite. Recorded time: walks in, paused time out. "
                     "run_detail: one workout — the latest, or the one on date. Whole session, moving, phases, laps. The review read. "
                     "watch: what's actually in their Garmin workout library. Check before claiming what's on it. "
@@ -292,28 +292,29 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
             return "Nothing stored for today. If there's no plan yet, offer to build one."
         return "Today: " + _fmt_session(session)
 
-    if what == "week":
+    if what in ("week", "plan"):
+        # Days to come: the session as it will go to the watch. Days gone by: the
+        # kind only — the coach read last week's prescription back through this
+        # door and proposed it again, pace for pace (22 Nov 2026). What was done
+        # on those days is in context; the words are in the vault.
         real = move_service.current_week(now)
         stored = {s.get("date"): s for s in move_service.week_sessions(user_id)}
+        today = now.astimezone(move_service.timezone).date().isoformat()
         lines = ["This week (real dates):"]
         for day in real:
             marker = " <- today" if day["is_today"] else ""
             s = stored.get(day["date"])
-            planned = f"  {_fmt_session(s)}" if s else "  (nothing planned yet)"
-            lines.append(f"{day['weekday']} {day['date']}{marker}:{planned[1:] if s else planned}")
+            if not s:
+                planned = "(nothing planned yet)"
+            elif day["date"] < today:
+                planned = f"{s.get('type', 'session')} (gone by — what was done is in context)"
+            else:
+                planned = _fmt_session(s)
+            lines.append(f"{day['weekday']} {day['date']}{marker}: {planned}")
         return "\n".join(lines)
-
-    if what == "plan":
-        sessions = move_service.week_sessions(user_id)
-        if not sessions:
-            return "No week stored yet. Understand their goal + starting point, then build one."
-        return "Stored week:\n" + "\n".join("  " + _fmt_session(s) for s in sessions)
 
     if what == "athlete":
         return _fmt_athlete(move_service.athlete(user_id, live_only=False))
-
-    if what == "decisions":
-        return _fmt_decisions(move_service.decisions(user_id), move_service.timezone)
 
     if what == "history":
         if since is not None and until is not None and until < since:
@@ -1007,21 +1008,6 @@ def _fmt_entry(entry, *, with_id: bool) -> str:
     if with_id:
         line += f" (id {entry.id})"
     return line
-
-
-def _fmt_decisions(weeks: list, tz) -> str:
-    """The weeks they pressed Store on. The sessions, not the reasoning written
-    beside them: the coach's old notes were what it copied (22 Nov 2026)."""
-    lines = ["Agreed weeks (their press), newest first:"]
-    if not weeks:
-        lines.append("  none yet")
-    for p in weeks:
-        when = (p.resolved_at or p.created_at).astimezone(tz).strftime("%-d %b")
-        lines.append(f"  agreed {when}:")
-        lines.extend("    " + _fmt_session(x) for x in p.plan.get("week", []) if isinstance(x, dict) and x.get("date"))
-    lines.append("Proposed = yours, unanswered (in context). Agreed = their press. Planned = the stored week. "
-                 "Done = what the watch recorded (history).")
-    return "\n".join(lines)
 
 
 def _fmt_athlete(entries: list) -> str:

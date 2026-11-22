@@ -115,7 +115,7 @@ are Python's; the reply is the coach's.
 ## Kept, gone, added
 
 **Kept:** press-to-store for the week · athlete record with basis ·
-decisions read · capability marks and background · time-to-goal ·
+capability marks and background · time-to-goal ·
 `[activity:<id>]` on history lines · ✓ lines. Retired later (22 Nov 2026): the
 block in every shape, the assessment, the progression arithmetic and the
 long-run ladder — the gap (`MoveService.gap`) shows the record instead.

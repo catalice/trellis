@@ -264,7 +264,7 @@ learns?*
 
 **What it owns:**
 - Weekly training plans and sessions (`move_update`, `move_get`)
-- The athlete record (`move_update what=athlete`, `move_get athlete|decisions`)
+- The athlete record (`move_update what=athlete`, `move_get athlete`)
 - Garmin activities: push workouts to watch, read recent workouts, on-demand sync
 - Coaching judgment: what kind of week, how much load — Claude's, never hardcoded
 
@@ -379,8 +379,8 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Retired: the assessment (`what=assessment`, migration 036 — written 15 Oct, never revised, read every
   turn as current; a stored one is left in the row, unread), "why the stored week" in context, the
   bodies of its own unanswered proposals (one line each now: what kind, when, not answered), the
-  reasoning on `move_get decisions`, and the prescription's wording in the day lines (the kind only —
-  `move_get week` has the words). Everything the coach copied, it had copied from itself; everything it
+  `move_get decisions` read, and the prescription's wording in the day lines (the kind only — `move_get
+  week` has the words for the days still to come). Everything the coach copied, it had copied from itself; everything it
   reasoned, it reasoned from the record. The question that must outlive the window is an athlete
   hypothesis, or asked in prose.
 
@@ -391,9 +391,11 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Last week's reading belongs in the why. The stored week beside the watch record is the data; the why
   is the coach's reading of it. There is no review table.
 - `assessment` is a session type. Whether one is needed, what it would show: the model's call.
-- What a press stores is what its card showed.
-- `move_get decisions`: the sessions of agreed weeks — newest first, without the reasoning. Proposed =
-  unanswered, in context. Agreed = their press. Planned = the stored week. Done = history.
+- What a press stores is what its card showed. Proposed = unanswered, in context. Agreed = their press.
+  Planned = the stored week. Done = history.
+- `move_get week` (and `plan`, the same) shows days to come in full and days gone by as their kind only;
+  `decisions` is gone (22 Nov 2026, the evening: with every note out of context the coach read its last
+  six weeks back through these two doors and proposed last week again, pace for pace).
 
 **What the record says, beside the reply**
 - What was kept or scheduled is said by the record: a `done(..., confirm=)` line is sent beside the

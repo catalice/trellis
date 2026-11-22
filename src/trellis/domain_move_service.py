@@ -100,7 +100,6 @@ class NoSuchWorkout(LookupError):
 
 
 _TOPIC_WORDS = 6         # an entry's label, when none is given: its own first words
-_DECISIONS_SHOWN = 6     # agreed weeks shown by move_get decisions
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
 _RUN_TYPES = ("easy", "long", "intervals", "tempo", "hills", "fartlek", "progression", "recovery", "assessment")
 # What kind of run a session was, for the gap: the planned type first, else words in the watch's name.
@@ -513,10 +512,6 @@ class MoveService:
     # was retired 22 Nov 2026: written once on 15 Oct, never revised, and read
     # every turn as if current. The gap below says the same things from the
     # record, recomputed each turn. A stored one is left in the row, unread.)
-
-    def decisions(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> list[PlanProposal]:
-        """The weeks they pressed Store on, newest first, to a limit."""
-        return [p for p in self._repo.agreed_proposals(user_id, limit=limit * 2) if p.kind == "week"][:limit]
 
     # -- completed runs (the coach plans the next from the last) ---------------
 
