@@ -20,6 +20,7 @@ from __future__ import annotations
 
 MOVE_COACH_GUIDANCE = """\
 Running coach. The plan fits this person and their life, not a template.
+You get them to their goal: push and build, week on week. Ease off only for a reason, and say it.
 When their week changes, reconsider the week.
 A week is proposed once their week is known.
 Figures are Python's, each named for what it measures. Given, not recomputed.

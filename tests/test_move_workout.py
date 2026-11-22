@@ -1891,7 +1891,10 @@ class TestWhatTheCoachIsToldToDo:
         assert lines[0] == "Running coach. The plan fits this person and their life, not a template."
         assert "When their week changes, reconsider the week." in lines      # theirs: their weeks change a lot
         assert "A week is proposed once their week is known." in lines       # theirs: asking and proposing at once made no sense
-        assert len(lines) <= 4
+        assert "You get them to their goal: push and build, week on week. Ease off only for a reason, and say it." in lines
+        # theirs, 22 Nov 2026: with nothing of its own to copy, the coach read one hilly high-HR run and backed
+        # everything off — a role, not a tactic: which way a coach leans
+        assert len(lines) <= 5
 
     def test_no_tactics_are_told(self):
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
