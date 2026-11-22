@@ -83,6 +83,7 @@ class GoalRepository(Protocol):
     def save(self, goal: Goal) -> Goal: ...
     def get(self, goal_id: UUID) -> Goal | None: ...
     def list_active(self, user_id: UUID) -> list[Goal]: ...
+    def list_dated(self, user_id: UUID) -> list[Goal]: ...
     def update(self, goal_id: UUID, **kwargs: Any) -> Goal: ...
 
 
@@ -766,6 +767,15 @@ class GoalService:
 
     def list_training_goals(self, user_id: UUID) -> list[Goal]:
         return [g for g in self._repo.list_active(user_id) if g.is_training_goal()]
+
+    def list_past_races(self, user_id: UUID, *, before: date) -> list[Goal]:
+        """Races already run, oldest first — whatever their status. The coach
+        reads the build to the last one as a reference, never as a plan."""
+        dated = getattr(self._repo, "list_dated", None)
+        if dated is None:                                   # an older repository: no reference, never an error
+            return []
+        return [g for g in dated(user_id)
+                if (g.label or "").strip().lower() == "race" and g.target_date and g.target_date < before]
 
     def update(
         self,

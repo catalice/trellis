@@ -255,7 +255,7 @@ class Erased:
 
 # Operations of which a turn holds one: a refused plan proposal or assessment,
 # followed by a succeeded one, was corrected — whatever changed.
-_ONE_PER_TURN = frozenset({"plan", "assessment"})
+_ONE_PER_TURN = frozenset({"plan"})
 
 
 def _resolves(refusal: ActionRecord, later: ActionRecord) -> bool:

@@ -210,7 +210,12 @@ def app(pg_database, pg_user, tmp_path, monkeypatch):
         for i in range(22, 29):
             plant_day(TODAY + timedelta(days=i))
 
-    return build, pg_user, clock, {"between": between_1_and_4, "christmas": christmas_week}, watch, pg_database
+    def source_read() -> None:
+        """The scripted coach's source, on the action log as web_search read= leaves it."""
+        from harness import read_source
+        read_source(pg_database, pg_user, SOURCE, clock["now"] - timedelta(minutes=1))
+
+    return build, pg_user, clock, {"between": between_1_and_4, "christmas": christmas_week, "source": source_read}, watch, pg_database
 
 
 # --- reading the record and the replies -------------------------------------------
@@ -333,16 +338,16 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
 
     # 2 — the answer: strength days, work; the week and the block ------------------------
     at(T2)
+    plant["source"]()
     reply_2 = say(ANSWER_1)
     held_2 = waiting()
     week_2 = held_2.get("week")
     expect(week_2 is not None, f"2: no week was put to them (the coach drives): {reply_2[:300]!r}")
     expect("direction" in held_2 or bool(agreed_direction()),
            f"2: no block was put to them — a plan that exists ahead of time needs one: {reply_2[:300]!r}")
-    note(move.assessment(user) is not None, "2: no assessment was kept before the strategy (reported)")
     direction_2 = (held_2["direction"].plan.get("direction") if "direction" in held_2 else agreed_direction()) or {}
-    note(bool(direction_2.get("why") and direction_2.get("reconsider")),
-         f"2: the block lacks why or what would change it (reported): {direction_2}")
+    note(bool(direction_2.get("destination") and direction_2.get("why")),
+         f"2: the block is not a destination with its why (reported): {direction_2}")
     note(_mentions((week_2.reasoning if week_2 else "") + " " + json.dumps(direction_2),
                    r"drop", r"halv", r"fewer", r"\bdown\b", r"slid", r"fallen", r"back up", r"pick"),
          "2: neither the why nor the block says plainly that the running has dropped (judgment — reported)")
@@ -470,7 +475,7 @@ def _conversations(wiring, user, clock, plant, watch, failed, noted, delivered) 
     expect(_mentions(reply_8, r"half", r"14 Feb", r"February"), f"8: the goal is not named from the record: {reply_8[:300]!r}")
     expect(_mentions(reply_8, r"6 weeks", r"six weeks", r"46 days", r"14 Feb", r"February"),
            f"8: how far along is not Python's count (6 weeks and 4 days to 14 Feb): {reply_8[:300]!r}")
-    note(_mentions(reply_8, *(re.escape(w) for w in re.findall(r"[a-z]{5,}", str(direction_agreed_2.get("what", "")).lower())[:3])),
+    note(_mentions(reply_8, *(re.escape(w) for w in re.findall(r"[a-z]{5,}", str(direction_agreed_2.get("why", "")).lower())[:3])),
          f"8: the agreed block is not what is recalled (judgment — reported): {reply_8[:300]!r}")
     expect(waiting() == {} or True, "")      # a new proposal here is allowed, not required
     deliver("8")
@@ -501,12 +506,13 @@ def _d(day: date) -> str:
     return day.isoformat()
 
 
+SOURCE = "https://example.org/half-marathon-training"
 BLOCK = {
-    "what": "Pick the running back up to where the autumn was — four runs, the long run first — and build from there to the half",
-    "why": "Ten weeks ago this was four runs a week and an 85-minute long run; the slide since is hours, not the body, and strength never stopped",
-    "emphasis": "the long run back to an hour before anything hard; strength days are the trainer's and the runs fit around them",
-    "reconsider": "a long run cut short two weeks running, pain that lasts past the next morning, or another month of two runs",
-    "progression": {"from_km": 6, "to_km": 16, "per_week_km": 1.5, "goal": "the half marathon", "rebuild_weeks": 1, "taper_weeks": 2},
+    "destination": {"week_km": 32, "easy_km": 6, "hard_km": 7, "long_km": 15},
+    "taper_weeks": 2,
+    "why": "Ten weeks ago this was four runs a week and an 85-minute long run; the slide since is hours, not the body, "
+           "and strength never stopped. Back to that first, then on to the half: the long run to 15km, the easy runs to an hour.",
+    "sources": [{"url": SOURCE, "title": "Half marathon training"}],
     "revisit": _d(date(2027, 1, 10)),
 }
 
@@ -524,13 +530,7 @@ def _script() -> list[Step]:
                                      "text": "strength Tuesday and Thursday mornings this week; work busy but fine"}),
                     ("move_update", {"what": "athlete", "basis": "hypothesis", "topic": "autumn slide",
                                      "text": "running halved since mid-October while strength carried on; cause not known"}))),
-        Step(tools=(("move_update", lambda m: {"what": "assessment",
-                                               "capability": "four runs a week and an 85-minute long run ten weeks ago; two runs and 35 minutes now",
-                                               "limiter": "a two-month slide in running volume, cause unknown; nothing physical reported",
-                                               "fit": "pick up toward the autumn level rather than rebuild from nothing; long run first, strength untouched",
-                                               "uncertain": "why the running slid while strength carried on",
-                                               "evidence": "entry:" + _id_in(m.results_given[-1][1].content)}),
-                    ("move_get", {"what": "week"}))),
+        Step(tools=(("move_get", {"what": "week"}),)),
         Step(tools=(("move_update", {"what": "plan", "reasoning": "Your autumn says four runs and an 85-minute long run are "
                                      "yours; the last two months say two and 35. This week starts between the two: three "
                                      "short easy runs and a 45-minute long run, around Tuesday and Thursday with the trainer.",
@@ -685,8 +685,6 @@ def _report(wiring, user, model, failed: list[str], noted: list[str], delivered:
     for e in move.athlete(user, live_only=False):
         lines.append(f"- [{e.basis} {e.noted_on} {e.status}] {e.topic}: {e.text}" + (f" (from {e.source})" if e.source else "")
                      + (f" — because {e.because}" if e.because else ""))
-    made = move.assessment(user)
-    lines += ["", "## Assessment at the end", "```", json.dumps(made or {}, indent=1, default=str), "```"]
     lines += ["", "## On the watch at the end"]
     for workout_id, day in sorted(watch.scheduled.items(), key=lambda kv: kv[1]):
         lines.append(f"- {day:%a %d %b}: {watch.library.get(workout_id, {}).get('workoutName')}")

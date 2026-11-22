@@ -205,10 +205,10 @@ class TestWhatTheSoftwareGuarantees:
         class _Goals:
             def list_training_goals(self, uid): return []
         context = move_context_loader(wiring.move_service, _Goals())(user, DAY_2)
-        assert "AGREED — their press, 9 Mar:\n  Direction: easier running, no hard sessions" in context
-        assert ('  Mon 9 Mar | planned: long: 65min | done: running 6.0km, 47:00, 7:50/km, avg HR 158 (Long Run)'
-                f' — they said: "{WORDS}"') in context
-        assert "  Thu 12 Mar | planned: intervals: 5x4min hard | done: nothing recorded" not in context   # not yet Thursday
+        assert "Agreed instead (their press, 9 Mar): easier running, no hard sessions" in context   # the gap names it
+        assert ('  Mon 9 Mar | planned: long | done: running 6.0km, 47:00, 7:50/km, avg HR 158 (Long Run)'
+                f' — they said: "{WORDS}"') in context                                             # the kind, not the prescription
+        assert "  Thu 12 Mar | planned: intervals" not in context   # not yet Thursday
         assert "nothing recorded = not known, not skipped." in context
 
     def test_yesterdays_words_can_be_read_back(self, app):

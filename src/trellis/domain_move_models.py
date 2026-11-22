@@ -158,6 +158,56 @@ class Background:
 
 
 @dataclass(frozen=True)
+class RunRange:
+    """Runs of one kind over a stretch: how many, and the spread of their
+    distance and time. A reading nothing recorded is None, never zero."""
+    count: int
+    km_lo: float | None = None
+    km_hi: float | None = None
+    min_lo: float | None = None
+    min_hi: float | None = None
+
+
+@dataclass(frozen=True)
+class BlockPoint:
+    """A stretch of whole weeks read per kind of run — where they are now, or
+    where they were at the same point of an earlier build. All Python's."""
+    first: date
+    last: date
+    weeks: int
+    week_km_lo: float | None
+    week_km_hi: float | None
+    easy: RunRange
+    hard: RunRange
+    long: RunRange
+    unlabelled: int                # runs no planned type or name could place; in the week totals only
+
+
+@dataclass(frozen=True)
+class Gap:
+    """Where they are and where the record says they need to be, computed
+    every planning turn and never stored (22 Nov 2026: the coach copied its
+    own notes; what it was never given was the distance left to cover)."""
+    today: date
+    race_title: str | None
+    race_on: date | None
+    weeks_to_race: int | None
+    taper_weeks: int | None            # from the agreed destination
+    build_weeks_left: int | None       # weeks to the race less the taper
+    last_build_monday: date | None
+    now: BlockPoint | None
+    destination: dict | None           # the agreed direction's destination, with agreed_on and by
+    legacy_block: str | None           # a block agreed in an older shape: named, not read
+    revisit: date | None = None        # the agreement's look-again date, whatever its shape
+    reference_title: str | None = None # the last race on record, if any
+    reference_on: date | None = None
+    reference_notes: str | None = None
+    reference_at_point: BlockPoint | None = None   # the same weeks out from that race
+    reference_peak: BlockPoint | None = None       # its biggest running week
+    reference_peak_weeks_out: int | None = None
+
+
+@dataclass(frozen=True)
 class Logbook:
     """What was done over a stretch of days: every workout, and the sums over
     ALL of them — a caller that lists fewer still reports the whole."""

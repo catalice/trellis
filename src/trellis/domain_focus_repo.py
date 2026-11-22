@@ -572,6 +572,17 @@ class PostgresGoalRepository:
                 )
                 return [_goal(r) for r in cur.fetchall()]
 
+    def list_dated(self, user_id: UUID) -> list[Goal]:
+        """Every goal with a date, whatever its status — a race already run is
+        the record of an earlier build."""
+        with self._db.connect() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM goals WHERE user_id = %s AND target_date IS NOT NULL ORDER BY target_date",
+                    (user_id,),
+                )
+                return [_goal(r) for r in cur.fetchall()]
+
     def update(self, goal_id: UUID, **kwargs: Any) -> Goal:
         if not kwargs:
             raise ValueError("update called with no fields")

@@ -41,20 +41,27 @@ made the coach speak like a form and end turns in "Not done" clutter — the
 robotic feel, reintroduced by the output assembly.
 
 Both big guards were patches over one hole: **the conversation window closes
-and the coach's thinking goes with it.** The athlete record and the
-assessment are the real fix — the coach's understanding, kept outside the
-window. Once those exist, the question form and the review record are
-scaffolding around a hole already filled.
+and the coach's thinking goes with it.** The athlete record is the real fix —
+what is known about them, kept outside the window. (The assessment was the
+other half, and was retired 22 Nov 2026: written once, never revised, read
+every turn as current. The gap in context says the same from the record.)
+Once that exists, the question form and the review record are scaffolding
+around a hole already filled.
 
 ---
 
 ## The shape
 
-**Block.** A skeleton to the goal, pressed once, revised when life or the
-record says. It is the existing *direction*: the approach, why it fits, what
-the weeks stress, the progression (from, to, step, rebuild weeks, taper weeks)
-that Python counts against the goal date, and the revisit date. One thing,
-one press. Nothing new is stored.
+**Block.** Where the weeks are going, pressed once, revised when life or the
+record says. It is the existing *direction*, now a DESTINATION (22 Nov 2026):
+the last build week in four numbers (the week's km, an easy run, the hard
+session, the long run), the taper, why it fits, the sources it rests on, read
+that turn, and the revisit date. Python places the last build week (the race's
+week less the taper) and counts the build weeks left. It is NOT a plan of
+sessions: the block that scripted thirteen hard sessions and a long-run ladder
+was read off week by week, and the easy runs it said nothing about were copied
+from the week before for six weeks. Sessions are chosen each week, from the
+record and the gap. One thing, one press. Nothing new is stored.
 
 **Week.** Proposed by the coach, unasked, at a time the user sets, from the
 block, the record and their life. Pressed. On the press its running sessions
@@ -102,8 +109,7 @@ Whose idea was it?
 
 The week is the one exception that always takes a card, even when they
 dictated it: it is what goes to the watch, so they see exactly what will land
-there before it does. The coach's own assessment is its view, not an
-agreement, and is revised without a press.
+there before it does.
 
 The model's prose is sent as written beside either. The ✓ line and the card
 are Python's; the reply is the coach's.
@@ -113,8 +119,10 @@ are Python's; the reply is the coach's.
 ## Kept, gone, added
 
 **Kept:** press-to-store for week and block · athlete record with basis ·
-assessment · decisions read · capability marks and background · progression
-arithmetic and time-to-goal · `[activity:<id>]` on history lines · ✓ lines.
+decisions read · capability marks and background · time-to-goal ·
+`[activity:<id>]` on history lines · ✓ lines. Retired later (22 Nov 2026): the
+assessment, the progression arithmetic and the long-run ladder — replaced by
+the destination and the gap (`MoveService.gap`).
 
 **Gone:** the reply contract (`what=reply`) · the held-questions machinery
 (`what=question`, `coach_questions`) · the review record and gate

@@ -264,7 +264,7 @@ learns?*
 
 **What it owns:**
 - Weekly training plans and sessions (`move_update`, `move_get`)
-- The athlete record and the assessment (`move_update what=athlete|assessment`, `move_get athlete|decisions`)
+- The athlete record (`move_update what=athlete`, `move_get athlete|decisions`)
 - Garmin activities: push workouts to watch, read recent workouts, on-demand sync
 - Coaching judgment: what kind of week, how much load — Claude's, never hardcoded
 
@@ -337,21 +337,25 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Attached when ONE activity fits: that day, that sport if named, started before they spoke.
 - Several fit: it waits, and they are asked. Never guessed.
 
-**The block: what was agreed (migration 034)**
-- A `direction` is the skeleton to the goal: the approach, why it fits them and the goal, what the
-  weeks stress, what would change it, its `progression`, when to look again. Sent the turn they
-  settle, unasked. Only their press makes it agreed. The day is Python's. Two slots are required,
-  `runs` and `quality` (what the hard session is for across the block and how it develops) — a block
-  agreed with a long-run ladder and nothing about the hard work left every Sunday's quality session to
-  be invented from last week's, and it came back as one more rep each time (15 Nov 2026). The coach
-  writes its intention down once; the user presses once; it rides every Move turn. A block agreed
-  before the slot existed shows the hole in context until the coach proposes the direction again.
+**The block: what was agreed (migration 034) — a DESTINATION (22 Nov 2026)**
+- A `direction` is WHERE the weeks are going: `destination` — the last build week in four numbers
+  (`week_km`, `easy_km`, `hard_km`, `long_km`) — with `taper_weeks`, `why`, and `sources` read this
+  turn (at least one; the action log is the witness). Sent the turn they settle, unasked. Only their
+  press makes it agreed. Python places the last build week (the race's week less the taper — `by`),
+  names the race it is for (`goal`: the one named, or the only dated one; none ahead = refused), and
+  counts the build weeks left.
+- It is NOT a plan of sessions. The block of 15 Nov 2026 held a runs line, a quality list of thirteen
+  dated sessions and a long-run ladder; the coach read this week's session off the list, and the easy
+  runs it said nothing about were copied from the week before for six weeks (22 Nov 2026). A
+  `runs`/`quality`/`arc`/`progression` block is refused by name. The first shape (`what`/`why`) is
+  still read for blocks agreed before; a block of the retired shape is named in context and not read.
+- **The gap** (`MoveService.gap`, `_fmt_gap`) rides every Move turn, recomputed, never stored: weeks to
+  the race and build weeks left; where they are now (the last 4 whole weeks — on a Sunday the week
+  just run counts — per kind of run: easy / hard / long, told by the watch's name first, then the
+  kind set for that day, else "of no named kind"); the destination they pressed; and their last race
+  on record (a past `race` goal) — the same weeks out from it, and its peak week. The coach was always
+  told WHEN the race was; it had never been told where the weeks were going or where its last build was.
 - Its own record and its own buttons. A week waiting is not touched by it. The reply is sent beside it.
-- A strategy's numbers are Python's to count: the time left to each dated goal rides Move context; a
-  `progression` (from, to, step per week, the goal it is for, rebuild weeks before growth, taper weeks at
-  the end) is counted against the growth window of THAT goal — named, or the only dated one — and refused
-  if it doesn't fit. Rebuild or taper not stated, or the goal unclear: the count rides the card as a
-  count, never as a fit.
 - A goal without a date gets one from the coach: achievable, provisional, re-proposed when the record
   says. Guidance, not machinery.
 - An agreed revisit date is a scheduled look-again: their press sets a `check_in` reminder that morning
@@ -378,13 +382,14 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Projected to Training/Plan.md under "Athlete".
 - No word caps: what the coach writes here is the coach's. Only always-loaded slots are shaped by Python.
 
-**The assessment (migration 036)**
-- The coach's current reading: capability, what limits progress, why the approach fits, what is
-  unknown. `move_update what=assessment`; lives at `plan["assessment"]`, dated by Python, revisable
-  without a press (it is a reading, not an agreement). Its evidence is named and Python keeps what each
-  record said beside it.
-- "Unknown" is where a question lives when it must outlive the conversation window. There is no
-  question table: the coach decides rather than asks, and asks in prose when it must.
+**The coach's own notes do not ride the planning turn (22 Nov 2026)**
+- Retired: the assessment (`what=assessment`, migration 036 — written 15 Oct, never revised, read every
+  turn as current; a stored one is left in the row, unread), "why the stored week" in context, the
+  bodies of its own unanswered proposals (one line each now: what kind, when, not answered), the
+  reasoning on `move_get decisions`, and the prescription's wording in the day lines (the kind only —
+  `move_get week` has the words). Everything the coach copied, it had copied from itself; everything it
+  reasoned, it reasoned from the record. The question that must outlive the window is an athlete
+  hypothesis, or asked in prose.
 
 **Why, on the card**
 - A week proposal needs its reasoning; refused without. It is rendered on the card above the sessions
@@ -394,13 +399,14 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   is the coach's reading of it. There is no review table.
 - `assessment` is a session type. Whether one is needed, what it would show: the model's call.
 - What a press stores is what its card showed: a direction card stores the direction alone.
-- `move_get decisions`: agreed weeks with their reasoning, agreed directions — newest first.
-  Proposed = unanswered, in context. Agreed = their press. Planned = the stored week. Done = history.
+- `move_get decisions`: the sessions of agreed weeks and the agreed destinations — newest first, without
+  the reasoning. Proposed = unanswered, in context. Agreed = their press. Planned = the stored week.
+  Done = history.
 
 **What the record says, beside the reply**
 - What was kept or scheduled is said by the record: a `done(..., confirm=)` line is sent beside the
   reply as `✓ …` (`core_actions.confirmed_lines`). Every immediate save confirms this way.
-- A refused plan or assessment corrected in the same turn does not reach them as "Not done": one of
+- A refused plan corrected in the same turn does not reach them as "Not done": one of
   those per turn, so the later success IS the correction (`core_actions._ONE_PER_TURN`). Entries keep
   the strict rule — a different note saving does not make this one saved.
 - Retired on this branch, each born from one bad run and together the robotic feel: the reply form
@@ -514,7 +520,7 @@ Three tiers. Every piece of data belongs in exactly one.
 **Tier 1b — House-routed** (loaded when the house lights up):
 - **Focus:** active task count + recent ideas summary + active goals
 - **Sense:** recent state logs + latest health/readiness detail
-- **Move:** training-relevant goals + agreed strategy + why the stored week + the athlete record (a cut) + open questions + what was done lately (weekly sums, marked background)
+- **Move:** training-relevant goals + time left + the gap (where they are, the agreed destination, their last build) + the athlete record (a cut) + what was done lately (days by kind, weekly sums, marks) + proposals waiting, named
 
 **Tier 2 — Snapshot** (always loaded, existence and urgency only):
 ```
@@ -565,6 +571,12 @@ The snapshot does not grow. Any new line must pass: *does this tell Claude somet
 
 - **Don't build what wasn't asked for.**
 - **Content belongs to Claude.** Never hardcode session content, coaching rules, or synthesis logic in Python.
+- **The coach copies its own notes.** Every "same" thing in the card of 22 Nov 2026 traced to the
+  coach's own earlier writing in context — last week's prescription, a stale assessment, a session list
+  it had agreed — never to the record. Three real-model runs: notes out of context, it fetched them by
+  tool and copied anyway; notes unreachable, the hard session changed shape; the gap stated in numbers,
+  it set a destination and reasoned toward it. The planning turn gets the record and the gap, not the
+  coach's memos. A fix of the shape "give the coach one more of its own notes" is the box — don't.
 - **No literal session anywhere the model reads.** A named workout or rep scheme in a prompt, a tool
   description or a schema example becomes the ceiling: "the only real slot is Friday" (15 Sep 2026),
   then three weeks of the 4-minute family after the one worked example was "6x400m" (15 Nov 2026).

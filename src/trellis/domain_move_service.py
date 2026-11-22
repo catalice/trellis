@@ -15,8 +15,8 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from trellis.domain_move_models import (
-    AthleteEntry, Background, DayView, Logbook, Marks, MonthTotal, PendingNote,
-    PlanProposal, RunLog, SportTotal, TrainingPlan, WeekTotal,
+    AthleteEntry, Background, BlockPoint, DayView, Gap, Logbook, Marks, MonthTotal, PendingNote,
+    PlanProposal, RunLog, RunRange, SportTotal, TrainingPlan, WeekTotal,
 )
 from trellis.domain_move_repo import TrainingRepository
 
@@ -24,7 +24,8 @@ _log = logging.getLogger(__name__)
 
 
 class GoalReader(Protocol):
-    """Training-relevant goals, read from the second brain — training stores none."""
+    """Training-relevant goals, read from the second brain — training stores none.
+    `list_past_races` is optional on a reader: without it there is no reference build."""
     def list_training_goals(self, user_id: UUID) -> list: ...
 
 
@@ -91,29 +92,6 @@ class TimeToGoal:
     extra_days: int
 
 
-@dataclass(frozen=True)
-class Progression:
-    """A progression the model claimed, and what the arithmetic says of it.
-    from_km to to_km, growing by per_week_pct or per_week_km each week.
-    weeks_needed is how many weekly steps that takes. The growth window is
-    the weeks left to the goal it is for, less a stated rebuild period before
-    growth starts and a stated taper at the end. fits is a verdict only when
-    the window is known: None means the count is reported, nothing claimed."""
-    from_km: float
-    to_km: float
-    per_week_pct: float | None
-    per_week_km: float | None
-    weeks_needed: int
-    goal: str | None             # the goal it is for; None when none could be told
-    weeks_left: int | None       # to that goal
-    rebuild_weeks: int | None    # stated weeks before growth starts
-    taper_weeks: int | None      # stated weeks of taper at the end
-    window: int | None           # weeks_left - rebuild - taper, when all three are known
-    fits: bool | None            # needed <= window; None when the window is not known
-    unsure: str | None = None    # why no verdict: which goal, or what was not stated
-    goal_on: date | None = None  # the goal's date, so the peak date (goal less taper) is Python's
-
-
 class NoSuchWorkout(LookupError):
     """The day has activities, but none of the sport named (not synced yet?)."""
     def __init__(self, sport: str, that_day: list) -> None:
@@ -127,6 +105,16 @@ _SOURCE_READ_WITHIN = timedelta(minutes=30)   # a source cited on a direction wa
 _REVIEW_HOUR = 9         # a review check-in wakes at this hour, their clock
 _BASES = ("said", "read", "hypothesis")   # what the model may claim; 'unknown' is the migration's alone
 _RUN_TYPES = ("easy", "long", "intervals", "tempo", "hills", "fartlek", "progression", "recovery", "assessment")
+# What kind of run a session was, for the gap: the planned type first, else words in the watch's name.
+_EASY_TYPES = ("easy", "recovery")
+_HARD_TYPES = ("intervals", "tempo", "hills", "fartlek")
+_LONG_TYPES = ("long", "progression")
+_LONG_WORDS = re.compile(r"\blong\b", re.I)
+_HARD_WORDS = re.compile(r"interval|tempo|fartlek|hill|repeat|\breps?\b|time trial|race pace|race effort|progress|threshold"
+                         r"|\d\s*[x×]\s*\d", re.I)
+_EASY_WORDS = re.compile(r"\beasy\b|recovery|\bjog\b|shake", re.I)
+_GAP_WEEKS = 4           # whole weeks read as "now", and as "at this point" of the last build
+_REFERENCE_WEEKS = 16    # weeks before the last race searched for its peak week
 _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
@@ -145,6 +133,16 @@ def existing_direction(plan: TrainingPlan | None) -> dict | None:
     return (plan.plan.get("direction") if plan and plan.plan else None) or None
 
 
+def _direction_label(direction: dict) -> str:
+    """A direction in a few words, for a reminder's label."""
+    dest = direction.get("destination")
+    if dest:
+        by = direction.get("by")
+        return (f"{dest['week_km']:g}km a week, long run {dest['long_km']:g}km"
+                + (f", by w/c {date.fromisoformat(by).strftime('%-d %b')}" if by else ""))
+    return str(direction.get("what") or "")
+
+
 def _of_its_kind(proposal: PlanProposal) -> dict:
     """What a press on this proposal may store: a direction stores the
     direction alone; a week stores no direction — and nothing its card
@@ -161,145 +159,106 @@ def _text(text: Any) -> str | None:
     return cleaned or None
 
 
-def _weeks_or_none(raw: Any, what: str) -> int | None:
+_DESTINATION = ("week_km", "easy_km", "hard_km", "long_km")   # the last build week in four numbers (22 Nov 2026)
+
+
+def _destination(raw: Any) -> dict:
+    """The last build week in four numbers, each a positive km figure."""
+    if not isinstance(raw, dict):
+        raise MalformedProposal('destination is {"week_km": .., "easy_km": .., "hard_km": .., "long_km": ..} — the last '
+                                "build week in four numbers: the week's km, one easy run, the hard session, the long run")
+    held = {}
+    for key in _DESTINATION:
+        try:
+            value = float(raw.get(key))
+        except (TypeError, ValueError):
+            raise MalformedProposal(f"destination needs {key} as a number of km")
+        if value <= 0:
+            raise MalformedProposal(f"destination {key} must be above zero")
+        held[key] = value
+    return held
+
+
+def _taper_weeks(raw: Any) -> int:
     if raw in (None, ""):
-        return None
+        raise MalformedProposal("a destination needs taper_weeks: how many weeks before the race the build ends (0 for none)")
     try:
         weeks = int(raw)
     except (TypeError, ValueError):
-        raise MalformedProposal(f"progression {what} needs a whole number of weeks")
+        raise MalformedProposal("taper_weeks needs a whole number of weeks")
     if weeks < 0:
-        raise MalformedProposal(f"progression {what} cannot be negative")
+        raise MalformedProposal("taper_weeks cannot be negative")
     return weeks
 
 
-def _progression_claim(raw: Any) -> dict | None:
-    """The numbers a direction rests on, as sent. None when none were.
-    MalformedProposal when they were sent and can't be read."""
-    if raw in (None, "", {}):
-        return None
-    if not isinstance(raw, dict):
-        raise MalformedProposal('progression is {"from_km": .., "to_km": .., "per_week_pct": .. or "per_week_km": .., '
-                                '"goal": "<which goal>", "rebuild_weeks": .., "taper_weeks": ..}')
-    try:
-        start, end = float(raw.get("from_km")), float(raw.get("to_km"))
-        pct = float(raw["per_week_pct"]) if raw.get("per_week_pct") not in (None, "") else None
-        km = float(raw["per_week_km"]) if raw.get("per_week_km") not in (None, "") else None
-    except (TypeError, ValueError):
-        raise MalformedProposal("progression needs numbers: from_km, to_km, and per_week_pct or per_week_km")
-    if start <= 0 or end <= 0 or (pct is None and km is None) or (pct is not None and pct <= 0) or (km is not None and km <= 0):
-        raise MalformedProposal("progression needs from_km and to_km above zero and one positive weekly step")
-    return {"from_km": start, "to_km": end, "per_week_pct": pct, "per_week_km": km,
-            "goal": str(raw.get("goal") or "").strip() or None,
-            "rebuild_weeks": _weeks_or_none(raw.get("rebuild_weeks"), "rebuild_weeks"),
-            "taper_weeks": _weeks_or_none(raw.get("taper_weeks"), "taper_weeks")}
-
-
-def weeks_to_grow(start: float, end: float, *, pct: float | None = None, km: float | None = None) -> int:
-    """Weekly steps from start to end, growing by pct percent or km each week.
-    0 when end is already reached. Capped so a tiny step can't spin."""
-    if end <= start:
-        return 0
-    weeks, now = 0, start
-    while now < end and weeks < 520:
-        now = now * (1 + pct / 100) if pct is not None else now + km
-        weeks += 1
-    return weeks
-
-
-_SLOTS = ("runs", "quality", "taper_note", "other_training", "eases_when", "why")   # the block, one fact a line (18 Oct 2026)
-
-
-def _ladder(raw: Any) -> list[dict] | None:
-    """The arc as a ladder: one entry per WEEK — the week's Monday, the long
-    run's km, a note — so the outline the coach drew survives the window and
-    is what their press agrees (18 Oct 2026). A long run has no fixed day:
-    any date in a week names that week. Weeks must be consecutive; dates must
-    be real; km a number. Nothing about length. None: none was sent."""
+def _sources(raw: Any) -> list[dict] | None:
     if raw in (None, "", []):
         return None
-    if not isinstance(raw, list) or not all(isinstance(x, dict) for x in raw):
-        raise MalformedProposal('arc is a list of weeks: [{"week": "YYYY-MM-DD", "long_km": 10, "note": "..."}, ...]')
-    weeks: list[dict] = []
-    for entry in raw:
-        when = entry.get("week") or entry.get("date")
-        try:
-            day = date.fromisoformat(str(when))
-        except (TypeError, ValueError):
-            raise MalformedProposal(f"every arc week needs a real date (YYYY-MM-DD): {when!r}")
-        km = entry.get("long_km")
-        if km not in (None, ""):
-            try:
-                km = float(km)
-            except (TypeError, ValueError):
-                raise MalformedProposal(f"long_km must be a number: {km!r}")
-            if km < 0:
-                raise MalformedProposal(f"long_km cannot be negative: {km!r}")
-        else:
-            km = None
-        weeks.append({"week": (day - timedelta(days=day.weekday())).isoformat(), "long_km": km,
-                      "note": str(entry.get("note") or "").strip() or None})
-    for earlier, later in zip(weeks, weeks[1:]):
-        if date.fromisoformat(later["week"]) != date.fromisoformat(earlier["week"]) + timedelta(days=7):
-            raise MalformedProposal(f"arc weeks must be consecutive: {earlier['week']} is followed by {later['week']}")
-    return weeks
+    if not isinstance(raw, list) or not all(isinstance(x, (str, dict)) for x in raw):
+        raise MalformedProposal('sources is a list: [{"url": ..., "title": ...}, ...]')
+    held = []
+    for x in raw:
+        entry = {"url": str(x.get("url") if isinstance(x, dict) else x).strip(),
+                 "title": str(x.get("title") or "").strip() if isinstance(x, dict) else ""}
+        if isinstance(x, dict) and x.get("reached"):
+            entry["reached"] = str(x["reached"])          # the log's word, kept when a held direction is re-read
+        held.append(entry)
+    if any(not x["url"] for x in held):
+        raise MalformedProposal("every source needs its url")
+    return held
 
 
-def ladder_peak(ladder: list[dict] | None) -> tuple[float, str] | None:
-    """The ladder's biggest long run and the Monday of its week — Python's."""
-    with_km = [w for w in (ladder or []) if w.get("long_km")]
-    if not with_km:
-        return None
-    top = max(with_km, key=lambda w: w["long_km"])
-    return float(top["long_km"]), str(top["week"])
-_LEGACY = ("what", "why", "emphasis", "reconsider")                     # the first shape; still read, no longer asked for
+_LEGACY = ("what", "why", "emphasis", "reconsider")     # the first shape: a line and why; still read, no longer asked for
+_RETIRED = ("runs", "quality", "arc", "progression", "taper_note", "other_training", "eases_when")   # the block of sessions and a ladder, 18 Oct – 22 Nov 2026
+_PLACED = ("goal", "by", "race_on")                     # Python's, on a held destination; kept when it is re-read
 
 
 def _direction(raw: Any) -> dict | None:
-    """The block — what is agreed about the approach — as SLOTS, one fact each,
-    so the card is one short line a slot and never a paragraph (18 Oct 2026:
-    a "Direction" box got an essay). Two slots are required: `runs`, and
-    `quality` — what the hard session is for across the block and how it
-    develops (15 Nov 2026: a block agreed with a long-run ladder and "1
-    quality (interval)" left every Sunday's hard session to be invented from
-    last week's, and it came back as one more rep each time). Any other
-    missing slot is simply absent, never refused. The first shape (what / why /
+    """The block is a DESTINATION: the last build week in four numbers, how many
+    weeks of taper follow it, why it fits them, and the sources it rests on —
+    read this turn (22 Nov 2026). Not a plan of sessions: the block that
+    scripted thirteen hard sessions and a long-run ladder was read off week by
+    week, and the easy runs it said nothing about were copied from the week
+    before for six weeks. Sessions are chosen each week from the record; the
+    destination says where the weeks are going. The first shape (what / why /
     emphasis / reconsider) is still read, for blocks agreed before. None: none
     was sent. MalformedProposal: one was, and can't be held."""
     if raw in (None, "", {}):
         return None
     if not isinstance(raw, dict):
-        raise MalformedProposal('a direction is an object: {"runs": ..., "quality": ..., "progression": {...}, '
-                                '"taper_note": ..., "other_training": ..., "eases_when": ..., "why": ..., "revisit": "YYYY-MM-DD"}')
-    held: dict = {"revisit": None, "progression": _progression_claim(raw.get("progression")),
-                  "arc": _ladder(raw.get("arc"))}
-    if held["arc"] is None:
-        held.pop("arc")
-    if str(raw.get("runs") or "").strip():
-        if not str(raw.get("quality") or "").strip():
-            raise MalformedProposal('a direction needs "quality": what the hard session is for across the block '
-                                    'and how it develops, phase by phase — a line or two (none this block: say so, and why)')
-        for key in _SLOTS:
-            held[key] = str(raw.get(key) or "").strip() or None
+        raise MalformedProposal('a direction is an object: {"destination": {"week_km": .., "easy_km": .., "hard_km": .., '
+                                '"long_km": ..}, "taper_weeks": .., "why": ..., "sources": [...], "revisit": "YYYY-MM-DD"}')
+    held: dict = {"revisit": None}
+    if raw.get("destination") not in (None, "", {}):
+        held["destination"] = _destination(raw["destination"])
+        held["taper_weeks"] = _taper_weeks(raw.get("taper_weeks"))
+        held["why"] = _text(raw.get("why"))
+        if held["why"] is None:
+            raise MalformedProposal('a destination needs "why": why that last build week fits them and the race — a line or two')
+        held["sources"] = _sources(raw.get("sources"))
+        if not held["sources"]:
+            raise MalformedProposal("a destination rests on something read: web_search read= a source on training for "
+                                    "this distance this turn, then cite it in sources")
+        for key in _PLACED:
+            if raw.get(key) not in (None, ""):
+                held[key] = str(raw[key]).strip()
+    elif any(str(raw.get(key) or "").strip() for key in _RETIRED):
+        raise MalformedProposal('the block is a destination, not a plan of sessions: send {"destination": {"week_km", '
+                                '"easy_km", "hard_km", "long_km"}, "taper_weeks", "why", "sources"}. There is no long-run '
+                                "ladder, quality list or runs line — sessions are chosen each week from the record")
     elif str(raw.get("what") or "").strip():
         for key in _LEGACY:
             held[key] = str(raw.get(key) or "").strip() or None
+        cited = _sources(raw.get("sources"))
+        if cited is not None:
+            held["sources"] = cited
     else:
-        raise MalformedProposal('a direction needs "runs": how many a week and of what kind, one line')
+        raise MalformedProposal('a direction needs "destination": the last build week in four numbers')
     if raw.get("revisit"):
         try:
             held["revisit"] = date.fromisoformat(str(raw["revisit"])).isoformat()
         except ValueError:
             raise MalformedProposal(f"revisit needs a real date (YYYY-MM-DD): {raw['revisit']!r}")
-    sources = raw.get("sources")
-    if sources not in (None, "", []):
-        if not isinstance(sources, list) or not all(isinstance(x, (str, dict)) for x in sources):
-            raise MalformedProposal('sources is a list: [{"url": ..., "title": ...}, ...]')
-        held["sources"] = [{"url": str(x.get("url") if isinstance(x, dict) else x).strip(),
-                            "title": str(x.get("title") or "").strip() if isinstance(x, dict) else ""}
-                           for x in sources]
-        if any(not x["url"] for x in held["sources"]):
-            raise MalformedProposal("every source needs its url")
     return held
 
 
@@ -455,51 +414,35 @@ class MoveService:
                                         weeks=days // 7 if days >= 0 else -((-days) // 7), extra_days=abs(days) % 7))
         return found
 
-    def check_progression(self, user_id: UUID, direction: dict, *, now: datetime) -> Progression | None:
-        """What the arithmetic says of the progression a direction claims.
-        None when it claims none. The goal is the one named (a few words of
-        its title); with one dated goal ahead, that one. Two or more and none
-        named, or a name that fits none or several: the count is reported and
-        no verdict is given. The window needs the rebuild and taper stated;
-        unstated, no verdict either — the count against the weeks left is a
-        floor, never a fit."""
-        claim = direction.get("progression") if direction else None
-        if not claim:
-            return None
-        needed = weeks_to_grow(claim["from_km"], claim["to_km"], pct=claim["per_week_pct"], km=claim["per_week_km"])
-        rebuild, taper, named = claim.get("rebuild_weeks"), claim.get("taper_weeks"), claim.get("goal")
+    def _race_for(self, user_id: UUID, named: str | None, *, now: datetime) -> TimeToGoal:
+        """The dated race a destination is for: the one named (a few words of its
+        title), or the only dated goal ahead. None ahead, or several and none
+        named: refused by name — a destination without a race date has no last
+        build week."""
         ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
-        unsure = None
+        if not ahead:
+            raise MalformedProposal("a destination is for a dated race, and no dated goal is ahead — give the goal its date first")
         if named:
             matches = [t for t in ahead if named.lower() in t.title.lower() or t.title.lower() in named.lower()]
             if len(matches) == 1:
-                goal = matches[0]
-            elif not matches and len(ahead) == 1:
-                goal = ahead[0]                        # the name was a description; the only goal is the goal
-            else:
-                goal = None
-                unsure = (f"no dated goal is called {named!r}" if not matches
-                          else f"{named!r} fits {len(matches)} dated goals: " + "; ".join(t.title for t in matches))
-        elif len(ahead) == 1:
-            goal = ahead[0]
-        else:
-            goal = None
-            unsure = ("no dated goal ahead" if not ahead
-                      else "which goal? " + "; ".join(f"{t.title} ({t.weeks}w)" for t in ahead) + " — name it in progression.goal")
-        left = goal.weeks if goal else None
-        window = fits = None
-        if goal is not None:
-            if rebuild is not None and taper is not None:
-                window = left - rebuild - taper
-                fits = needed <= window
-            else:
-                unsure = "rebuild_weeks and taper_weeks not stated — the count is a floor, not a fit"
-                if needed > left:
-                    fits = False                       # cannot fit even with nothing before or after it
-        return Progression(from_km=claim["from_km"], to_km=claim["to_km"], per_week_pct=claim["per_week_pct"],
-                           per_week_km=claim["per_week_km"], weeks_needed=needed, goal=goal.title if goal else None,
-                           weeks_left=left, rebuild_weeks=rebuild, taper_weeks=taper, window=window, fits=fits,
-                           unsure=unsure, goal_on=goal.on if goal else None)
+                return matches[0]
+            if matches:
+                raise MalformedProposal(f"{named!r} fits {len(matches)} dated goals: " + "; ".join(t.title for t in matches))
+        if len(ahead) == 1:
+            return ahead[0]                            # a name that fits none describes the only goal there is
+        raise MalformedProposal("which race? " + "; ".join(f"{t.title} ({t.weeks}w)" for t in ahead) + " — name it in goal")
+
+    def _place_destination(self, user_id: UUID, direction: dict, *, now: datetime) -> dict:
+        """Where the last build week falls: the race's week less the taper.
+        Python's dates, on the held direction."""
+        race = self._race_for(user_id, direction.get("goal"), now=now)
+        today = now.astimezone(self._tz).date()
+        race_monday = race.on - timedelta(days=race.on.weekday())
+        by = race_monday - timedelta(weeks=int(direction["taper_weeks"]))
+        if by < today - timedelta(days=today.weekday()):
+            raise MalformedProposal(f"a {direction['taper_weeks']}-week taper before {race.title} ({race.on.isoformat()}) "
+                                    "leaves no build week ahead — fewer taper weeks, or this is the taper")
+        return {"goal": race.title, "by": by.isoformat(), "race_on": race.on.isoformat()}
 
     def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime,
                      reasoning: str | None = None) -> list[PlanProposal]:
@@ -535,15 +478,6 @@ class MoveService:
         direction = _direction(plan.get("direction"))
         if not seen and direction is None:
             raise MalformedProposal("no dated days and no direction")
-        today = now.astimezone(self._tz).date()
-        if direction is not None and direction.get("arc"):
-            # The ladder ends by the race: a week after it is not a training week.
-            ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
-            if len(ahead) == 1:
-                last = date.fromisoformat(direction["arc"][-1]["week"])
-                if last > ahead[0].on:
-                    raise MalformedProposal(f"the arc runs past the race: its last week starts {last.isoformat()}, "
-                                            f"{ahead[0].title} is {ahead[0].on.isoformat()}")
         if direction is not None:
             # A source cited on a strategy was READ this turn, or it is not cited:
             # the action log is the witness.
@@ -554,24 +488,9 @@ class MoveService:
                         f"source {cited['url']} was not read this turn (web_search read= returned its text) — only "
                         "what was read is cited; drop it or read it")
                 cited["reached"] = reached                       # the log's word on how much, not the model's
-            # A progression that does not fit the time left is not put to them.
-            # Python's arithmetic, the model's numbers: it re-proposes with ones that fit.
-            sums = self.check_progression(user_id, direction, now=now)
-            if sums is not None:
-                direction["progression"] = {**direction["progression"], "weeks_needed": sums.weeks_needed,
-                                            "goal": sums.goal or direction["progression"].get("goal"),
-                                            "weeks_left": sums.weeks_left, "window": sums.window,
-                                            "fits": sums.fits, "unsure": sums.unsure,
-                                            "goal_on": sums.goal_on.isoformat() if sums.goal_on else None}
-            if sums is not None and sums.fits is False:
-                step = f"{sums.per_week_pct:g}% a week" if sums.per_week_pct is not None else f"{sums.per_week_km:g}km a week"
-                room = (f"the growth window is {sums.window} weeks ({sums.weeks_left} to {sums.goal}, less {sums.rebuild_weeks} "
-                        f"rebuilding and {sums.taper_weeks} taper)" if sums.window is not None
-                        else f"{sums.goal} is {sums.weeks_left} weeks away, before any rebuild or taper")
-                raise MalformedProposal(
-                    f"the progression doesn't fit the time: {sums.from_km:g}km to {sums.to_km:g}km at {step} takes "
-                    f"{sums.weeks_needed} weeks and {room}. Change the numbers, "
-                    "or make the target provisional and say what it rests on")
+            if direction.get("destination"):
+                # The last build week is Python's date: the race's week less the taper.
+                direction.update(self._place_destination(user_id, direction, now=now))
         if not seen and replace_week:
             raise MalformedProposal("a direction alone cannot replace the week — it would remove every stored "
                                     "session. Send it without replace_week, or send the week you mean")
@@ -670,7 +589,7 @@ class MoveService:
                 when = datetime.combine(date.fromisoformat(direction["revisit"]), time(hour=_REVIEW_HOUR), tzinfo=self._tz)
                 if when > now:
                     new_id = str(self._reminders.set(
-                        user_id, f"Review the training direction: {direction.get('runs') or direction.get('what') or ''}".rstrip(': '),
+                        user_id, f"Review the training direction: {_direction_label(direction)}".rstrip(': '),
                         when, kind="check_in", now=now).id)
         except Exception:
             _log.warning("the review check-in could not be rescheduled", exc_info=True)
@@ -816,37 +735,10 @@ class MoveService:
             raise BadSource("source names no record")
         return "; ".join(parts)
 
-    # -- the current assessment ----------------------------------------------------
-    # The coach's reading of where they are: capability, what limits progress,
-    # why the approach fits, what is still unknown. Its evidence is named and
-    # summarised by Python. Revisable without a press — it is the coach's, not
-    # an agreement — and dated.
-
-    def assess(self, user_id: UUID, *, capability: str, limiter: str, fit: str, now: datetime,
-               uncertain: str | None = None, evidence: str | None = None) -> dict:
-        parts = {"capability": _text(capability),
-                 "limiter": _text(limiter),
-                 "fit": _text(fit),
-                 "uncertain": _text(uncertain)}
-        if not all(parts[k] for k in ("capability", "limiter", "fit")):
-            raise ValueError("an assessment needs capability, limiter and fit")
-        refs = str(evidence or "").strip() or None
-        if refs is None:
-            raise BadSource("an assessment names its evidence: entry:<id>, activity:<id>, health:<date> or goal:<id>, "
-                            "comma-separated")
-        assessment = {**parts, "evidence": self._evidence_for(user_id, refs),
-                      "updated_on": now.astimezone(self._tz).date().isoformat()}
-        existing = self._repo.get(user_id)
-        plan = dict(existing.plan) if existing and existing.plan else {}
-        self._repo.upsert(TrainingPlan(
-            user_id=user_id, goal_id=existing.goal_id if existing else None,
-            baseline=existing.baseline if existing else None, plan={**plan, "assessment": assessment}))
-        self._project_plan(user_id)
-        return assessment
-
-    def assessment(self, user_id: UUID) -> dict | None:
-        plan = self._repo.get(user_id)
-        return (plan.plan.get("assessment") if plan and plan.plan else None) or None
+    # (The assessment — the coach's dated reading of capability, limiter and fit —
+    # was retired 22 Nov 2026: written once on 15 Oct, never revised, and read
+    # every turn as if current. The gap below says the same things from the
+    # record, recomputed each turn. A stored one is left in the row, unread.)
 
     def decisions(self, user_id: UUID, *, limit: int = _DECISIONS_SHOWN) -> tuple[list[PlanProposal], list[PlanProposal]]:
         """What they agreed: weeks with their reasoning, directions — newest
@@ -970,19 +862,18 @@ class MoveService:
         return "; ".join([f"this week {runs} run{'s' if runs != 1 else ''}", *self._marks_parts(marks)])
 
     def block_against_record(self, user_id: UUID, direction: dict, *, now: datetime) -> str | None:
-        """The same facts under a proposed block: the peak it names (the
-        progression's to_km), beside the longest run, the biggest week, the
-        biggest month and the last four weeks on record. The block was where
-        a soft peak hid (15 Oct 2026: 19km proposed over a 20km record, three
-        runs over a four-run habit) — the week carried the marks, the block
-        did not. None when there is no record."""
+        """The same facts under a proposed block: the destination it names,
+        beside the longest run, the biggest week, the biggest month and the
+        last four weeks on record. The block was where a soft peak hid (15 Oct
+        2026: 19km proposed over a 20km record, three runs over a four-run
+        habit) — the week carried the marks, the block did not. None when
+        there is no record."""
         marks = self.marks(user_id, now=now)
         if marks is None or marks.longest is None:
             return None
-        claim = (direction or {}).get("progression") or {}
-        top = ladder_peak((direction or {}).get("arc"))
-        peak = (f"peak long run proposed {top[0]:g}km" if top else
-                f"peak long run proposed {float(claim['to_km']):g}km" if claim.get("to_km") else "no peak long run named")
+        dest = (direction or {}).get("destination") or {}
+        peak = (f"destination week {dest['week_km']:g}km, long run {dest['long_km']:g}km" if dest
+                else "no destination named")
         parts = [peak, *self._marks_parts(marks)]
         month = self._biggest_month(user_id, now=now)
         if month is not None:
@@ -1020,6 +911,128 @@ class MoveService:
         if marks.longest_recent is not None:
             parts.append(f"longest lately {marks.longest_recent.distance_km:g}km")
         return parts
+
+    # -- the gap: where they are, where the record says they need to be -----------
+    # Computed every planning turn from the watch and the goals, never stored
+    # (22 Nov 2026). The coach had always been told WHEN the race was; it had
+    # never been told where the weeks were going, or where its last build was
+    # at the same point — so it copied the week before.
+
+    def gap(self, user_id: UUID, *, now: datetime) -> Gap | None:
+        today = now.astimezone(self._tz).date()
+        monday = today - timedelta(days=today.weekday())
+        # "Now" is the last whole weeks. On a Sunday the week just run is one of them:
+        # the planning turn happens on Sunday night, and that week is its evidence.
+        end = monday + timedelta(days=7) if today.weekday() == 6 else monday
+        direction = existing_direction(self._repo.get(user_id)) or {}
+        destination = dict(direction) if direction.get("destination") else None
+        legacy = None
+        when = direction.get("agreed_on")
+        pressed = f"their press, {date.fromisoformat(when).strftime('%-d %b')}" if when else "their press"
+        if destination is None and direction.get("runs"):
+            legacy = (f"A block agreed ({pressed}) in an older shape — a plan of sessions and a long-run ladder — "
+                      "is on record and is not read.")
+        elif destination is None and direction.get("what"):
+            legacy = (f"Agreed instead ({pressed}): {direction['what']}"
+                      + (f" — why: {direction['why']}" if direction.get("why") else "") + ".")
+        revisit = None
+        if direction.get("revisit"):
+            try:
+                revisit = date.fromisoformat(str(direction["revisit"]))
+            except ValueError:
+                revisit = None
+        ahead = [t for t in self.time_to_goals(user_id, now=now) if t.days >= 0]
+        race = None
+        if destination is not None and destination.get("goal"):
+            race = next((t for t in ahead if t.title == destination["goal"]), None)
+        if race is None and ahead:
+            race = min(ahead, key=lambda t: t.days)
+        taper = int(destination["taper_weeks"]) if destination is not None else None
+        build_left = last_build = None
+        if race is not None and taper is not None:
+            build_left = max(race.weeks - taper, 0)
+            last_build = race.on - timedelta(days=race.on.weekday()) - timedelta(weeks=taper)
+        planned = self._planned_types(user_id)
+        begins = self._repo.first_workout_day(user_id)
+        now_point = None
+        if begins is not None:
+            now_point = self._block_point(user_id, end - timedelta(weeks=_GAP_WEEKS), end - timedelta(days=1), planned)
+        made = Gap(today=today, race_title=race.title if race else None, race_on=race.on if race else None,
+                   weeks_to_race=race.weeks if race else None, taper_weeks=taper, build_weeks_left=build_left,
+                   last_build_monday=last_build, now=now_point, destination=destination, legacy_block=legacy,
+                   revisit=revisit)
+        reference = self._last_race(user_id, before=today)
+        if reference is None or begins is None:
+            return made
+        ref_monday = reference.target_date - timedelta(days=reference.target_date.weekday())
+        at_point = None
+        if race is not None:
+            then = ref_monday - timedelta(weeks=race.weeks) + (end - monday)   # the same weeks out from that race, same cut
+            if then - timedelta(weeks=_GAP_WEEKS) >= begins - timedelta(days=6):
+                at_point = self._block_point(user_id, then - timedelta(weeks=_GAP_WEEKS), then - timedelta(days=1), planned)
+        peak = peak_out = None
+        first = ref_monday - timedelta(weeks=_REFERENCE_WEEKS)
+        runs = [w for w in self._repo.workouts_between(user_id, first, ref_monday - timedelta(days=1), limit=_LOGBOOK_CEILING)
+                if _is_sport(w, "run")]
+        weeks = [wk for wk in by_week(runs, first, ref_monday - timedelta(days=1)) if wk.whole]
+        with_km = [(wk, t) for wk in weeks for t in wk.sports if _sport_is(t.sport, "run") and t.distance_km]
+        if with_km:
+            top = max(with_km, key=lambda pair: pair[1].distance_km)[0]
+            peak = self._block_point(user_id, top.monday, top.monday + timedelta(days=6), planned)
+            peak_out = (ref_monday - top.monday).days // 7
+        return Gap(**{**made.__dict__, "reference_title": reference.title, "reference_on": reference.target_date,
+                      "reference_notes": (reference.notes or "").strip() or None, "reference_at_point": at_point,
+                      "reference_peak": peak, "reference_peak_weeks_out": peak_out})
+
+    def _last_race(self, user_id: UUID, *, before: date):
+        """The most recent race already run, from the goals — or None. A reader
+        without `list_past_races` holds no reference."""
+        past = getattr(self._goals, "list_past_races", None)
+        if past is None:
+            return None
+        try:
+            races = past(user_id, before=before)
+        except Exception:
+            _log.warning("past races could not be read", exc_info=True)
+            return None
+        return max(races, key=lambda g: g.target_date, default=None)
+
+    def _planned_types(self, user_id: UUID) -> dict[date, str]:
+        """What kind of session was planned on each date, from every agreed week
+        and the stored one — the first word on a run's kind."""
+        kinds: dict[date, str] = {}
+        sessions = [s for p in self._repo.agreed_proposals(user_id, limit=_LOGBOOK_CEILING) if p.kind == "week"
+                    for s in p.plan.get("week") or []]
+        sessions.extend(self.week_sessions(user_id))
+        for s in sessions:
+            if not isinstance(s, dict) or not s.get("date") or not s.get("type"):
+                continue
+            try:
+                kinds[date.fromisoformat(str(s["date"]))] = str(s["type"]).lower()
+            except ValueError:
+                continue
+        return kinds
+
+    def _block_point(self, user_id: UUID, first: date, last: date, planned: dict[date, str]) -> BlockPoint:
+        """A stretch of whole weeks read per kind of run. Every figure from the record."""
+        runs = [w for w in self._repo.workouts_between(user_id, first, last, limit=_LOGBOOK_CEILING) if _is_sport(w, "run")]
+        weeks = [wk for wk in by_week(runs, first, last) if wk.whole]
+        totals = [next((t.distance_km for t in wk.sports if _sport_is(t.sport, "run") and t.distance_km is not None), None)
+                  for wk in weeks]
+        known = [t for t in totals if t is not None]
+        kinds: dict[str, list[RunLog]] = {"easy": [], "hard": [], "long": []}
+        unlabelled = 0
+        for w in runs:
+            kind = run_kind(w, planned.get(w.ran_on))
+            if kind is None:
+                unlabelled += 1
+            else:
+                kinds[kind].append(w)
+        return BlockPoint(first=first, last=last, weeks=len(weeks),
+                          week_km_lo=round(min(known), 1) if known else None,
+                          week_km_hi=round(max(known), 1) if known else None,
+                          easy=_run_range(kinds["easy"]), hard=_run_range(kinds["hard"]), long=_run_range(kinds["long"]),
+                          unlabelled=unlabelled)
 
     def _biggest_month(self, user_id: UUID, *, now: datetime) -> tuple[str, float] | None:
         """The calendar month with the most running distance on record: ('Nov 2025', 125.8)."""
@@ -1651,6 +1664,34 @@ def type_totals(detail: Any) -> tuple[list[dict], list[dict]]:
     for row in phases:
         row["label"] = _PHASES.get(row["label"], row["label"])
     return moving, phases
+
+
+def run_kind(w: RunLog, planned_type: str | None) -> str | None:
+    """easy, hard or long — from words in the watch's name first, else from the
+    kind of session set for that date; None when neither says. Never guessed from size."""
+    name = w.name or ""
+    if _LONG_WORDS.search(name):          # the watch's name first: it is what they ran, whatever the day was set as
+        return "long"
+    if _HARD_WORDS.search(name):
+        return "hard"
+    if _EASY_WORDS.search(name):
+        return "easy"
+    kind = (planned_type or "").lower()
+    if kind in _LONG_TYPES:
+        return "long"
+    if kind in _HARD_TYPES:
+        return "hard"
+    if kind in _EASY_TYPES:
+        return "easy"
+    return None
+
+
+def _run_range(runs: list[RunLog]) -> RunRange:
+    far = [w.distance_km for w in runs if w.distance_km]
+    timed = [w.duration_min for w in runs if w.duration_min]
+    return RunRange(count=len(runs),
+                    km_lo=round(min(far), 1) if far else None, km_hi=round(max(far), 1) if far else None,
+                    min_lo=round(min(timed)) if timed else None, min_hi=round(max(timed)) if timed else None)
 
 
 def by_sport(workouts: list[RunLog]) -> tuple[SportTotal, ...]:

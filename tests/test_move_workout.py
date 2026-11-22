@@ -958,7 +958,7 @@ class TestMoveUpdateFold(unittest.TestCase):
         svc.save_plan(self.user, plan={"arc": "base", "week": [{"date": "2026-09-15", "type": "easy", "detail": "5k"}]})
         out = handle_move_update(self.user, {"what": "baseline", "baseline": "Z2 ~7:00/km"},
                                  now, move_service=svc)
-        self.assertIn("plan, athlete, assessment, or workout", out)
+        self.assertIn("plan, athlete, or workout", out)
         self.assertIsNone(self.repo.plan.baseline)
         self.assertEqual(len(self.repo.plan.plan["week"]), 1)
 
@@ -977,7 +977,7 @@ class TestMoveUpdateFold(unittest.TestCase):
         out = handle_move_update(self.user if hasattr(self, "user") else uuid.uuid4(),
                                  {"what": "race"}, datetime.now(timezone.utc),
                                  move_service=self._service())
-        self.assertIn("plan, athlete, assessment, or workout", out)
+        self.assertIn("plan, athlete, or workout", out)
 
 
 from datetime import datetime as _dt, timezone as _tz
@@ -1596,9 +1596,9 @@ class TestTheCoachStartsFromWhatWasDone:
         days = self._section(context, "Day by day, planned beside done (the last 14 days; days with nothing are left out):", "By week")
         assert days == [
             "  Tue 10 Mar (today) | planned: rest | done: nothing recorded yet",
-            '  Mon 9 Mar | planned: long: 65min | done: running 6.0km, 47:00, 7:50/km, avg HR 155 (Morning Run)'
+            '  Mon 9 Mar | planned: long | done: running 6.0km, 47:00, 7:50/km, avg HR 155 (Morning Run)'
             ' — they said: "cut it short, too hot"',
-            "  Sat 7 Mar | planned: easy: 30min | done: nothing recorded",
+            "  Sat 7 Mar | planned: easy | done: nothing recorded",
             "  Fri 6 Mar | planned: nothing | done: strength training 1:00:00 (Gym)",
         ]
 

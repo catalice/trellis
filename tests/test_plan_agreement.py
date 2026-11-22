@@ -275,7 +275,7 @@ class TestUnfinishedBusinessIsARecord:
         _propose(move, user)
         tomorrow = T1 + timedelta(days=1)
         context = move_context_loader(move, _Goals())(user, tomorrow)
-        assert "PROPOSED BY YOU, NOT STORED" in context and "2026-03-13 — easy: 35min" in context
+        assert "You proposed a week (NOT STORED)" in context and "2026-03-13 — easy: 35min" not in context   # named, not re-read
         assert "waiting for their answer" in move_snapshot(move)(user, tomorrow)
 
     def test_once_answered_it_is_gone_from_both(self, app):
@@ -310,14 +310,14 @@ class TestWhatWasAgreedOutlivesTheConversation:
             "• Why: poor sleep and a cold; they want to enjoy it",
             "• Look again: Mon 23 Mar — a review check-in is set that morning on your press",
             "(Your training week is not changed by this.)"]
-        assert not (move.get_plan(user).plan.get('direction') or move.get_plan(user).plan.get('week'))
+        assert (move.get_plan(user) is None or not (move.get_plan(user).plan.get('direction') or move.get_plan(user).plan.get('week')))
 
     def test_suggested_is_not_agreed(self, app):
         move, _, user, _ = app
         _propose(move, user, plan=EASIER)
         context = self._context(move, user, T2)
         assert "AGREED — their press" not in context
-        assert "PROPOSED BY YOU, NOT AGREED" in context and "Direction: easier running" in context
+        assert "You proposed a direction (NOT AGREED)" in context and "easier running" not in context
 
     def test_their_press_makes_it_agreed_and_it_is_there_days_later(self, app):
         move, decisions, user, _ = app
@@ -327,8 +327,8 @@ class TestWhatWasAgreedOutlivesTheConversation:
         assert said.startswith("Stored, exactly as shown:") and "Direction: easier running, no hard sessions" in said
         assert [s["date"] for s in _stored(move, user)] == [s["date"] for s in WEEK["week"]]   # the week is untouched
         context = self._context(move, user, T2 + timedelta(days=4))
-        assert ("AGREED — their press, 8 Mar:\n  Direction: easier running, no hard sessions\n"
-                "  Why: poor sleep and a cold; they want to enjoy it\n  Look again: Mon 23 Mar") in context
+        assert ("Agreed instead (their press, 8 Mar): easier running, no hard sessions — why: poor sleep and a cold; "
+                "they want to enjoy it.") in context and "Look again: Mon 23 Mar." in context
         assert "due to be looked at again" not in context
 
     def test_on_the_day_it_is_due_the_coach_is_told_to_raise_it(self, app):
@@ -343,17 +343,17 @@ class TestWhatWasAgreedOutlivesTheConversation:
         back = {"direction": {"what": "back to the full plan", "why": "slept well all week"}}
         _press(decisions, user, "store", _propose(move, user, plan=back, at=T3), at=T3 + timedelta(minutes=1))
         context = self._context(move, user, T3 + timedelta(days=1))
-        assert "Direction: back to the full plan" in context and "easier running" not in context
+        assert "Agreed instead (their press, 8 Mar): back to the full plan" in context and "easier running" not in context
 
     def test_change_it_stores_nothing(self, app):
         move, decisions, user, _ = app
         _press(decisions, user, "change", _propose(move, user, plan=EASIER))
-        assert not (move.get_plan(user).plan.get('direction') or move.get_plan(user).plan.get('week')) and "AGREED" not in self._context(move, user, T3)
+        assert (move.get_plan(user) is None or not (move.get_plan(user).plan.get('direction') or move.get_plan(user).plan.get('week'))) and "AGREED" not in self._context(move, user, T3)
         assert move.open_proposals(user) == []
 
     @pytest.mark.parametrize("direction, why", [
-        ({"why": "tired"}, 'a direction needs "runs"'),
-        ({"runs": "4 a week: 1 quality, 2 easy, 1 long"}, 'a direction needs "quality"'),
+        ({"why": "tired"}, 'a direction needs "destination"'),
+        ({"runs": "4 a week: 1 quality, 2 easy, 1 long"}, "the block is a destination, not a plan of sessions"),
         ({"what": "easier", "revisit": "after the holiday"}, "revisit needs a real date"),
         ("easier running", 'a direction is an object'),
     ])

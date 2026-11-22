@@ -779,19 +779,20 @@ class ObsidianVault:
             ]
             plan_doc = plan.plan if plan is not None and plan.plan else {}
             direction = plan_doc.get("direction") or {}
-            if direction.get("runs") or direction.get("what"):
-                strategy = [f"## Strategy (agreed {direction['agreed_on']})" if direction.get("agreed_on") else "## Strategy"]
-                if direction.get("runs"):
-                    for key, label in (("runs", "Runs"), ("other_training", "Other training"), ("eases_when", "Eases when"),
-                                       ("why", "Why"), ("taper_note", "Taper"), ("revisit", "Look again")):
+            if direction.get("destination") or direction.get("what"):
+                strategy = [f"## Destination (agreed {direction['agreed_on']})" if direction.get("agreed_on") else "## Destination"]
+                if direction.get("destination"):
+                    dest = direction["destination"]
+                    strategy.append(f"- {dest['week_km']:g}km a week · easy runs {dest['easy_km']:g}km · hard session "
+                                    f"{dest['hard_km']:g}km · long run {dest['long_km']:g}km"
+                                    + (f" — by w/c {direction['by']}" if direction.get("by") else ""))
+                    if direction.get("taper_weeks") is not None:
+                        strategy.append(f"- Taper: {direction['taper_weeks']} weeks" + (f" to {direction['goal']}" if direction.get("goal") else ""))
+                    for key, label in (("why", "Why"), ("revisit", "Look again")):
                         if direction.get(key):
                             strategy.append(f"- {label}: {direction[key]}")
-                    if isinstance(direction.get("arc"), list):
-                        strategy.append("- Long runs, by week:")
-                        for w in direction["arc"]:
-                            km = f"{float(w['long_km']):g}km" if w.get("long_km") else ""
-                            body = ", ".join(p for p in (km, str(w.get("note") or "")) if p) or "—"
-                            strategy.append(f"    - w/c {w['week']}: {body}")
+                    for cited in direction.get("sources") or []:
+                        strategy.append(f"- Source ({cited.get('reached') or 'read'}): {cited.get('title') or cited['url']} — {cited['url']}")
                 else:
                     strategy.append(f"- {direction['what']}")
                     for key, label in (("why", "Why"), ("emphasis", "Emphasis now"), ("reconsider", "Reconsider if"),
@@ -799,15 +800,8 @@ class ObsidianVault:
                         if direction.get(key):
                             strategy.append(f"- {label}: {direction[key]}")
                 parts.append("\n".join(strategy) + "\n")
-            made = plan_doc.get("assessment") or {}
-            if made.get("capability"):
-                parts.append("\n".join([f"## Assessment ({made.get('updated_on', '')})",
-                                        f"- Capability: {made['capability']}", f"- Limits progress: {made.get('limiter', '')}",
-                                        f"- Why the approach fits: {made.get('fit', '')}"]
-                                       + ([f"- Still unknown: {made['uncertain']}"] if made.get("uncertain") else [])
-                                       + ([f"- Evidence: {made['evidence']}"] if made.get("evidence") else [])) + "\n")
             arc = plan_doc.get("arc")
-            if arc and not isinstance(direction.get("arc"), list):
+            if arc and isinstance(arc, str):
                 parts.append(f"## Arc\n{arc}\n")
             if plan_doc.get("reasoning"):
                 parts.append(f"## Why this week\n{plan_doc['reasoning']}\n")
