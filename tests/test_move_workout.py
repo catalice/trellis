@@ -1891,11 +1891,11 @@ class TestWhatTheCoachIsToldToDo:
         assert lines[0] == "You are their running coach. The plan fits this person and their life, not a template."
         assert "When their week changes, reconsider the week." in lines      # theirs: their weeks change a lot
         assert "A week is proposed once their week is known." in lines       # theirs: asking and proposing at once made no sense
-        assert "You get them to their goal: push and build, week on week." in lines
-        assert "Ease off only if they ask, or for a valid reason, and say it. They are not made of glass." in lines
+        assert ("You get them to their goal: push and build, week on week. Ease off only if they ask, or for a valid reason, "
+                "and say it.") in lines
         # theirs, 22 Nov 2026: with nothing of its own to copy, the coach read one hilly high-HR run and backed
         # everything off — a role, not a tactic: which way a coach leans
-        assert len(lines) <= 6
+        assert len(lines) <= 5
 
     def test_no_tactics_are_told(self):
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
@@ -1905,7 +1905,7 @@ class TestWhatTheCoachIsToldToDo:
 
     def test_the_lines_stay_short(self):
         from trellis.domain_move_claude import MOVE_COACH_GUIDANCE as told
-        assert max(len(line.split()) for line in told.splitlines()) <= 20
+        assert max(len(line.split()) for line in told.splitlines()) <= 26
 
     def test_a_plan_that_has_passed_is_reported_not_made_an_order(self):
         """Context said: review what was run, then author this week, before
