@@ -468,6 +468,122 @@ class TestWhatWasDoneIsSaidByTheRecord:
 # From reading the transcripts as coaching (14 Oct): what fell short, and the fixes
 # =====================================================================================
 
+class TestEachWeekBuildsOnTheLast:
+    """22 Nov 2026, late: with nothing of its own left to copy, the coach eased
+    three weeks in a row on its own judgement. Python now sets every proposed
+    week against last week's record. It passes when it builds, is at the cap or
+    is the taper; a hold, an ease or a deload asks — a reason on the card, and
+    their press is the yes. The numbers are the user's."""
+
+    # T1 is Sunday 8 Mar 2026 night: last week is 2–8 Mar, the week just run.
+    LAST = date(2026, 3, 2)
+
+    def _last_week(self, pg_database, pg_user, *, km=(5.0, 5.0, 7.0, 16.0)):
+        easy1, easy2, hard, long = km
+        _plant_run(pg_database, pg_user, self.LAST, "Easy run", easy1, easy1 * 7.5)
+        _plant_run(pg_database, pg_user, self.LAST + timedelta(days=2), "Intervals", hard, hard * 6.5)
+        _plant_run(pg_database, pg_user, self.LAST + timedelta(days=4), "Easy run", easy2, easy2 * 7.5)
+        _plant_run(pg_database, pg_user, self.LAST + timedelta(days=6), "Long run", long, long * 7.6)
+
+    @staticmethod
+    def _week(*, easy=("6km", "6km"), long="18km", reps=(5, "3min")):
+        n, each = reps
+        return {"week": [
+            {"date": "2026-03-10", "type": "easy", "steps": [{"kind": "run", "distance": easy[0]}], "detail": "easy"},
+            {"date": "2026-03-11", "type": "intervals", "steps": [
+                {"kind": "warmup", "duration": "10min"},
+                {"kind": "repeat", "times": n, "steps": [{"kind": "interval", "duration": each, "pace": "6:00-6:15"},
+                                                       {"kind": "recovery", "duration": "2min"}]},
+                {"kind": "cooldown", "duration": "10min"}], "detail": "reps"},
+            {"date": "2026-03-13", "type": "easy", "steps": [{"kind": "run", "distance": easy[1]}], "detail": "easy"},
+            {"date": "2026-03-15", "type": "long", "steps": [{"kind": "run", "distance": long}], "detail": "long"},
+        ]}
+
+    def test_a_week_that_builds_passes_and_the_card_says_how(self, move, pg_user, pg_database):
+        self._last_week(pg_database, pg_user)
+        (held,) = move.propose_plan(pg_user, plan=self._week(), replace_week=False, now=T1, reasoning=WHY)
+        line = held.plan["build"]
+        # the easy and long runs name km, the reps name minutes: the week is added up in km, the timed steps
+        # at last week's pace for their kind, and marked as the estimate it is
+        assert line == ("Against last week (2 Mar – 8 Mar, done): week 33 → ≈37.1km (+12%) · long 16 → 18km · "
+                        "hard session 45.5 → 45 min — builds on last week: week +12%, long run +2km.")
+        assert line in render_proposal(held)
+        result = handle_move_update(pg_user, {"what": "plan", "plan": self._week(), "reasoning": WHY}, T1, move_service=move)
+        assert "On the card, Python's count: Against last week" in result
+
+    def test_a_week_that_holds_or_eases_is_refused_without_a_reason_and_asks_with_one(self, move, pg_user, pg_database):
+        self._last_week(pg_database, pg_user)
+        easier = self._week(easy=("5km", "5km"), long="14km", reps=(5, "3min"))
+        with pytest.raises(MalformedProposal, match="this week does not build on last week"):
+            move.propose_plan(pg_user, plan=easier, replace_week=False, now=T1, reasoning=WHY)
+        result = handle_move_update(pg_user, {"what": "plan", "plan": easier, "reasoning": WHY}, T1, move_service=move)
+        assert result.status is Status.FAILED and result.correctable and "send eases" in result
+        assert move.open_proposals(pg_user) == []
+        (held,) = move.propose_plan(pg_user, plan=easier, replace_week=False, now=T1, reasoning=WHY,
+                                    eases="your period is due and you asked for a gentler week")
+        assert held.plan["build"].endswith("— EASES OFF, because: your period is due and you asked for a gentler week. "
+                                           "Store this means you agree.")
+        assert held.plan["eases"] == "your period is due and you asked for a gentler week"
+        same = self._week(easy=("5km", "5km"), long="16km", reps=(5, "3min"))
+        (held,) = move.propose_plan(pg_user, plan=same, replace_week=False, now=T1, reasoning=WHY, eases="a flat week on purpose")
+        assert "— HOLDS, because: a flat week on purpose." in held.plan["build"]
+
+    def test_three_minutes_more_hard_work_is_a_build_on_its_own(self, move, pg_user, pg_database):
+        self._last_week(pg_database, pg_user)
+        with pytest.raises(MalformedProposal):
+            move.propose_plan(pg_user, plan=self._week(easy=("5km", "5km"), long="16km", reps=(5, "3min")),
+                              replace_week=False, now=T1, reasoning=WHY)
+        # no laps held for last week's session, so the whole hard session is compared, both sides: 45.5 min done
+        (held,) = move.propose_plan(pg_user, plan=self._week(easy=("5km", "5km"), long="16km", reps=(6, "3min")),
+                                    replace_week=False, now=T1, reasoning=WHY)
+        assert held.plan["build"].endswith("· hard session 45.5 → 50 min — builds on last week: hard session +4.5 min.")
+
+    def test_the_taper_passes_before_a_dated_race(self, pg_database, pg_user):
+        move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 3, 22)), TZ)
+        self._last_week(pg_database, pg_user)
+        (held,) = move.propose_plan(pg_user, plan=self._week(easy=("4km", "4km"), long="10km"), replace_week=False, now=T1, reasoning=WHY)
+        assert held.plan["build"].endswith("— taper: 2 weeks and 0 days to Finish the half marathon.")
+
+    def test_a_deload_needs_built_weeks_behind_it_and_a_reason(self, move, pg_user, pg_database):
+        self._last_week(pg_database, pg_user)
+        easier = self._week(easy=("5km", "5km"), long="12km")
+        with pytest.raises(MalformedProposal, match="a deload needs 3 built weeks behind it and the record shows 0"):
+            move.propose_plan(pg_user, plan=easier, replace_week=False, now=T1, reasoning=WHY, eases="a trip", deload=True)
+        for weeks_back, long in ((1, 14.0), (2, 12.0), (3, 10.0)):             # three weeks, each built on the one before
+            monday = self.LAST - timedelta(weeks=weeks_back)
+            _plant_run(pg_database, pg_user, monday, "Easy run", 5.0, 38)
+            _plant_run(pg_database, pg_user, monday + timedelta(days=6), "Long run", long, long * 7.6)
+        with pytest.raises(MalformedProposal, match="a deload says what it is around"):
+            move.propose_plan(pg_user, plan=easier, replace_week=False, now=T1, reasoning=WHY, deload=True)
+        (held,) = move.propose_plan(pg_user, plan=easier, replace_week=False, now=T1, reasoning=WHY,
+                                    eases="Scotland, one pair of shoes", deload=True)
+        assert "— DELOAD after 3 built weeks, because: Scotland, one pair of shoes. Store this means you agree." in held.plan["build"]
+
+    def test_at_the_cap_holding_counts(self, move, pg_user, pg_database):
+        self._last_week(pg_database, pg_user, km=(10.0, 10.0, 10.0, 21.0))       # 51km, a 21km long run on record
+        (held,) = move.propose_plan(pg_user, plan=self._week(easy=("11km", "11km"), long="20km", reps=(9, "3min")),
+                                    replace_week=False, now=T1, reasoning=WHY)
+        assert "— at the cap (50km weeks, a 21km long run reached): holding counts." in held.plan["build"]
+
+    def test_nothing_run_last_week_means_nothing_to_build_on(self, move, pg_user):
+        (held,) = move.propose_plan(pg_user, plan=self._week(), replace_week=False, now=T1, reasoning=WHY)
+        assert held.plan["build"] == "Last week (2 Mar – 8 Mar): nothing run, so nothing to build on."
+
+    def test_a_session_is_measured_from_its_steps(self):
+        from trellis.domain_move_service import planned_session
+        reps = planned_session({"type": "intervals", "steps": [
+            {"kind": "warmup", "duration": "10min"},
+            {"kind": "repeat", "times": 5, "steps": [{"kind": "interval", "duration": "3min", "pace": "6:00-6:15"},
+                                                    {"kind": "recovery", "duration": "2min"}]},
+            {"kind": "cooldown", "duration": "10min"}]})
+        assert (reps.kind, reps.minutes, reps.work_min, reps.km) == ("hard", 45.0, 15.0, None)   # easy steps have no pace: no km
+        long = planned_session({"type": "long", "steps": [{"kind": "run", "distance": "18km", "pace": "7:38-7:42"}]})
+        assert (long.kind, long.km, long.minutes) == ("long", 18.0, 138.0)
+        easy = planned_session({"type": "easy", "detail": "Easy 40 min, chat pace"})          # no steps: the one figure named
+        assert (easy.kind, easy.minutes, easy.km) == ("easy", 40.0, None)
+        assert planned_session({"type": "strength", "detail": "with the trainer"}) is None
+
+
 class TestThePrescriptionIsSetAgainstTheRecord:
     """Run 7 gave a forty-minute long run to an athlete whose record held
     12km six weeks earlier and no injury. The latest fortnight anchored it.

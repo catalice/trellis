@@ -516,6 +516,7 @@ def _script() -> list[Step]:
                                      "text": "the baby is up at night this week; two hours' sleep on the 1st–2nd"}),
                     ("move_update", {"what": "plan", "reasoning": "A night like that costs the morning run, not the week. "
                                      "Wednesday's run is gone, not moved; the rest stands, the long run five minutes shorter.",
+                                     "eases": "two hours' sleep last night — this week holds rather than builds, and you said the morning run was gone",
                                      "plan": {"week": [
                                          {"date": _d(WEEK_1["thu"]), "type": "strength", "detail": "with the trainer"},
                                          {"date": _d(WEEK_1["fri"]), "type": "rest", "detail": ""},
@@ -532,6 +533,7 @@ def _script() -> list[Step]:
         Step(tools=(("move_update", {"what": "plan", "reasoning": "Christmas: away from the 24th, nothing on the 25th or "
                                      "26th. The long run goes to Thursday morning before you travel; Tuesday easy; the 27th "
                                      "is a short run if there's time, else nothing. Monday and Wednesday are the trainer's.",
+                                     "eases": "Christmas: away from the 24th to the 27th, no running on the 25th or 26th",
                                      "plan": {"week": [
                                          {"date": _d(XMAS["mon"]), "type": "strength", "detail": "with the trainer"},
                                          {"date": _d(XMAS["tue"]), "type": "easy", "detail": "30min easy"},

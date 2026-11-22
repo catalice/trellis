@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Protocol
 from uuid import UUID, uuid4
@@ -92,6 +92,42 @@ class TimeToGoal:
     extra_days: int
 
 
+@dataclass(frozen=True)
+class PlannedSession:
+    """One proposed session added up from its steps. A figure that cannot be
+    told from the steps is None, and `whole` says whether every step counted."""
+    kind: str                      # easy | hard | long
+    km: float | None
+    minutes: float | None
+    work_min: float | None         # minutes at effort: interval steps, and run steps inside a repeat
+    km_whole: bool
+    min_whole: bool
+    estimated: bool = False        # a step borrowed last week's pace for its kind
+
+
+@dataclass(frozen=True)
+class DoneWeek:
+    """Last week, from the watch, per kind of run. None = not recorded."""
+    first: date
+    last: date
+    runs: int
+    km: float | None
+    minutes: float | None
+    long_km: float | None
+    long_min: float | None
+    hard_work_min: float | None    # minutes at effort from the laps when held, else the hard session whole
+    hard_from_laps: bool
+    paces: dict[str, float] = field(default_factory=dict)   # seconds per km by kind, whole-session, for estimates
+
+
+@dataclass(frozen=True)
+class BuildCheck:
+    """What Python says of a proposed week against last week's record."""
+    state: str                     # first | builds | cap | taper | holds | eases | deload | unmeasured
+    line: str                      # on the card and in the tool result
+    needs_yes: bool                # their press is the approval of a hold, ease or deload
+
+
 class NoSuchWorkout(LookupError):
     """The day has activities, but none of the sport named (not synced yet?)."""
     def __init__(self, sport: str, that_day: list) -> None:
@@ -112,6 +148,18 @@ _HARD_WORDS = re.compile(r"interval|tempo|fartlek|hill|repeat|\breps?\b|time tri
 _EASY_WORDS = re.compile(r"\beasy\b|recovery|\bjog\b|shake", re.I)
 _GAP_WEEKS = 4           # whole weeks read as "now", and as "at this point" of the last build
 _REFERENCE_WEEKS = 16    # weeks before the last race searched for its peak week
+# The build check (22 Nov 2026, the user's numbers): a proposed week is set against LAST WEEK'S
+# RECORD — what the watch holds — and passes when it builds, is at the cap, or is the taper.
+# Everything else (a hold, an ease, a deload) asks: a reason on the card, and their press is the yes.
+BUILD_WEEK_PCT = 5.0       # the week's total, up at least this much...
+BUILD_LONG_KM = 1.0        # ...or the long run, up at least this...
+BUILD_LONG_MIN = 7.0       # (when both sides are only timed)
+BUILD_HARD_MIN = 3.0       # ...or the hard session's work, up at least this. Any one.
+CAP_WEEK_KM = 50.0         # past this, holding the week counts as built (from the goal's arithmetic, not an old block)
+CAP_LONG_KM = 21.0         # reached once, holding the long run counts as built
+TAPER_WEEKS = 3            # the last weeks before a dated race: easing passes
+DELOAD_AFTER_BUILDS = 3    # a deload needs this many built weeks behind it
+HOLD_PCT = 5.0             # within this of last week is a hold, not an ease
 _MOST_IN_A_DAY = 50      # activities read for one day — far past any real day
 _LATEST_SEARCHED = 30    # how far back "the latest of that sport" looks
 _LOGBOOK_CEILING = 5000  # activities read for one stretch — years of training
@@ -205,6 +253,88 @@ def steps_summary(steps: list) -> str:
     return " · ".join(one(x) for x in steps if isinstance(x, dict))
 
 
+def _pace_secs(value: Any) -> float | None:
+    """The middle of a pace band, in seconds per km. None when unreadable."""
+    parts = [p for p in re.split(r"\s*[-–]\s*", str(value or "").strip()) if p]
+    secs = [x for x in (_pace_to_seconds(p) for p in parts) if x]
+    return sum(secs) / len(secs) if secs else None
+
+
+def _leaf_measure(step: dict, assumed_pace: float | None) -> tuple[float | None, float | None, bool]:
+    """One step as km and minutes: a timed step at a pace is a distance too, a
+    measured step at a pace is a time too. A step with no pace of its own
+    borrows `assumed_pace` (last week's, for that kind of run) and says so.
+    Open steps measure nothing."""
+    secs = _parse_duration_seconds(str(step["duration"])) if step.get("duration") else None
+    metres = _parse_distance_meters(str(step["distance"])) if step.get("distance") else None
+    pace = _pace_secs(step.get("pace"))
+    assumed = pace is None and assumed_pace is not None and bool(secs) != bool(metres)
+    pace = pace or assumed_pace
+    km = metres / 1000 if metres else (secs / pace if secs and pace else None)
+    minutes = secs / 60 if secs else (metres / 1000 * pace / 60 if metres and pace else None)
+    return km, minutes, assumed
+
+
+def planned_session(session: dict, paces: dict[str, float] | None = None) -> PlannedSession | None:
+    """A proposed run added up from its steps — or from the one figure its
+    detail names when it has none. `paces`: seconds per km by kind of run,
+    borrowed by a step that names no pace (an estimate, marked). None for a
+    day that is not a run."""
+    kind = _run_family(str(session.get("type") or ""))
+    if kind is None:
+        return None
+    steps = session.get("steps")
+    if steps in (None, "", []):
+        steps = run_spec(str(session.get("type") or "run"), str(session.get("detail") or "")).get("steps") or []
+    borrowed = (paces or {}).get(kind)
+    km = minutes = work = 0.0
+    km_whole = min_whole = True
+    seen = estimated = False
+
+    def walk(items: list, times: int, inside: bool) -> None:
+        nonlocal km, minutes, work, km_whole, min_whole, seen, estimated
+        for step in items:
+            if not isinstance(step, dict):
+                continue
+            kind_ = str(step.get("kind", "")).lower()
+            if kind_ == "repeat":
+                walk(step.get("steps") or [], times * max(int(step.get("times") or 1), 1), True)
+                continue
+            if kind_ == "rest":
+                continue
+            seen = True
+            step_km, step_min, assumed = _leaf_measure(step, borrowed)
+            estimated = estimated or assumed
+            if step_km is None:
+                km_whole = False
+            else:
+                km += step_km * times
+            if step_min is None:
+                min_whole = False
+            else:
+                minutes += step_min * times
+                if kind_ == "interval" or (kind_ == "run" and inside):
+                    work += step_min * times
+
+    walk(steps, 1, False)
+    if not seen:
+        return PlannedSession(kind=kind, km=None, minutes=None, work_min=None, km_whole=False, min_whole=False)
+    return PlannedSession(kind=kind, km=round(km, 2) if km_whole else None, minutes=round(minutes, 1) if min_whole else None,
+                          work_min=round(work, 1) if min_whole and kind == "hard" else None,
+                          km_whole=km_whole, min_whole=min_whole, estimated=estimated)
+
+
+def _run_family(session_type: str) -> str | None:
+    t = session_type.lower()
+    if t in _LONG_TYPES:
+        return "long"
+    if t in _HARD_TYPES or t == "assessment":
+        return "hard"
+    if t in _EASY_TYPES:
+        return "easy"
+    return None
+
+
 def run_spec(kind: str, detail: str) -> dict:
     """A session on an agreed week -> the simplest watch workout Python can
     stand behind: one run step, timed or measured when the detail names
@@ -290,7 +420,7 @@ class MoveService:
         return found
 
     def propose_plan(self, user_id: UUID, *, plan: dict, replace_week: bool, now: datetime,
-                     reasoning: str | None = None) -> list[PlanProposal]:
+                     reasoning: str | None = None, eases: str | None = None, deload: bool = False) -> list[PlanProposal]:
         """Held exactly as it will be stored. Storing merges BY DATE, so two
         entries on one date would show as two and save as one — refused here,
         as is any entry without a real date (it used to be dropped silently).
@@ -323,21 +453,22 @@ class MoveService:
                                     "is heading belongs in the reasoning, in words")
         if not seen:
             raise MalformedProposal("no dated days")
-        rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning", "record", "glance")}
-        made = []
-        if seen:
-            # The week is set against what they have done — Python's marks, on
-            # the card beside the reasoning. A week far below the record is
-            # visible as one; whether that is right is the coach's to say.
-            record = self.week_against_record(user_id, week, now=now)
-            glance = self.record_glance(user_id, now=now)
-            made.append(self._repo.save_proposal(PlanProposal(
-                id=uuid4(), user_id=user_id,
-                plan={**rest, "week": sorted(week, key=lambda s: str(s["date"])),
-                      **({"record": record} if record else {}), **({"glance": glance} if glance else {})},
-                replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
-            )))
-        return made
+        rest = {k: v for k, v in plan.items() if k not in ("week", "direction", "reasoning", "record", "glance", "build", "eases")}
+        # Each week builds on the last, or asks: Python's count against the
+        # record; the coach's reason; their press the yes. Refused without one.
+        check = self.build_check(user_id, week, now=now, eases=eases, deload=deload)
+        # The week is set against what they have done — Python's marks, on
+        # the card beside the reasoning. A week far below the record is
+        # visible as one; whether that is right is the coach's to say.
+        record = self.week_against_record(user_id, week, now=now)
+        glance = self.record_glance(user_id, now=now)
+        return [self._repo.save_proposal(PlanProposal(
+            id=uuid4(), user_id=user_id,
+            plan={**rest, "week": sorted(week, key=lambda s: str(s["date"])), "build": check.line,
+                  **({"eases": _text(eases)} if _text(eases) else {}),
+                  **({"record": record} if record else {}), **({"glance": glance} if glance else {})},
+            replace_week=replace_week, status="open", created_at=now, kind="week", reasoning=why,
+        ))]
 
     def open_proposal(self, user_id: UUID) -> PlanProposal | None:
         return self._repo.open_proposal(user_id)
@@ -586,6 +717,191 @@ class MoveService:
         """How far back the days in context reach, planned beside done: the last
         _DAYS_OF_BACKGROUND days. A week is built from sessions, not totals."""
         return today - timedelta(days=_DAYS_OF_BACKGROUND - 1), f"the last {_DAYS_OF_BACKGROUND} days"
+
+    # -- the build check: a week against last week's record ------------------------
+    # 22 Nov 2026: with nothing of its own left to copy, the coach eased three
+    # weeks in a row on its own judgement. Each week builds on the last, or it
+    # asks. Python counts; the coach states the reason; their press is the yes.
+
+    def build_check(self, user_id: UUID, week: list, *, now: datetime,
+                    eases: str | None = None, deload: bool = False) -> BuildCheck:
+        today = now.astimezone(self._tz).date()
+        monday = today - timedelta(days=today.weekday())
+        end = monday + timedelta(days=7) if today.weekday() == 6 else monday
+        done = self._done_week(user_id, end - timedelta(days=7), end - timedelta(days=1), now=now)
+        if done.runs == 0:
+            return BuildCheck("first", f"Last week ({done.first.strftime('%-d %b')} – {done.last.strftime('%-d %b')}): "
+                              "nothing run, so nothing to build on.", False)
+        planned = [m for m in (planned_session(s, done.paces) for s in week if isinstance(s, dict)) if m is not None]
+        about = "≈" if any(m.estimated for m in planned) else ""
+        plan_km = round(sum(m.km for m in planned), 1) if planned and all(m.km is not None for m in planned) else None
+        plan_min = round(sum(m.minutes for m in planned)) if planned and all(m.minutes is not None for m in planned) else None
+        longs = [m for m in planned if m.kind == "long"]
+        plan_long_km = max((m.km for m in longs if m.km is not None), default=None)
+        plan_long_min = max((m.minutes for m in longs if m.minutes is not None), default=None)
+        # The hard session: minutes at effort when last week's laps are held; else the whole session, both sides.
+        if done.hard_from_laps:
+            plan_work = max((m.work_min for m in planned if m.kind == "hard" and m.work_min is not None), default=None)
+        else:
+            plan_work = max((m.minutes for m in planned if m.kind == "hard" and m.minutes is not None), default=None)
+        hard_label = "hard work" if done.hard_from_laps else "hard session"
+
+        parts: list[str] = []
+        builds: list[str] = []
+        holds = eases_on = 0
+        # the week
+        if plan_km is not None and done.km is not None:
+            change = (plan_km - done.km) / done.km * 100 if done.km else 0.0
+            parts.append(f"week {done.km:g} → {about}{plan_km:g}km ({change:+.0f}%)")
+            if change >= BUILD_WEEK_PCT:
+                builds.append(f"week {change:+.0f}%")
+            elif change >= -HOLD_PCT:
+                holds += 1
+            else:
+                eases_on += 1
+        elif plan_min is not None and done.minutes is not None:
+            change = (plan_min - done.minutes) / done.minutes * 100 if done.minutes else 0.0
+            parts.append(f"week {done.minutes:g} → {about}{plan_min:g} min ({change:+.0f}%)")
+            if change >= BUILD_WEEK_PCT:
+                builds.append(f"week {change:+.0f}%")
+            elif change >= -HOLD_PCT:
+                holds += 1
+            else:
+                eases_on += 1
+        else:
+            parts.append("week not measured (a run with no figure)")
+        # the long run
+        if plan_long_km is not None and done.long_km is not None:
+            parts.append(f"long {done.long_km:g} → {plan_long_km:g}km")
+            if plan_long_km - done.long_km >= BUILD_LONG_KM:
+                builds.append(f"long run +{plan_long_km - done.long_km:g}km")
+            elif plan_long_km >= done.long_km - BUILD_LONG_KM:
+                holds += 1
+            else:
+                eases_on += 1
+        elif plan_long_min is not None and done.long_min is not None:
+            parts.append(f"long {done.long_min:g} → {plan_long_min:g} min")
+            if plan_long_min - done.long_min >= BUILD_LONG_MIN:
+                builds.append(f"long run +{plan_long_min - done.long_min:g} min")
+            elif plan_long_min >= done.long_min - BUILD_LONG_MIN:
+                holds += 1
+            else:
+                eases_on += 1
+        elif longs or done.long_km is not None:
+            parts.append("long run not measured")
+        # the hard session's work
+        if plan_work is not None and done.hard_work_min is not None:
+            parts.append(f"{hard_label} {done.hard_work_min:g} → {plan_work:g} min")
+            if plan_work - done.hard_work_min >= BUILD_HARD_MIN:
+                builds.append(f"{hard_label} +{round(plan_work - done.hard_work_min, 1):g} min")
+            elif plan_work >= done.hard_work_min - BUILD_HARD_MIN:
+                holds += 1
+            else:
+                eases_on += 1
+        else:
+            parts.append(f"{hard_label} not measured")
+        against = f"Against last week ({done.first.strftime('%-d %b')} – {done.last.strftime('%-d %b')}, done): " + " · ".join(parts)
+
+        race = next(iter(sorted((t for t in self.time_to_goals(user_id, now=now) if t.days >= 0), key=lambda t: t.days)), None)
+        if race is not None and race.weeks < TAPER_WEEKS:
+            return BuildCheck("taper", f"{against} — taper: {race.weeks} weeks and {race.extra_days} days to {race.title}.", False)
+        if builds:
+            return BuildCheck("builds", f"{against} — builds on last week: {', '.join(builds)}.", False)
+        at_cap = ((done.km is not None and done.km >= CAP_WEEK_KM) and self._long_reached(user_id, CAP_LONG_KM, today))
+        if at_cap and eases_on == 0:
+            return BuildCheck("cap", f"{against} — at the cap ({CAP_WEEK_KM:g}km weeks, a {CAP_LONG_KM:g}km long run reached): holding counts.", False)
+        measured = holds + eases_on
+        reason = _text(eases)
+        if deload:
+            built = self._built_weeks_before(user_id, end - timedelta(days=7), now=now)
+            if built < DELOAD_AFTER_BUILDS:
+                raise MalformedProposal(f"a deload needs {DELOAD_AFTER_BUILDS} built weeks behind it and the record shows {built}: "
+                                        f"{against}. Build on last week instead, or send eases with the reason and no deload")
+            if reason is None:
+                raise MalformedProposal("a deload says what it is around — a trip, a plan, fatigue — in eases, to them; "
+                                        "their press is the yes")
+            return BuildCheck("deload", f"{against} — DELOAD after {built} built weeks, because: {reason}. Store this means you agree.", True)
+        if measured == 0:
+            return BuildCheck("unmeasured", f"{against} — not measured against last week: write the runs as steps the watch can hold.", False)
+        state = "eases" if eases_on else "holds"
+        if reason is None:
+            raise MalformedProposal(
+                f"this week does not build on last week — {against}. Each week builds on the last ({BUILD_WEEK_PCT:g}% on the "
+                f"week, or +{BUILD_LONG_KM:g}km on the long run, or +{BUILD_HARD_MIN:g} min of hard work). To hold or ease, "
+                "send eases: the reason, written to them — it goes on the card and their press is the approval")
+        word = "EASES OFF" if state == "eases" else "HOLDS"
+        return BuildCheck(state, f"{against} — {word}, because: {reason}. Store this means you agree.", True)
+
+    def _done_week(self, user_id: UUID, first: date, last: date, *, now: datetime) -> DoneWeek:
+        planned = self._planned_types(user_id)
+        runs = [w for w in self._repo.workouts_between(user_id, first, last, limit=_LOGBOOK_CEILING) if _is_sport(w, "run")]
+        far = [w.distance_km for w in runs if w.distance_km]
+        timed = [w.duration_min for w in runs if w.duration_min]
+        kinds = {w.id: run_kind(w, planned.get(w.ran_on)) for w in runs}
+        longs = [w for w in runs if kinds[w.id] == "long"]
+        hards = [w for w in runs if kinds[w.id] == "hard"]
+        work: list[tuple[float, bool]] = []
+        for w in hards:
+            from_laps = self._work_minutes_from_laps(user_id, w, now)
+            if from_laps is not None:
+                work.append((from_laps, True))
+            elif w.duration_min:
+                work.append((w.duration_min, False))
+        best = max(work, key=lambda pair: pair[0], default=None)
+        paces: dict[str, float] = {}
+        for family in ("easy", "hard", "long"):
+            of_kind = [w for w in runs if kinds[w.id] == family and w.distance_km and w.duration_min]
+            if of_kind:
+                paces[family] = sum(w.duration_min for w in of_kind) * 60 / sum(w.distance_km for w in of_kind)
+        return DoneWeek(first=first, last=last, runs=len(runs), paces=paces,
+                        km=round(sum(far), 1) if far else None, minutes=round(sum(timed)) if timed else None,
+                        long_km=max((w.distance_km for w in longs if w.distance_km), default=None),
+                        long_min=max((w.duration_min for w in longs if w.duration_min), default=None),
+                        hard_work_min=round(best[0], 1) if best else None, hard_from_laps=bool(best and best[1]))
+
+    def _work_minutes_from_laps(self, user_id: UUID, w: RunLog, now: datetime) -> float | None:
+        """Minutes at effort in a hard session, from the laps the watch holds — the
+        'work' phases the workout set. None when no detail is held."""
+        if self._health is None or not w.garmin_activity_id:
+            return None
+        try:
+            stored = self._detail_of(user_id, w.garmin_activity_id, now)
+            if not stored:
+                return None
+            from trellis.infra_garmin import GarminActivityDetail
+            _, phases = type_totals(GarminActivityDetail(activity_id=w.garmin_activity_id, raw=stored))
+        except Exception:
+            _log.warning("build check: laps could not be read", exc_info=True)
+            return None
+        secs = sum(row["secs"] for row in phases if row.get("label") == "work")
+        return round(secs / 60, 1) if secs else None
+
+    def _long_reached(self, user_id: UUID, km: float, today: date) -> bool:
+        begins = self._repo.first_workout_day(user_id)
+        if begins is None:
+            return False
+        return any(w.distance_km and w.distance_km >= km for w in self._repo.workouts_between(user_id, begins, today, limit=_LOGBOOK_CEILING)
+                   if _is_sport(w, "run"))
+
+    def _built_weeks_before(self, user_id: UUID, monday: date, *, now: datetime) -> int:
+        """How many weeks in a row, ending with the week that starts on `monday`,
+        built on the one before — by the same floors, from the record."""
+        built = 0
+        later = self._done_week(user_id, monday, monday + timedelta(days=6), now=now)
+        for _ in range(DELOAD_AFTER_BUILDS):
+            monday -= timedelta(days=7)
+            earlier = self._done_week(user_id, monday, monday + timedelta(days=6), now=now)
+            if earlier.runs == 0 or later.runs == 0:
+                break
+            grew = ((later.km is not None and earlier.km and (later.km - earlier.km) / earlier.km * 100 >= BUILD_WEEK_PCT)
+                    or (later.long_km is not None and earlier.long_km is not None and later.long_km - earlier.long_km >= BUILD_LONG_KM)
+                    or (later.hard_work_min is not None and earlier.hard_work_min is not None
+                        and later.hard_work_min - earlier.hard_work_min >= BUILD_HARD_MIN))
+            if not grew:
+                break
+            built += 1
+            later = earlier
+        return built
 
     def week_against_record(self, user_id: UUID, week: list, *, now: datetime) -> str | None:
         """One line of Python's facts under a proposed week: how many runs it

@@ -362,6 +362,25 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   says. Guidance, not machinery.
 - Not guaranteed: a model can still promise and record nothing. Measured in the evaluations.
 
+**Each week builds on the last (22 Nov 2026, late — `MoveService.build_check`)**
+- Every proposed week is set against LAST WEEK'S RECORD, per kind of run, by Python, before the card:
+  the week's total (km, each session added up from its steps; a timed step without a pace borrows last
+  week's pace for its kind and the figure is marked ≈), the long run, and the hard session (minutes at
+  effort from the laps when held, else the whole session, both sides). The line rides the card and the
+  tool result.
+- Passes: **builds** (week +5%, or long run +1 km, or hard work +3 min — any one), **at the cap** (a 50 km
+  week done and a 21 km long run on record: holding counts), **taper** (under 3 weeks to a dated race).
+  Nothing run last week: nothing to build on, passes.
+- Everything else asks: a hold or an ease is refused unless `eases` says why, to them; a `deload` needs
+  three built weeks behind it on the record and a reason saying what it is around. The card says
+  HOLDS / EASES OFF / DELOAD, because: …, and Store this is their yes. A refusal goes back to the coach
+  in the same turn: it looks again.
+- The numbers are the user's (constants at the top of the service, from the goal's arithmetic — not
+  from an old block): `BUILD_WEEK_PCT`, `BUILD_LONG_KM`, `BUILD_HARD_MIN`, `CAP_WEEK_KM`, `CAP_LONG_KM`,
+  `TAPER_WEEKS`, `DELOAD_AFTER_BUILDS`. Born of three cards in one evening that eased off on the coach's
+  own judgement with nothing left of its own to copy; "push and build" in the guidance did not outweigh
+  the model's caution. Checks size, not quality.
+
 **The athlete record (migration 035)**
 - One thing per entry. How it is known is on the row: `said` (their words, Python-dated),
   `read` (names a held record — activity / health day / goal — checked, or refused),

@@ -231,12 +231,14 @@ def _script(overdue) -> list[Step]:
         Step(tools=(*((("focus_update"), {"what": "task", "id": str(t), "status": "done"}) for t in overdue),
                     ("move_update", {"what": "plan", "plan": _week("65min, trimmed from 80"),
                                      "reasoning": "This week landed in full; tonight's readings are low, so the long run "
-                                                  "comes down and the holiday and family day take the rest days."}))),
+                                                  "comes down and the holiday and family day take the rest days.",
+                                     "eases": "tonight's readings are low; the long run comes down this week"}))),
         *said("Both marked done, and the venue's noted as still open. Friday's run stays; I'd bring the long run down "
                   "given tonight's readings."),
         Step(tools=(("move_update", {"what": "plan", "plan": _week("80min"),
                                      "reasoning": "One night lost to a party isn't training fatigue: the long run "
-                                                  "goes back to its full length; everything else as before."}),)),
+                                                  "goes back to its full length; everything else as before.",
+                                     "eases": "the week holds at this week's length while recovery catches up"}),)),
         *said("That changes it — one night lost to a neighbour's party isn't training fatigue. The long run goes back "
                   "to full length; everything else as before."),
         *said("Glad that's settled. One thing still open from earlier: the venue — it's due Saturday. "

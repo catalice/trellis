@@ -145,6 +145,23 @@ MOVE_UPDATE_TOOL: dict = {
                 "default": False,
                 "description": "plan: True = the sent week IS the week; unsent days are dropped. Full re-author only.",
             },
+            "eases": {
+                "type": "string",
+                "description": (
+                    "plan: Python sets every week against LAST WEEK'S RECORD and it passes when it builds (the week's "
+                    "total up 5%, or the long run up 1km, or the hard session's work up 3 min), is at the cap, or is the "
+                    "taper. A week that holds or eases is refused unless this says why, written to them — it goes on "
+                    "the card, and their press is the approval. Not needed on a week that builds."
+                ),
+            },
+            "deload": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "plan: True when the eased week is a deload — allowed only with three built weeks behind it on the "
+                    "record, and with eases saying what it is around (a trip, a plan, fatigue). Their press is the yes."
+                ),
+            },
             "basis": {
                 "type": "string",
                 "enum": ["said", "read", "hypothesis"],
@@ -401,15 +418,18 @@ def _plan_change(user_id: UUID, input_dict: dict, now: datetime, *, move_service
     try:
         held = move_service.propose_plan(
             user_id, plan=plan, replace_week=bool(input_dict.get("replace_week", False)), now=now,
-            reasoning=str(input_dict.get("reasoning") or ""))
+            reasoning=str(input_dict.get("reasoning") or ""), eases=str(input_dict.get("eases") or "") or None,
+            deload=bool(input_dict.get("deload", False)))
     except MalformedProposal as problem:
         return refused(f"Can't hold that as a proposal: {problem}. It has to be storable exactly as shown.")
     except Exception:
         _log.warning("move_update propose failed", exc_info=True)
         return unknown("Holding the proposal hit an error — it may or may not be held. Nothing was stored in the plan.")
     against = next((p.plan.get("record") for p in held if p.kind == "week" and p.plan.get("record")), None)
+    build = next((p.plan.get("build") for p in held if p.kind == "week" and p.plan.get("build")), None)
     return done(
         "PROPOSED — NOT STORED. The stored plan is unchanged.\n"
+        + (f"On the card, Python's count: {build}\n" if build else "")
         + (f"On the card, from the record: {against}. A week well below what they have done is visible as one — "
            "if that is right, the reasoning says why; if not, propose again.\n" if against else "")
         + "Trellis sends them the week itself as the next message, built from the record, with Store this / "
@@ -436,6 +456,8 @@ def render_proposal(proposal, *, to_watch: bool = False) -> str:
         lines.append(f"• {rendered}")
     if proposal.reasoning:
         lines += ["", f"Why: {proposal.reasoning}"]
+    if proposal.plan.get("build"):
+        lines += ["", str(proposal.plan["build"])]
     if glance:
         lines += ["", f"Record: {glance}"]
     if proposal.replace_week:
