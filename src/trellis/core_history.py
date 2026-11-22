@@ -42,6 +42,8 @@ class PostgresConversationHistory:
                 )
 
     def recent(self, user_id: UUID, limit: int = 12) -> list[ConversationTurn]:
+        """The newest turns — never from before a fresh start (`cut`): what the
+        summariser and onboarding read is cut where the window is."""
         with self.database.connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -49,10 +51,11 @@ class PostgresConversationHistory:
                     SELECT id, user_id, role, content, created_at
                     FROM conversation_turns
                     WHERE user_id = %s
+                      AND created_at >= COALESCE((SELECT cut_at FROM conversation_cuts WHERE user_id = %s), '-infinity')
                     ORDER BY created_at DESC
                     LIMIT %s
                     """,
-                    (user_id, limit),
+                    (user_id, user_id, limit),
                 )
                 rows = cur.fetchall()
         # Return in chronological order (oldest first) for the messages API.
@@ -112,8 +115,9 @@ class PostgresConversationHistory:
         ]
 
     def cut(self, user_id: UUID, at: datetime | None = None) -> None:
-        """A fresh start: the verbatim window opens here from now on. Nothing is
-        deleted — recall and the summaries still reach everything before it.
+        """A fresh start: the verbatim window opens here from now on, and a
+        summary written before it no longer rides. Nothing is deleted — recall
+        still reaches everything before it.
         Stamped by the database clock, the one that stamps the turns, so a turn
         saved a moment before the cut is always before it."""
         with self.database.connect() as conn:
@@ -262,15 +266,18 @@ class PostgresConversationHistory:
 
     def domain_summary(self, user_id: UUID, domain: str) -> tuple[str, datetime] | None:
         """The stored conversation summary for this user+domain and when it was
-        written — a summary with no date reads as the present. None if empty."""
+        written — a summary with no date reads as the present. None if empty, or
+        written before a fresh start (22 Nov 2026: /fresh cut the chat, and the
+        summary of that chat — the coach's own old plans, retold — rode on)."""
         with self.database.connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT summary, updated_at FROM conversation_summaries
                     WHERE user_id = %s AND domain = %s
+                      AND updated_at >= COALESCE((SELECT cut_at FROM conversation_cuts WHERE user_id = %s), '-infinity')
                     """,
-                    (user_id, domain),
+                    (user_id, domain, user_id),
                 )
                 row = cur.fetchone()
         return (row[0], row[1]) if row and row[0] else None

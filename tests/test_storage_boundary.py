@@ -175,6 +175,22 @@ class TestConversationReadBackInFull:
         turns, _ = history.between(pg_user, since, until, limit=10)
         assert "a tangled evening" in [t.content for t in turns]
 
+    def test_a_fresh_start_also_cuts_the_summaries_and_what_the_summariser_reads(self, pg_database, pg_user):
+        """22 Nov 2026: /fresh cut the chat, and the Focus summary of that chat —
+        the coach's old ladder and session list, retold — rode the next turn. A
+        summary from before the cut no longer rides; the summariser reads only
+        turns after it, so the next summary cannot bring the old chat back."""
+        history = self._said(pg_database, pg_user, [("user", "the old ladder"), ("assistant", "16, 18, 20")])
+        history.save_domain_summary(pg_user, "move", "they agreed a ladder: 16, 18, 20", turns_covered=2)
+        assert history.domain_summary(pg_user, "move") is not None
+        history.cut(pg_user)
+        assert history.domain_summary(pg_user, "move") is None
+        assert history.recent(pg_user, limit=10) == []
+        history.append(pg_user, "user", "a clean morning")
+        assert [t.content for t in history.recent(pg_user, limit=10)] == ["a clean morning"]
+        history.save_domain_summary(pg_user, "move", "a clean morning, nothing agreed", turns_covered=3)
+        assert history.domain_summary(pg_user, "move")[0] == "a clean morning, nothing agreed"
+
     def test_the_words_are_searched_before_anything_is_cut_off(self, pg_database, pg_user):
         """The newest turns were taken first and searched second: an agreement
         just before them was reported as never said."""
