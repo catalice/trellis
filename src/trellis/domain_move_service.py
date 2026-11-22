@@ -1682,6 +1682,11 @@ def _kind_in(text: str) -> str | None:
 
 
 _NEGATED = re.compile(r"\bnot\s+\w+", re.I)   # "not easy" does not say easy
+# Their note names the session, or it doesn't: "hills" in a note is terrain ("hills explain the HR" on a 16km
+# long run, 22 Nov 2026), so only a session's own name counts there — never a word that could be the route.
+_LONG_SAID = re.compile(r"\blong\b", re.I)                # the note is on that run: "long, boring, slow" names it
+_HARD_SAID = re.compile(r"\bintervals?\b|\btempo\b|\bfartlek\b|\bhill reps\b|\breps\b|\btime trial\b", re.I)
+_EASY_SAID = re.compile(r"\beasy run\b|\brecovery run\b|\bshake-?out\b|\bjog\b", re.I)
 
 
 def run_kind(w: RunLog, planned_type: str | None) -> str | None:
@@ -1691,7 +1696,8 @@ def run_kind(w: RunLog, planned_type: str | None) -> str | None:
     size: an easy run and intervals can be the same length."""
     found = _kind_in(w.name or "")
     if found is None and w.user_note:
-        found = _kind_in(_NEGATED.sub("", w.user_note))
+        said = _NEGATED.sub("", w.user_note)
+        found = "long" if _LONG_SAID.search(said) else "hard" if _HARD_SAID.search(said) else "easy" if _EASY_SAID.search(said) else None
     if found is not None:
         return found
     kind = (planned_type or "").lower()

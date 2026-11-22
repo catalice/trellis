@@ -440,6 +440,7 @@ class TestTheGap:
         assert run_kind(noted("long, boring, slow"), None) == "long"           # their words count
         assert run_kind(noted("running group's birthday run, not easy"), None) is None
         assert run_kind(noted("easy run with 4 strides at the end"), "long") == "easy"   # their words before the day's kind
+        assert run_kind(noted("hills explain the HR, first gel"), "long") == "long"      # "hills" in a note is the route, not the session
 
 
 class TestWhatWasDoneIsSaidByTheRecord:
