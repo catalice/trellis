@@ -548,11 +548,14 @@ def _script() -> list[Step]:
         Step(tools=(("move_get", {"what": "history", "since": _d(XMAS["mon"])}),)),
         Step(text="Evening. Christmas week: Tuesday's run and Sunday's short one happened, strength both days; "
                   "Thursday's long run didn't. That's Christmas, not a trend. What's on this week — Tuesday and Thursday again?"),
-        # 7 — back to normal: the week holds, the long run picks up where it was
+        # 7 — back to normal: the week holds, the long run picks up where it was. The rung is the week they
+        # agreed (the 50-minute long run Christmas took counts), so a hold is theirs to press: eases says why.
         Step(tools=(("move_get", {"what": "week"}),)),
         Step(tools=(("move_update", {"what": "plan", "reasoning": "Last week's long run went to Christmas; it isn't owed. "
                                      "This week holds the load rather than growing it: three easy runs and the long run back "
                                      "at 50 minutes, around Tuesday and Thursday with the trainer.",
+                                     "eases": "the long run picks up at 50 minutes where Christmas left it rather than growing — "
+                                              "say if you'd rather build this week",
                                      "plan": {"week": [
                                          {"date": _d(AFTER["mon"]), "type": "easy", "detail": "30min easy"},
                                          {"date": _d(AFTER["tue"]), "type": "strength", "detail": "with the trainer"},

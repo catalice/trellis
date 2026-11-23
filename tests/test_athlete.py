@@ -596,7 +596,52 @@ class TestEachWeekBuildsOnTheLast:
 
     def test_nothing_run_last_week_means_nothing_to_build_on(self, move, pg_user):
         (held,) = move.propose_plan(pg_user, plan=self._week(), replace_week=False, now=T1, reasoning=WHY)
-        assert held.plan["build"] == "Last week (2 Mar – 8 Mar): nothing run, so nothing to build on."
+        assert held.plan["build"] == "Last week (2 Mar – 8 Mar): nothing agreed and nothing run, so nothing to build on."
+
+    T0 = T1 - timedelta(days=7)          # Sunday 1 Mar night: the week 2–8 Mar is agreed then
+
+    @classmethod
+    def _paced_week(cls, *, shift_days=0, easy=("6km", "6km"), long="18km", reps=(5, "3min")):
+        """`_week` with a pace on every step, so it adds up without borrowing from the record."""
+        week = cls._week(easy=easy, long=long, reps=reps)
+
+        def paced(steps):
+            for st in steps:
+                if st.get("kind") == "repeat":
+                    paced(st["steps"])
+                else:
+                    st.setdefault("pace", "8:00-8:30" if st.get("kind") == "recovery" else "7:30-7:50")
+        for s in week["week"]:
+            s["date"] = (date.fromisoformat(s["date"]) + timedelta(days=shift_days)).isoformat()
+            paced(s["steps"])
+        return week
+
+    def test_the_rung_is_the_week_they_agreed_not_the_week_they_ran(self, move, pg_user, pg_database):
+        """23 Nov 2026: 'why not on proposed, and if I didn't run it, it asks why?' A week lost to a full
+        diary is not a lower rung. What they pressed is the ladder; what they ran is named on the card."""
+        agreed = self._paced_week(shift_days=-7, easy=("5km", "5km"), long="16km")       # 3, 4, 6, 8 Mar
+        (held,) = move.propose_plan(pg_user, plan=agreed, replace_week=False, now=self.T0, reasoning=WHY)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=self.T0 + timedelta(minutes=5))
+        _plant_run(pg_database, pg_user, self.LAST + timedelta(days=1), "Easy run", 5.0, 38)   # Tue, and nothing else
+        slump = self._paced_week(easy=("5km", "5km"), long="12km")                      # beats what was run, not what was agreed
+        with pytest.raises(MalformedProposal, match=r"\(2 Mar – 8 Mar, agreed; ran 5 of 3\d(\.\d)?km — Wed intervals, Fri easy, Sun long not run\)"):
+            move.propose_plan(pg_user, plan=slump, replace_week=False, now=T1, reasoning=WHY)
+        (held,) = move.propose_plan(pg_user, plan=self._paced_week(easy=("7km", "7km"), long="18km"),
+                                    replace_week=False, now=T1, reasoning=WHY)
+        line = held.plan["build"]
+        assert "agreed; ran 5 of" in line and "· long 16 → 18km ·" in line and "— builds on last week: week +" in line
+        assert "long run +2km." in line
+
+    def test_a_week_agreed_and_run_in_full_reads_as_one(self, move, pg_user, pg_database):
+        agreed = self._paced_week(shift_days=-7, easy=("5km", "5km"), long="16km")
+        (held,) = move.propose_plan(pg_user, plan=agreed, replace_week=False, now=self.T0, reasoning=WHY)
+        move.approve_proposal(pg_user, held.id, goal_id=None, now=self.T0 + timedelta(minutes=5))
+        for on, name, km in ((1, "Easy run", 5.0), (2, "Intervals", 7.0), (4, "Easy run", 5.0), (6, "Long run", 20.0)):
+            _plant_run(pg_database, pg_user, self.LAST + timedelta(days=on), name, km, km * 7.5)
+        (held,) = move.propose_plan(pg_user, plan=self._paced_week(easy=("7km", "7km"), long="21km"), replace_week=False, now=T1, reasoning=WHY)
+        line = held.plan["build"]
+        assert "(2 Mar – 8 Mar, agreed and run): " in line
+        assert "· long 20 → 21km ·" in line                                              # the 20km run counts, not the 16 agreed
 
     def test_a_session_is_measured_from_its_steps(self):
         from trellis.domain_move_service import planned_session

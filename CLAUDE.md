@@ -363,13 +363,20 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Not guaranteed: a model can still promise and record nothing. Measured in the evaluations.
 
 **Each week builds on the last (22 Nov 2026, late — `MoveService.build_check`)**
-- Every proposed week is set against LAST WEEK'S RECORD, per kind of run, by Python, before the card:
-  the week's total (km, each session added up from its steps; a timed step without a pace borrows last
-  week's pace for its kind and the figure is marked ≈), the long run, and the hard session (minutes at
-  effort from the laps when held, else the whole session, both sides). The line rides the card and the
-  tool result.
-- Passes: **builds** (week +5% AND the long run +1 km or the hard work +3 min, nothing dropping — "any one" was
-  the rule for one card, 23 Nov 2026: +3%, +1 km, the same tempo; a floor alone is a target), **at the cap** (a 50 km
+- Every proposed week is set against LAST WEEK'S RUNG, per kind of run, by Python, before the card: the
+  week's total (km, each session added up from its steps; a timed step without a pace borrows last week's
+  pace for its kind and the figure is marked ≈), the long run, and the hard session (minutes at effort,
+  both sides, when the agreed week names them or the laps are held; else the whole session). The line rides
+  the card and the tool result.
+- **The rung is the week they agreed, or what they ran where that was more** (`_rung`, 23 Nov 2026, the
+  user's: "why not on proposed, and if I didn't run it, it asks why?"). A week lost to a full diary is not a
+  lower rung: the card says "(16 – 22 Nov, agreed; ran 20 of 30.2km — Tue easy, Thu tempo not run)" and the
+  coach asks before it proposes; coming back smaller is an ease, written and pressed. Ran more than agreed:
+  the run counts. No agreed week for those dates: the record alone, "(…, done)". The cap and the built
+  weeks behind a deload read the record only.
+- Passes: **builds** (week +8% AND the long run +1 km or the hard work +3 min, nothing dropping — "any one" at
+  5% was the rule for one card, 23 Nov 2026: +3%, +1 km, the same tempo; a floor alone is a target, and the
+  coach lands just over it, so the floor is the step), **at the cap** (a 50 km
   week done and a 21 km long run on record: holding counts), **taper** (under 3 weeks to a dated race).
   Nothing run last week: nothing to build on, passes.
 - Everything else asks: a hold or an ease is refused unless `eases` says why, to them; a `deload` needs
