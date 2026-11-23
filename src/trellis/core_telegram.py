@@ -81,13 +81,16 @@ class TelegramTrellis:
         tasks: TaskService | None = None,   # with reminders: /task and /remind save without a turn
         preferences=None,        # the preference rows: /prefs and /pref
         brain_changed=None,      # re-projects the vault's Brain pages after a rule changes
+        context=None,            # life-context lines: /brain
+        athlete=None,            # the coach's memory (MoveService): /brain
     ):
         self.settings = settings
         self.database = database
         self.assembler = assembler
         self.reminders = reminders
         self._quick = (QuickWrites(tasks, reminders, settings.timezone, history=message_log,
-                                   preferences=preferences, brain_changed=brain_changed)
+                                   preferences=preferences, brain_changed=brain_changed,
+                                   context=context, athlete=athlete)
                        if tasks is not None and reminders is not None else None)
         self.transcriber = transcriber
         self.memory = memory
@@ -134,6 +137,7 @@ class TelegramTrellis:
         application.add_handler(CommandHandler("fresh", self.fresh))
         application.add_handler(CommandHandler("prefs", self.prefs))
         application.add_handler(CommandHandler("pref", self.pref))
+        application.add_handler(CommandHandler("brain", self.brain))
         application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, self.message)
         )
@@ -455,6 +459,10 @@ class TelegramTrellis:
         """/pref [house] <rule> — a rule they wrote is saved at once; no card, their words ARE the press."""
         await self._quick_reply(update, lambda uid, text, now: (self._quick.pref(uid, text, now), []))
 
+    async def brain(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """What Trellis holds about them — life lines and the coach's memory — a ✕ under each. No turn."""
+        await self._quick_reply(update, self._quick.brain)
+
     async def _quick_reply(self, update: Update, run) -> None:
         user_id = self._user(update)
         if user_id is None or self._quick is None:
@@ -678,6 +686,7 @@ COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("fresh", "/fresh", "start fresh: the chat before this point is no longer read; what's saved stays"),
     ("prefs", "/prefs [house]", "your rules for how Trellis talks and works; ✕ removes one"),
     ("pref", "/pref [house] <rule>", "add a rule, 10 words at most; house = move, sense, focus or learn, else it applies everywhere"),
+    ("brain", "/brain [life|move]", "what Trellis holds about you — life lines and the coach's memory; ✕ removes one"),
     ("help", "/help", "this list"),
 )
 
@@ -698,7 +707,7 @@ def _keyboard(buttons) -> InlineKeyboardMarkup | None:
     if not buttons:
         return None
     kinds = {data.split(":")[1] for _, data in buttons}
-    per_row = 1 if "done" in kinds else 5 if kinds == {"unrule"} else 2
+    per_row = 1 if "done" in kinds else 5 if kinds <= {"unrule", "unlife", "unmem"} else 2
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(label, callback_data=data) for label, data in buttons[i:i + per_row]]
          for i in range(0, len(buttons), per_row)])
@@ -708,6 +717,14 @@ Buttons = list[tuple[str, str]]          # (label, callback data) — data stays
 _LIST_CAP = 15                            # rows (and buttons) one screen shows
 _RULES_CAP = 40                           # rules shown at once (a ✕ each; Telegram allows 100 buttons)
 _HOUSES = ("move", "sense", "focus", "learn")
+_BRAIN_SECTIONS = ("life", "move")
+_MEMORY_PAGE = 25                         # coach's memories a page: entries have no word cap, a message has 4096 chars
+_LINE_CUT = 120                           # a listing shows fragments and says so; the ✕ shows the whole
+
+
+def _cut(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= _LINE_CUT else text[:_LINE_CUT - 1].rstrip() + "…"
 
 
 class QuickWrites:
@@ -722,13 +739,16 @@ class QuickWrites:
 
     OFFER_TTL = timedelta(minutes=30)
 
-    def __init__(self, tasks, reminders, tz, history=None, preferences=None, brain_changed=None) -> None:
+    def __init__(self, tasks, reminders, tz, history=None, preferences=None, brain_changed=None,
+                 context=None, athlete=None) -> None:
         self._tasks = tasks
         self._reminders = reminders
         self._tz = tz
         self._history = history                  # for /fresh; None = the command says it can't
         self._prefs = preferences                # the preference rows; None = /prefs and /pref say they can't
         self._brain_changed = brain_changed      # re-projects the vault after a rule changes; may be None
+        self._context = context                  # life-context lines (CurrentContextService); None = /brain says it can't
+        self._athlete = athlete                  # the coach's memory (MoveService.athlete / retire_entry); may be None
         self._offers: dict[str, tuple] = {}     # token -> (user_id, label, kind, recurrence, (when, ...), offered_at)
 
     # --- rules (preferences) --------------------------------------------------------
@@ -800,6 +820,87 @@ class QuickWrites:
             self._brain_changed(user_id)
         except Exception:
             logging.getLogger(__name__).warning("vault refresh after a rule change failed", exc_info=True)
+
+    # --- the brain: what Trellis holds about them, a ✕ each (23 Nov 2026) ----------------
+    # Trust needs sight. The two stores the model writes about the person and reads back
+    # every turn — life lines (every turn) and the coach's memory (every Move turn) — are
+    # listed in full and pruned by a press, no model. A life line is removed; a memory is
+    # never edited, so it is RETIRED with the reason, and the chain keeps it.
+
+    def brain(self, user_id, text: str, now: datetime) -> tuple[str, Buttons]:
+        words = " ".join(text.split()).lower().split()
+        section = words[0] if words and words[0] in _BRAIN_SECTIONS else None
+        if words and section is None:
+            return "Sections: /brain life (lines read every turn), /brain move (the coach's memory) — or /brain for both.", []
+        page = int(words[1]) if len(words) > 1 and words[1].isdigit() and int(words[1]) > 0 else 1
+        today = now.astimezone(self._tz).date()
+        lines, buttons = ["What Trellis holds about you:"], []
+        n = 0
+        if section in (None, "life"):
+            lines.append("")
+            if self._context is None:
+                lines.append("LIFE: not wired here.")
+            else:
+                live = sorted(self._context.live(user_id, today), key=lambda e: (e.said_on, e.text))
+                lines.append(f"LIFE, read every turn ({len(live)}; each lapses on its own):")
+                if not live:
+                    lines.append("nothing.")
+                for e in live:
+                    n += 1
+                    lines.append(f"{n}. {_cut(e.text)} — until {e.expires_on:%-d %b}")
+                    buttons.append((f"✕ {n}", f"qw:unlife:{e.id.hex}"))
+        if section in (None, "move"):
+            lines.append("")
+            if self._athlete is None:
+                lines.append("COACH'S MEMORY: not wired here.")
+            else:
+                entries = self._athlete.athlete(user_id, live_only=True)
+                lines.append(f"COACH'S MEMORY (Move), read when you talk training ({len(entries)}):")
+                if not entries:
+                    lines.append("nothing.")
+                start = (page - 1) * _MEMORY_PAGE
+                shown = entries[start:start + _MEMORY_PAGE]
+                if entries and not shown:
+                    lines.append(f"no page {page}.")
+                for e in shown:
+                    n += 1
+                    lines.append(f"{n}. {e.noted_on:%-d %b} · {e.basis} · {_cut(e.text)}")
+                    buttons.append((f"✕ {n}", f"qw:unmem:{e.id.hex}:{page}"))
+                if len(entries) > start + _MEMORY_PAGE:
+                    lines.append(f"… and {len(entries) - start - _MEMORY_PAGE} more: /brain move {page + 1}")
+        lines.append("")
+        lines.append("✕ with the number removes a life line, or retires a memory (kept as retired, with the reason "
+                     "\"removed by you\"). A line is cut here to fit; the ✕ shows it whole."
+                     + ("" if section else " One section fits a screen: /brain life, /brain move."))
+        return "\n".join(lines), buttons
+
+    def _unlife(self, user_id, entry_hex: str, now: datetime) -> tuple[str, Buttons]:
+        from uuid import UUID
+        try:
+            removed = self._context.forget(user_id, UUID(hex=entry_hex)) if self._context else False
+        except ValueError:
+            removed = False
+        if removed:
+            self._refresh(user_id)
+        head = "✕ Removed." if removed else "That line was already gone."
+        text, buttons = self.brain(user_id, "life", now)
+        return f"{head}\n\n{text}", buttons
+
+    def _unmem(self, user_id, rest: str, now: datetime) -> tuple[str, Buttons]:
+        from uuid import UUID
+        entry_hex, _, page = rest.partition(":")
+        head = "That memory was already gone."
+        if self._athlete is not None:
+            try:
+                entry = self._athlete.retire_entry(user_id, UUID(hex=entry_hex), because="removed by you, from /brain", now=now)
+                head = f"✕ Retired: {entry.text}"
+            except (ValueError, LookupError):
+                pass
+            except Exception as e:                       # NoSuchEntry is the service's own
+                if type(e).__name__ != "NoSuchEntry":
+                    raise
+        text, buttons = self.brain(user_id, f"move {page or 1}", now)
+        return f"{head}\n\n{text}", buttons
 
     # --- writes ------------------------------------------------------------------
 
@@ -904,6 +1005,10 @@ class QuickWrites:
             return self._edit(user_id, rest, now)
         if kind == "unrule":
             return self._unrule(user_id, rest, now)
+        if kind == "unlife":
+            return self._unlife(user_id, rest, now)
+        if kind == "unmem":
+            return self._unmem(user_id, rest, now)
         return self._choose(user_id, kind, rest, now)
 
     def _done(self, user_id, task_hex: str, now: datetime) -> tuple[str, Buttons]:

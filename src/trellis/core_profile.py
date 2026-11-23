@@ -178,6 +178,10 @@ class CurrentContextService:
         ))
         return entry, similar
 
+    def forget(self, user_id: UUID, entry_id: UUID) -> bool:
+        """Remove one entry by id — their press on /brain (23 Nov 2026)."""
+        return self.repository.remove(user_id, entry_id)
+
     def remove(self, user_id: UUID, text: str, *, today: date) -> ContextEntry | None:
         """Remove the one live entry these words point at; None when they match
         nothing or more than one."""

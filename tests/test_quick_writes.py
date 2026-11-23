@@ -79,10 +79,106 @@ class _Prefs:
         return len(self.rules) < before
 
 
-def _quick(tasks=None, reminders=None, history=None, prefs=None, brain_changed=None):
+class _Context:
+    """Life lines: live(user_id, today) and forget(user_id, id), as CurrentContextService has them."""
+    def __init__(self, lines=()):
+        self.lines = list(lines)
+    def live(self, user_id, today):
+        return list(self.lines)
+    def forget(self, user_id, entry_id):
+        before = len(self.lines)
+        self.lines = [e for e in self.lines if e.id != entry_id]
+        return len(self.lines) < before
+
+
+class _Athlete:
+    """The coach's memory: athlete(user_id, live_only=True) and retire_entry(...), as MoveService has them."""
+    def __init__(self, entries=()):
+        self.entries, self.retired = list(entries), []
+    def athlete(self, user_id, *, live_only=True):
+        return list(self.entries)
+    def retire_entry(self, user_id, entry_id, *, because, now):
+        for e in self.entries:
+            if e.id == entry_id:
+                self.entries.remove(e); self.retired.append((e.text, because))
+                return e
+        raise LookupError(entry_id)
+
+
+def _line(text, said, lapses):
+    return SimpleNamespace(id=uuid4(), text=text, said_on=said, expires_on=lapses)
+
+
+def _memory(text, noted, basis="said"):
+    return SimpleNamespace(id=uuid4(), text=text, noted_on=noted, basis=basis)
+
+
+def _quick(tasks=None, reminders=None, history=None, prefs=None, brain_changed=None, context=None, athlete=None):
     tasks = tasks or _Tasks()
     reminders = reminders or _Reminders()
-    return QuickWrites(tasks, reminders, TZ, history=history, preferences=prefs, brain_changed=brain_changed), tasks, reminders
+    return QuickWrites(tasks, reminders, TZ, history=history, preferences=prefs, brain_changed=brain_changed,
+                       context=context, athlete=athlete), tasks, reminders
+
+
+class TestTheBrain:
+    """/brain (23 Nov 2026): the two stores the model writes about the person and reads back
+    every turn, listed whole with a ✕ each, no model. A life line is removed; a memory is
+    retired with the reason, never edited. Trust needs sight."""
+
+    def test_both_sections_are_listed_and_numbered_through(self):
+        from datetime import date
+        context = _Context([_line("Away Thursday to Sunday.", date(2026, 11, 9), date(2026, 11, 23)),
+                            _line("Period due this week.", date(2026, 11, 8), date(2026, 11, 22))])
+        athlete = _Athlete([_memory("Wants variety in quality sessions, not the same 400s each week.", date(2026, 10, 21)),
+                            _memory("Easy runs needn't be equal length.", date(2026, 11, 2), basis="hypothesis")])
+        quick, _, _ = _quick(context=context, athlete=athlete)
+        text, buttons = quick.brain(UID, "", EVENING)
+        assert text.splitlines()[:9] == [
+            "What Trellis holds about you:", "",
+            "LIFE, read every turn (2; each lapses on its own):",
+            "1. Period due this week. — until 22 Nov",
+            "2. Away Thursday to Sunday. — until 23 Nov", "",
+            "COACH'S MEMORY (Move), read when you talk training (2):",
+            "3. 21 Oct · said · Wants variety in quality sessions, not the same 400s each week.",
+            "4. 2 Nov · hypothesis · Easy runs needn't be equal length."]
+        assert [label for label, _ in buttons] == ["✕ 1", "✕ 2", "✕ 3", "✕ 4"]
+        assert buttons[0][1] == f"qw:unlife:{context.lines[1].id.hex}"          # the earlier-said line is 1
+        assert buttons[2][1] == f"qw:unmem:{athlete.entries[0].id.hex}:1"
+        only_life, life_buttons = quick.brain(UID, "life", EVENING)
+        assert "COACH'S MEMORY" not in only_life and len(life_buttons) == 2
+        assert quick.brain(UID, "kitchen", EVENING)[0].startswith("Sections: /brain life")
+
+    def test_a_life_line_is_removed_by_its_press_and_the_vault_refreshed(self):
+        from datetime import date
+        context, refreshed = _Context([_line("Away Thursday to Sunday.", date(2026, 11, 9), date(2026, 11, 23))]), []
+        quick, _, _ = _quick(context=context, athlete=_Athlete(), brain_changed=refreshed.append)
+        gone = context.lines[0].id
+        text, buttons = quick.press(UID, f"qw:unlife:{gone.hex}", EVENING)
+        assert text.startswith("✕ Removed.") and "nothing." in text and buttons == [] and refreshed == [UID]
+        again, _ = quick.press(UID, f"qw:unlife:{gone.hex}", EVENING)
+        assert again.startswith("That line was already gone.")
+
+    def test_a_memory_is_retired_with_the_reason_never_deleted(self):
+        from datetime import date
+        athlete = _Athlete([_memory("4-min reps feel harder than 400s. Start conservative, speed up next time.", date(2026, 10, 28)),
+                            _memory("Hills are a flavour on an easy run.", date(2026, 10, 14))])
+        quick, _, _ = _quick(context=_Context(), athlete=athlete)
+        gone = athlete.entries[0].id
+        text, buttons = quick.press(UID, f"qw:unmem:{gone.hex}:1", EVENING)
+        assert text.startswith("✕ Retired: 4-min reps feel harder than 400s. Start conservative, speed up next time.")
+        assert athlete.retired == [("4-min reps feel harder than 400s. Start conservative, speed up next time.", "removed by you, from /brain")]
+        assert "Hills are a flavour" in text and [label for label, _ in buttons] == ["✕ 1"]
+        again, _ = quick.press(UID, f"qw:unmem:{gone.hex}:1", EVENING)
+        assert again.startswith("That memory was already gone.")
+
+    def test_a_long_memory_is_paged_and_cut_in_the_listing(self):
+        from datetime import date
+        athlete = _Athlete([_memory(f"memory {i} " + "x" * 130, date(2026, 10, 1)) for i in range(30)])
+        quick, _, _ = _quick(context=_Context(), athlete=athlete)
+        text, buttons = quick.brain(UID, "move", EVENING)
+        assert len(buttons) == 25 and "… and 5 more: /brain move 2" in text and "x…" in text and "x" * 130 not in text
+        page_2, buttons_2 = quick.brain(UID, "move 2", EVENING)
+        assert len(buttons_2) == 5 and buttons_2[0][1].endswith(":2") and "more:" not in page_2
 
 
 class TestRules:
@@ -150,7 +246,7 @@ def test_help_names_every_command_and_the_times_it_reads():
     assert all(f"/{name}" in text for name, _, _ in COMMANDS)
     assert "tomorrow 9" in text and "daily" in text
     assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "checkins",
-                                                 "fresh", "prefs", "pref", "help"}
+                                                 "fresh", "prefs", "pref", "brain", "help"}
 
 
 def test_the_command_word_is_dropped_whatever_follows_it():
