@@ -529,15 +529,43 @@ class TestEachWeekBuildsOnTheLast:
         (held,) = move.propose_plan(pg_user, plan=same, replace_week=False, now=T1, reasoning=WHY, eases="a flat week on purpose")
         assert "— HOLDS, because: a flat week on purpose." in held.plan["build"]
 
-    def test_three_minutes_more_hard_work_is_a_build_on_its_own(self, move, pg_user, pg_database):
+    def test_a_build_is_the_week_and_the_long_run_or_the_hard_work_with_nothing_dropping(self, move, pg_user, pg_database):
+        """23 Nov 2026, the first live card: +3% on the week, +1km on the long run, the same tempo —
+        the smallest step on one side, and 'any one' let it through. A floor alone is a target."""
         self._last_week(pg_database, pg_user)
-        with pytest.raises(MalformedProposal):
-            move.propose_plan(pg_user, plan=self._week(easy=("5km", "5km"), long="16km", reps=(5, "3min")),
-                              replace_week=False, now=T1, reasoning=WHY)
         # no laps held for last week's session, so the whole hard session is compared, both sides: 45.5 min done
-        (held,) = move.propose_plan(pg_user, plan=self._week(easy=("5km", "5km"), long="16km", reps=(6, "3min")),
+        with pytest.raises(MalformedProposal, match=r"builds on hard session \+4\.5 min only"):      # hard work alone
+            move.propose_plan(pg_user, plan=self._week(easy=("5km", "5km"), long="16km", reps=(6, "3min")),
+                              replace_week=False, now=T1, reasoning=WHY)
+        with pytest.raises(MalformedProposal, match=r"builds on week \+18% only"):                    # the week alone
+            move.propose_plan(pg_user, plan=self._week(easy=("8km", "8km"), long="16km", reps=(5, "3min")),
+                              replace_week=False, now=T1, reasoning=WHY)
+        with pytest.raises(MalformedProposal, match="this week does not build on last week"):         # a drop behind a build
+            move.propose_plan(pg_user, plan=self._week(easy=("8km", "8km"), long="18km", reps=(3, "3min")),
+                              replace_week=False, now=T1, reasoning=WHY)
+        (held,) = move.propose_plan(pg_user, plan=self._week(easy=("7km", "7km"), long="16km", reps=(6, "3min")),
                                     replace_week=False, now=T1, reasoning=WHY)
-        assert held.plan["build"].endswith("· hard session 45.5 → 50 min — builds on last week: hard session +4.5 min.")
+        assert held.plan["build"].endswith("· hard session 45.5 → 50 min — builds on last week: week +15%, hard session +4.5 min.")
+
+    def test_from_nothing_to_something_builds(self, move, pg_user, pg_database):
+        """Last week had no long run and no hard session on record: the first of each is a build, with the week."""
+        _plant_run(pg_database, pg_user, self.LAST, "Easy run", 5.0, 38)
+        _plant_run(pg_database, pg_user, self.LAST + timedelta(days=4), "Easy run", 5.0, 38)
+        # no hard run last week means no pace to borrow: the reps name their distance and pace
+        week = {"week": [
+            {"date": "2026-03-10", "type": "easy", "steps": [{"kind": "run", "distance": "5km"}], "detail": "easy"},
+            {"date": "2026-03-11", "type": "intervals", "steps": [
+                {"kind": "warmup", "distance": "2km", "pace": "7:30-7:50"},
+                {"kind": "repeat", "times": 4, "steps": [{"kind": "interval", "distance": "800m", "pace": "6:00-6:15"},
+                                                       {"kind": "recovery", "distance": "400m", "pace": "8:00-8:30"}]},
+                {"kind": "cooldown", "distance": "2km", "pace": "7:30-7:50"}], "detail": "reps"},
+            {"date": "2026-03-13", "type": "easy", "steps": [{"kind": "run", "distance": "5km"}], "detail": "easy"},
+            {"date": "2026-03-15", "type": "long", "steps": [{"kind": "run", "distance": "10km"}], "detail": "long"},
+        ]}
+        (held,) = move.propose_plan(pg_user, plan=week, replace_week=False, now=T1, reasoning=WHY)
+        line = held.plan["build"]
+        assert "· long run: none last week · hard session: none last week — builds on last week: week +" in line
+        assert line.endswith("a long run, none last week, a hard session, none last week.")
 
     def test_the_taper_passes_before_a_dated_race(self, pg_database, pg_user):
         move = MoveService(PostgresMoveRepository(pg_database, TZ), _DatedGoals(date(2026, 3, 22)), TZ)

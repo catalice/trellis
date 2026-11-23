@@ -368,7 +368,8 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
   week's pace for its kind and the figure is marked ≈), the long run, and the hard session (minutes at
   effort from the laps when held, else the whole session, both sides). The line rides the card and the
   tool result.
-- Passes: **builds** (week +5%, or long run +1 km, or hard work +3 min — any one), **at the cap** (a 50 km
+- Passes: **builds** (week +5% AND the long run +1 km or the hard work +3 min, nothing dropping — "any one" was
+  the rule for one card, 23 Nov 2026: +3%, +1 km, the same tempo; a floor alone is a target), **at the cap** (a 50 km
   week done and a 21 km long run on record: holding counts), **taper** (under 3 weeks to a dated race).
   Nothing run last week: nothing to build on, passes.
 - Everything else asks: a hold or an ease is refused unless `eases` says why, to them; a `deload` needs

@@ -151,10 +151,10 @@ _REFERENCE_WEEKS = 16    # weeks before the last race searched for its peak week
 # The build check (22 Nov 2026, the user's numbers): a proposed week is set against LAST WEEK'S
 # RECORD — what the watch holds — and passes when it builds, is at the cap, or is the taper.
 # Everything else (a hold, an ease, a deload) asks: a reason on the card, and their press is the yes.
-BUILD_WEEK_PCT = 5.0       # the week's total, up at least this much...
-BUILD_LONG_KM = 1.0        # ...or the long run, up at least this...
+BUILD_WEEK_PCT = 5.0       # the week's total, up at least this much — AND...
+BUILD_LONG_KM = 1.0        # ...the long run, up at least this...
 BUILD_LONG_MIN = 7.0       # (when both sides are only timed)
-BUILD_HARD_MIN = 3.0       # ...or the hard session's work, up at least this. Any one.
+BUILD_HARD_MIN = 3.0       # ...or the hard session's work, up at least this. With nothing dropping (23 Nov 2026).
 CAP_WEEK_KM = 50.0         # past this, holding the week counts as built (from the goal's arithmetic, not an old block)
 CAP_LONG_KM = 21.0         # reached once, holding the long run counts as built
 TAPER_WEEKS = 3            # the last weeks before a dated race: easing passes
@@ -749,12 +749,14 @@ class MoveService:
         parts: list[str] = []
         builds: list[str] = []
         holds = eases_on = 0
+        week_built = False
         # the week
         if plan_km is not None and done.km is not None:
             change = (plan_km - done.km) / done.km * 100 if done.km else 0.0
             parts.append(f"week {done.km:g} → {about}{plan_km:g}km ({change:+.0f}%)")
             if change >= BUILD_WEEK_PCT:
                 builds.append(f"week {change:+.0f}%")
+                week_built = True
             elif change >= -HOLD_PCT:
                 holds += 1
             else:
@@ -764,6 +766,7 @@ class MoveService:
             parts.append(f"week {done.minutes:g} → {about}{plan_min:g} min ({change:+.0f}%)")
             if change >= BUILD_WEEK_PCT:
                 builds.append(f"week {change:+.0f}%")
+                week_built = True
             elif change >= -HOLD_PCT:
                 holds += 1
             else:
@@ -787,6 +790,9 @@ class MoveService:
                 holds += 1
             else:
                 eases_on += 1
+        elif done.long_km is None and done.long_min is None and (plan_long_km is not None or plan_long_min is not None):
+            parts.append("long run: none last week")
+            builds.append("a long run, none last week")                     # from nothing to something builds
         elif longs or done.long_km is not None:
             parts.append("long run not measured")
         # the hard session's work
@@ -798,6 +804,9 @@ class MoveService:
                 holds += 1
             else:
                 eases_on += 1
+        elif done.hard_work_min is None and plan_work is not None:
+            parts.append(f"{hard_label}: none last week")
+            builds.append("a hard session, none last week")
         else:
             parts.append(f"{hard_label} not measured")
         against = f"Against last week ({done.first.strftime('%-d %b')} – {done.last.strftime('%-d %b')}, done): " + " · ".join(parts)
@@ -805,7 +814,9 @@ class MoveService:
         race = next(iter(sorted((t for t in self.time_to_goals(user_id, now=now) if t.days >= 0), key=lambda t: t.days)), None)
         if race is not None and race.weeks < TAPER_WEEKS:
             return BuildCheck("taper", f"{against} — taper: {race.weeks} weeks and {race.extra_days} days to {race.title}.", False)
-        if builds:
+        # A build is the week AND one of the long run or the hard work, with nothing dropping (23 Nov 2026: the
+        # first live card built by the smallest step on one side only — a floor on its own is a target).
+        if week_built and len(builds) >= 2 and eases_on == 0:
             return BuildCheck("builds", f"{against} — builds on last week: {', '.join(builds)}.", False)
         at_cap = ((done.km is not None and done.km >= CAP_WEEK_KM) and self._long_reached(user_id, CAP_LONG_KM, today))
         if at_cap and eases_on == 0:
@@ -825,10 +836,12 @@ class MoveService:
             return BuildCheck("unmeasured", f"{against} — not measured against last week: write the runs as steps the watch can hold.", False)
         state = "eases" if eases_on else "holds"
         if reason is None:
+            built = f" It builds on {', '.join(builds)} only." if builds else ""
             raise MalformedProposal(
-                f"this week does not build on last week — {against}. Each week builds on the last ({BUILD_WEEK_PCT:g}% on the "
-                f"week, or +{BUILD_LONG_KM:g}km on the long run, or +{BUILD_HARD_MIN:g} min of hard work). To hold or ease, "
-                "send eases: the reason, written to them — it goes on the card and their press is the approval")
+                f"this week does not build on last week — {against}.{built} Each week builds on the last: +{BUILD_WEEK_PCT:g}% on "
+                f"the week AND +{BUILD_LONG_KM:g}km on the long run or +{BUILD_HARD_MIN:g} min of hard work, with nothing "
+                "dropping. To hold or ease, send eases: the reason, written to them — it goes on the card and their press is "
+                "the approval")
         word = "EASES OFF" if state == "eases" else "HOLDS"
         return BuildCheck(state, f"{against} — {word}, because: {reason}. Store this means you agree.", True)
 
@@ -893,10 +906,11 @@ class MoveService:
             earlier = self._done_week(user_id, monday, monday + timedelta(days=6), now=now)
             if earlier.runs == 0 or later.runs == 0:
                 break
-            grew = ((later.km is not None and earlier.km and (later.km - earlier.km) / earlier.km * 100 >= BUILD_WEEK_PCT)
-                    or (later.long_km is not None and earlier.long_km is not None and later.long_km - earlier.long_km >= BUILD_LONG_KM)
-                    or (later.hard_work_min is not None and earlier.hard_work_min is not None
-                        and later.hard_work_min - earlier.hard_work_min >= BUILD_HARD_MIN))
+            week_grew = bool(later.km is not None and earlier.km and (later.km - earlier.km) / earlier.km * 100 >= BUILD_WEEK_PCT)
+            long_grew = later.long_km is not None and (earlier.long_km is None or later.long_km - earlier.long_km >= BUILD_LONG_KM)
+            hard_grew = later.hard_work_min is not None and (earlier.hard_work_min is None
+                                                             or later.hard_work_min - earlier.hard_work_min >= BUILD_HARD_MIN)
+            grew = week_grew and (long_grew or hard_grew)
             if not grew:
                 break
             built += 1
