@@ -578,6 +578,11 @@ class TestEachWeekBuildsOnTheLast:
                                                     {"kind": "recovery", "duration": "2min"}]},
             {"kind": "cooldown", "duration": "10min"}]})
         assert (reps.kind, reps.minutes, reps.work_min, reps.km) == ("hard", 45.0, 15.0, None)   # easy steps have no pace: no km
+        tempo = planned_session({"type": "tempo", "steps": [                                   # 23 Nov 2026: a steady block
+            {"kind": "warmup", "duration": "10min", "pace": "7:30-7:55"},                      # between warmup and cooldown
+            {"kind": "run", "duration": "20min", "pace": "6:25-6:40"},                         # read as 0 min of work
+            {"kind": "cooldown", "duration": "10min", "pace": "7:30-7:55"}]})
+        assert (tempo.kind, tempo.minutes, tempo.work_min) == ("hard", 40.0, 20.0)
         long = planned_session({"type": "long", "steps": [{"kind": "run", "distance": "18km", "pace": "7:38-7:42"}]})
         assert (long.kind, long.km, long.minutes) == ("long", 18.0, 138.0)
         easy = planned_session({"type": "easy", "detail": "Easy 40 min, chat pace"})          # no steps: the one figure named

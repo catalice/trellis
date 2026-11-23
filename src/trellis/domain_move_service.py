@@ -99,7 +99,7 @@ class PlannedSession:
     kind: str                      # easy | hard | long
     km: float | None
     minutes: float | None
-    work_min: float | None         # minutes at effort: interval steps, and run steps inside a repeat
+    work_min: float | None         # minutes at effort: interval and run steps — a tempo's steady block is its work
     km_whole: bool
     min_whole: bool
     estimated: bool = False        # a step borrowed last week's pace for its kind
@@ -291,14 +291,14 @@ def planned_session(session: dict, paces: dict[str, float] | None = None) -> Pla
     km_whole = min_whole = True
     seen = estimated = False
 
-    def walk(items: list, times: int, inside: bool) -> None:
+    def walk(items: list, times: int) -> None:
         nonlocal km, minutes, work, km_whole, min_whole, seen, estimated
         for step in items:
             if not isinstance(step, dict):
                 continue
             kind_ = str(step.get("kind", "")).lower()
             if kind_ == "repeat":
-                walk(step.get("steps") or [], times * max(int(step.get("times") or 1), 1), True)
+                walk(step.get("steps") or [], times * max(int(step.get("times") or 1), 1))
                 continue
             if kind_ == "rest":
                 continue
@@ -313,10 +313,10 @@ def planned_session(session: dict, paces: dict[str, float] | None = None) -> Pla
                 min_whole = False
             else:
                 minutes += step_min * times
-                if kind_ == "interval" or (kind_ == "run" and inside):
+                if kind_ in ("interval", "run"):   # a steady block in a tempo is the work; warmup/cooldown/recovery are not
                     work += step_min * times
 
-    walk(steps, 1, False)
+    walk(steps, 1)
     if not seen:
         return PlannedSession(kind=kind, km=None, minutes=None, work_min=None, km_whole=False, min_whole=False)
     return PlannedSession(kind=kind, km=round(km, 2) if km_whole else None, minutes=round(minutes, 1) if min_whole else None,
