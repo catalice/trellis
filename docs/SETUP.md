@@ -79,7 +79,7 @@ A few commands work without a conversation, instantly and at no model cost:
 | `/checkin 07:30 daily brief me on my map` | the same, but when it fires Trellis wakes up and runs the instruction as a conversation turn |
 | `/reminders` | everything scheduled, Cancel and Edit under each |
 | `/checkins` | the same, check-ins only |
-| `/fresh` | a fresh start: Trellis stops reading the chat before this point. Nothing is deleted; what's saved stays and recall still reaches it |
+| `/clear` | clear the chat: Trellis stops reading what was said before this point. Nothing is deleted; what's saved stays and recall still reaches it (`/fresh` still works as the old name) |
 | `/prefs` | your standing rules for how Trellis talks and works, a ✕ under each; `/prefs move` shows one house's |
 | `/pref A good run gets said so first.` | adds a rule, ten words at most; start with `move`, `sense`, `focus` or `learn` to scope it to one house. To change a rule: ✕ the old one, `/pref` the new |
 | `/help` | this list, in the chat |

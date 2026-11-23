@@ -134,7 +134,8 @@ class TelegramTrellis:
         application.add_handler(CommandHandler("checkin", self.checkin))
         application.add_handler(CommandHandler("reminders", self.reminders_list))
         application.add_handler(CommandHandler("checkins", self.checkins_list))
-        application.add_handler(CommandHandler("fresh", self.fresh))
+        application.add_handler(CommandHandler("clear", self.fresh))
+        application.add_handler(CommandHandler("fresh", self.fresh))      # the old name still works; the menu shows /clear
         application.add_handler(CommandHandler("prefs", self.prefs))
         application.add_handler(CommandHandler("pref", self.pref))
         application.add_handler(CommandHandler("brain", self.brain))
@@ -683,7 +684,7 @@ COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("checkin", "/checkin [when] <instruction>", "a reminder that wakes Trellis to run it"),
     ("reminders", "/reminders", "everything scheduled; cancel or edit each"),
     ("checkins", "/checkins", "just the check-ins; cancel or edit each"),
-    ("fresh", "/fresh", "start fresh: the chat before this point is no longer read; what's saved stays"),
+    ("clear", "/clear", "clear the chat: what was said before this point is no longer read; what's saved stays"),
     ("prefs", "/prefs [house]", "your rules for how Trellis talks and works; ✕ removes one"),
     ("pref", "/pref [house] <rule>", "add a rule, 10 words at most; house = move, sense, focus or learn, else it applies everywhere"),
     ("brain", "/brain [life|move]", "what Trellis holds about you — life lines and the coach's memory; ✕ removes one"),
@@ -744,7 +745,7 @@ class QuickWrites:
         self._tasks = tasks
         self._reminders = reminders
         self._tz = tz
-        self._history = history                  # for /fresh; None = the command says it can't
+        self._history = history                  # for /clear (née /fresh); None = the command says it can't
         self._prefs = preferences                # the preference rows; None = /prefs and /pref say they can't
         self._brain_changed = brain_changed      # re-projects the vault after a rule changes; may be None
         self._context = context                  # life-context lines (CurrentContextService); None = /brain says it can't
@@ -911,7 +912,7 @@ class QuickWrites:
         if self._history is None:
             return "Can't start fresh here — the conversation history isn't wired."
         self._history.cut(user_id)                # the database stamps it, on the clock that stamps the turns
-        return ("✓ Fresh start. Trellis no longer reads the chat before this point. "
+        return ("✓ Cleared. Trellis no longer reads the chat before this point. "
                 "Nothing is deleted: what's saved stays, and recall can still find what was said.")
 
     def task(self, user_id, text: str, now: datetime) -> str:

@@ -234,7 +234,7 @@ class TestFresh:
         quick, _, _ = _quick(history=history)
         text = quick.fresh(UID, EVENING)
         assert history.cuts == [UID]
-        assert text.startswith("✓ Fresh start") and "Nothing is deleted" in text
+        assert text.startswith("✓ Cleared.") and "Nothing is deleted" in text
 
     def test_without_a_history_it_says_so(self):
         quick, _, _ = _quick()
@@ -246,7 +246,7 @@ def test_help_names_every_command_and_the_times_it_reads():
     assert all(f"/{name}" in text for name, _, _ in COMMANDS)
     assert "tomorrow 9" in text and "daily" in text
     assert {name for name, _, _ in COMMANDS} == {"task", "tasks", "remind", "checkin", "reminders", "checkins",
-                                                 "fresh", "prefs", "pref", "brain", "help"}
+                                                 "clear", "prefs", "pref", "brain", "help"}
 
 
 def test_the_command_word_is_dropped_whatever_follows_it():

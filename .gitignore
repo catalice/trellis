@@ -11,3 +11,6 @@ vault/
 # Deep-research working files: a report is read once, then its findings live in docs/ or memory.
 reports/
 research_notes/
+
+# Claude Code personal settings
+.claude/settings.local.json
