@@ -313,7 +313,7 @@ def handle_move_get(user_id: UUID, input_dict: dict, now: datetime, *, move_serv
         # Days to come: the session as it will go to the watch. Days gone by: the
         # kind only — the coach read last week's prescription back through this
         # door and proposed it again, pace for pace (22 Nov 2026). What was done
-        # on those days is in context; the words are in the vault.
+        # on those days is in context; the words are in the record (move_get week).
         real = move_service.current_week(now)
         stored = {s.get("date"): s for s in move_service.week_sessions(user_id)}
         today = now.astimezone(move_service.timezone).date().isoformat()

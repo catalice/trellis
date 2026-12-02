@@ -21,7 +21,7 @@ manages them.
 
 Surfacing: verified patterns ride the assembler's intelligence slot into the
 oracle's context — offered gently in conversation, in Trellis's one voice,
-when a moment fits. The vault's Watcher page shows EVERYTHING it is thinking,
+when a moment fits. A projected Watcher page, when a view is wired, shows EVERYTHING it is thinking,
 any time they want to look.
 """
 from __future__ import annotations
@@ -675,7 +675,7 @@ class Watcher:
         health_repo: _HealthRepo,
         run_repo: _RunRepo,
         tz,
-        vault=None,        # projection with .watcher_page(body); best-effort
+        vault=None,        # optional projection with .watcher_page(body); none is wired today
         task_repo=None,    # focus: tasks/seeds + completion events
         capture_repo=None, # focus: recent captures for the garden summary
         effort_repo=None,  # focus: efforts for the garden summary
@@ -907,7 +907,7 @@ class Watcher:
 
     def respond(self, user_id: UUID, pattern_id: UUID, verdict: str,
                 note: str | None) -> dict | None:
-        """Record their verdict and refresh the vault window."""
+        """Record their verdict and refresh the projected page, if any."""
         row = self._repo.resolve(user_id, pattern_id, verdict, note)
         if row is not None:
             self._project(user_id)
@@ -961,7 +961,7 @@ class Watcher:
             self._vault.watcher_page("\n".join(lines) if lines else
                                      "Nothing yet. The Watcher is quiet until the data says something.\n")
         except Exception:
-            _log.warning("watcher vault projection failed", exc_info=True)
+            _log.warning("watcher projection failed", exc_info=True)
 
 
 # --- pattern_response tool ---------------------------------------------------
@@ -984,8 +984,7 @@ PATTERN_RESPONSE_TOOL: dict = {
                     "Which pattern: the [id] from the Watcher context when you have "
                     "one, OR a distinctive phrase from the hypothesis in their words "
                     "('meds', 'body battery on run days') — they may be reacting to "
-                    "the Watcher page in their vault, which shows patterns you can't "
-                    "see in context yet."
+                    "a pattern you can't see in context yet."
                 ),
             },
             "verdict": {"type": "string", "enum": ["adopted", "dismissed", "watching"]},

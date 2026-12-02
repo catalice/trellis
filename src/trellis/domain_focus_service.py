@@ -94,22 +94,23 @@ class BrainDumpClaude(Protocol):
 
 
 class PageTaken(ValueError):
-    """The vault page a rename would land on already exists."""
+    """Another effort already holds the title (its derived page name) a rename would land on."""
     def __init__(self, path: str) -> None:
         super().__init__(path)
         self.path = path
 
 
 class VaultProjection(Protocol):
-    """Write-only view of the second brain (Obsidian). Implementations must
-    never raise — a failed vault write must not break the bot."""
+    """Write-only projected view of the second brain — the seam a front end or a
+    notes vault plugs into (none is wired today; Obsidian was retired 2 Dec 2026).
+    Implementations must never raise — a failed projection must not break the bot."""
     def capture_saved(self, capture: Capture, tasks: tuple[Task, ...] = ()) -> None: ...
     def tasks_changed(self, user_id: UUID) -> None: ...
     def effort_created(self, effort: Effort) -> None: ...
     def capture_assigned(self, capture: Capture) -> None: ...
     def research_saved(self, capture: Capture) -> None: ...
     def page_exists(self, obsidian_path: str) -> bool: ...
-    def capture_erased(self, capture: Capture) -> list[str]: ...    # vault pages where its text could NOT be removed
+    def capture_erased(self, capture: Capture) -> list[str]: ...    # projected pages where its text could NOT be removed
     def effort_page_removed(self, obsidian_path: str) -> str: ...   # removed | kept | missing
     def effort_page_moved(self, old_path: str | None, effort: Effort, keep_old: bool = False) -> str: ...
 
@@ -287,7 +288,7 @@ class CaptureService:
 
     def erase(self, user_id: UUID, capture_id: UUID) -> "Erased":
         """Erase a capture everywhere Trellis put it: the record, its search
-        entry, and the text Trellis wrote into the vault. Writing done by hand
+        entry, and any text a projection wrote. Writing done by hand there
         is never touched; a block someone edited is left and named. Tasks taken
         from it are erased separately, by their own ids."""
         capture = self._repo.get(user_id, capture_id)
@@ -301,11 +302,11 @@ class CaptureService:
             try:
                 left = list(self._projection.capture_erased(capture))
             except Exception:
-                _log.warning("capture erase: vault text not removed", exc_info=True)
-                uncertain.append("the vault")
-        # capture_erased reports a clean-up it could not finish as "the vault (…)".
-        uncertain += [page for page in left if page.startswith("the vault")]
-        left = [page for page in left if not page.startswith("the vault")]
+                _log.warning("capture erase: projected text not removed", exc_info=True)
+                uncertain.append("the projected pages")
+        # capture_erased reports a clean-up it could not finish as "the projected pages (…)".
+        uncertain += [page for page in left if page.startswith("the projected pages")]
+        left = [page for page in left if not page.startswith("the projected pages")]
         return Erased(erased=True, left_in_vault=tuple(left), uncertain=tuple(uncertain))
 
     def delete(self, user_id: UUID, capture_id: UUID) -> bool:
@@ -313,7 +314,7 @@ class CaptureService:
 
     def save_research(self, user_id: UUID, content: str, *, effort_id: UUID, now: datetime) -> Capture:
         """Store a piece of research/notes onto an effort. Full text lands on
-        the effort's vault page; a one-line receipt lands in the day's log."""
+        the effort's projected page; a one-line receipt lands in the day's log."""
         summary = content.strip().splitlines()[0][:80] if content.strip() else "research"
         capture = self._repo.save(Capture(
             id=uuid4(),
@@ -427,7 +428,7 @@ class EffortService:
         return "deleted"
 
     def rename(self, user_id: UUID, effort_id: UUID, new_title: str) -> Effort | None:
-        """Rename: title + vault page moved with it — never an orphaned ghost."""
+        """Rename: title + any projected page moved with it — never an orphaned ghost."""
         effort = self._repo.get(effort_id)
         if effort is None or effort.user_id != user_id or not new_title.strip():
             return None

@@ -74,7 +74,7 @@ class ExtractedTask:
 class BrainDumpResult:
     cleaned_text: str
     capture_type: CaptureType
-    summary: str                          # one-line, used in Tier 2 snapshot and Obsidian daily page
+    summary: str                          # one-line, used in the Tier 2 snapshot
     extracted_tasks: tuple[ExtractedTask, ...]
     questions: tuple[str, ...]
     effort_hints: tuple[str, ...]         # recurring topics that might warrant an Effort

@@ -30,7 +30,6 @@ from trellis.core_watcher import (
 )
 from trellis.infra_embeddings import LocalEmbedder
 from trellis.infra_memory import MemoryIndex
-from trellis.infra_obsidian import ObsidianVault
 from trellis.infra_search import DEFAULT_NEWS_FEEDS, NewsFeeds, SearchGateway
 from trellis.infra_postgres import PostgresDatabase
 from trellis.core_profile import (
@@ -139,21 +138,6 @@ def _current_context_loader(svc: CurrentContextService):
 
 # --- Main -----------------------------------------------------------------
 
-def build_vault(database: PostgresDatabase, settings: Settings) -> ObsidianVault:
-    """The ONE way to construct the vault, fully wired. Hand-built vaults with
-    None repos shipped pages with silent holes twice — every consumer (main and
-    scripts alike) goes through here."""
-    return ObsidianVault(
-        settings.obsidian_vault, settings.timezone,
-        PostgresTaskRepository(database),
-        PostgresReminderRepository(database),
-        PostgresEffortRepository(database),
-        state_repo=PostgresStateRepository(database),
-        move_repo=PostgresMoveRepository(database, settings.timezone),
-        health_repo=PostgresHealthRepository(database),
-    )
-
-
 def build_model(settings: Settings) -> ModelConnector:
     """The ONE place a model provider is chosen — conversation, brain-dump
     synthesis, Watcher discovery and the summary fallback all receive this.
@@ -169,7 +153,6 @@ def build_watcher(
     settings: Settings,
     model: ModelConnector,
     *,
-    vault: ObsidianVault | None = None,
     memory: MemoryIndex | None = None,
     history: PostgresConversationHistory | None = None,
 ) -> Watcher:
@@ -184,7 +167,6 @@ def build_watcher(
         health_repo=PostgresHealthRepository(database),
         run_repo=PostgresMoveRepository(database, settings.timezone),
         tz=settings.timezone,
-        vault=vault if vault is not None else build_vault(database, settings),
         task_repo=PostgresTaskRepository(database),
         capture_repo=PostgresCaptureRepository(database),
         effort_repo=PostgresEffortRepository(database),
@@ -209,7 +191,6 @@ class Wiring:
     task_service: Any = None
     news_feeds: Any = None  # the outlets' feeds — main() warms them so the first news search doesn't wait
     preferences: Any = None  # the preference rows — /prefs and /pref
-    brain_changed: Any = None  # re-projects the vault's Brain pages after a rule or context change
     context_service: Any = None  # life-context lines — /brain lists and removes them
 
 
@@ -268,15 +249,16 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     move_repo = PostgresMoveRepository(database, settings.timezone)
     health_reader = PostgresHealthRepository(database)
 
-    vault = build_vault(database, settings)
-
-    capture_service = CaptureService(capture_repo, projection=vault, memory=memory)
-    effort_service = EffortService(effort_repo, projection=vault, memory=memory)
-    task_service = TaskService(task_repo, settings.timezone, projection=vault, memory=memory)
-    reminder_service = ReminderService(reminder_repo, settings.timezone, projection=vault)
+    # No projection is wired (the Obsidian vault was retired 2 Dec 2026). Every
+    # service keeps its optional `projection` seam, so a future view — a web
+    # front end, a vault again — plugs in here without the houses changing.
+    capture_service = CaptureService(capture_repo, memory=memory)
+    effort_service = EffortService(effort_repo, memory=memory)
+    task_service = TaskService(task_repo, settings.timezone, memory=memory)
+    reminder_service = ReminderService(reminder_repo, settings.timezone)
     goal_service = GoalService(goal_repo)
     learn_service = LearnService(
-        PostgresLearnRepository(database), settings.timezone, projection=vault, sources=web_search,
+        PostgresLearnRepository(database), settings.timezone, sources=web_search,
         memory=memory,   # map pieces are recallable by meaning: the past reaches today's story
     )
 
@@ -298,7 +280,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
 
     brain_dump_service = BrainDumpService(
         capture_repo, task_repo, brain_dump_claude, settings.timezone,
-        projection=vault, memory=memory, hints_provider=_dump_hints,
+        memory=memory, hints_provider=_dump_hints,
     )
 
     # --- Move domain (reads goals from the second brain; stores its own plan) ---
@@ -307,9 +289,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     # token). Absent -> the coach still plans; the Garmin tools just say "connect first".
     #
     # --- Sense domain (Mind / wellbeing tracking + reads Garmin health) ---
-    sense_service = SenseService(
-        state_repo, settings.timezone, projection=vault, health_reader=health_reader,
-    )
+    sense_service = SenseService(state_repo, settings.timezone, health_reader=health_reader)
 
     garmin_push = None
     garmin_read = None
@@ -334,7 +314,6 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
         garmin_read=garmin_read,
         garmin_sync=garmin_sync,
         health_repo=health_reader,
-        projection=vault,
     )
 
     # --- Registry ---
@@ -387,21 +366,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
 
     # --- The Watcher (the big brain's slow mind) ---
     # Discovery is the ONLY source of hypotheses — nothing is planted here.
-    watcher = build_watcher(
-        database, settings, model,
-        vault=vault, memory=memory, history=history,
-    )
-
-    def brain_refresh(uid) -> None:
-        """Feed the vault's Brain pages from the live stores (the user's window into
-        everything saved about them)."""
-        vault.brain_changed(
-            uid,
-            profile=profile_service.get(uid),
-            context=context_service.live(uid, datetime.now(timezone.utc).date()),
-            pref_rules=preferences_repository.list_rules(uid),
-            kinds=state_repo.tracked_kinds(uid),
-        )
+    watcher = build_watcher(database, settings, model, memory=memory, history=history)
 
     # Always-available tools — offered every turn regardless of the routed domain.
     always_tools = [
@@ -412,8 +377,7 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
                 tz=settings.timezone,
             ),
         ),
-        *meta_tools(context_service, preferences_repository, brain_changed=brain_refresh,
-                    guard=line_guard),
+        *meta_tools(context_service, preferences_repository, guard=line_guard),
         (
             PATTERN_RESPONSE_TOOL,
             lambda uid, inp, now: handle_pattern_response(uid, inp, now, watcher=watcher),
@@ -468,12 +432,12 @@ def wire(settings: Settings, database: PostgresDatabase, model: ModelConnector, 
     return Wiring(assembler=assembler, reminder_service=reminder_service, move_service=move_service,
                   watcher=watcher, history=history, memory=memory, transcriber=transcriber,
                   garmin_sync=garmin_sync, task_service=task_service, news_feeds=news_feeds,
-                  preferences=preferences_repository, brain_changed=brain_refresh, context_service=context_service,
+                  preferences=preferences_repository, context_service=context_service,
                   decisions=Decisions(
                       PlanDecisions(move_service, action_log=lambda uid: PostgresActionLog(database, uid),
                                     history=history),
                       RuleDecisions(preferences_repository, action_log=lambda uid: PostgresActionLog(database, uid),
-                                    history=history, brain_changed=brain_refresh)))
+                                    history=history)))
 
 
 def main() -> None:
@@ -527,7 +491,6 @@ def main() -> None:
         w.reminder_service,
         tasks=w.task_service,
         preferences=w.preferences,
-        brain_changed=w.brain_changed,
         context=w.context_service,
         athlete=w.move_service,
         transcriber=w.transcriber,

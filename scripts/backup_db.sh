@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Nightly Trellis database backup.
-# Dumps Postgres into the Obsidian vault's hidden .backups folder so any
-# vault backup/sync (Time Machine, iCloud, Syncthing) carries the DB too.
-# Keeps the last 14 dumps. Requires the trellis compose stack to be running.
+# Dumps Postgres into TRELLIS_BACKUP_DIR (default ~/trellis-backups) — put that
+# folder somewhere a backup/sync (Time Machine, iCloud, Syncthing) carries off
+# this machine. Keeps the last 14 dumps. Requires the trellis compose stack to
+# be running.
 #
 # A run that fails leaves every earlier dump exactly as it was: the dump is
 # written to a staging file of its own, checked, and only then moved into place.
@@ -13,12 +14,11 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# The vault path: the environment, else the project's .env, else the default.
-if [[ -z "${OBSIDIAN_VAULT:-}" && -f "$REPO_DIR/.env" ]]; then
-    OBSIDIAN_VAULT="$(grep -E '^OBSIDIAN_VAULT=' "$REPO_DIR/.env" | tail -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//')"
+# Where the dumps go: the environment, else the project's .env, else the default.
+if [[ -z "${TRELLIS_BACKUP_DIR:-}" && -f "$REPO_DIR/.env" ]]; then
+    TRELLIS_BACKUP_DIR="$(grep -E '^TRELLIS_BACKUP_DIR=' "$REPO_DIR/.env" | tail -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//')"
 fi
-VAULT="${OBSIDIAN_VAULT:-$REPO_DIR/vault}"
-BACKUP_DIR="$VAULT/.backups"
+BACKUP_DIR="${TRELLIS_BACKUP_DIR:-$HOME/trellis-backups}"
 STAMP="$(date +%Y-%m-%d)"
 OUT="$BACKUP_DIR/trellis-$STAMP.sql.gz"
 LOCK="$BACKUP_DIR/.backup.lock"

@@ -64,7 +64,7 @@ def test_one_person_per_instance_is_enforced_at_startup(tmp_path):
     from trellis.core_config import Settings
     base = Settings.from_env()
     one = dataclasses.replace(base, telegram_bot_token="t", anthropic_api_key="k", database_url="dsn",
-                              obsidian_vault=tmp_path, telegram_allowed_users=frozenset({1}))
+                              telegram_allowed_users=frozenset({1}))
     one.validate()
     with pytest.raises(ValueError, match="one person per instance"):
         dataclasses.replace(one, telegram_allowed_users=frozenset({1, 2})).validate()
@@ -100,7 +100,7 @@ class TestDatabaseCredentials:
         settings = self._settings(monkeypatch)
         assert "trellis:trellis" not in settings.database_url
         ready = dataclasses.replace(settings, telegram_bot_token="t", anthropic_api_key="k",
-                                    obsidian_vault=tmp_path, telegram_allowed_users=frozenset({1}))
+                                    telegram_allowed_users=frozenset({1}))
         with pytest.raises(ValueError, match="POSTGRES_PASSWORD"):
             ready.validate()
 

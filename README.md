@@ -27,13 +27,11 @@ The initial implementation supports:
 - preserving and synthesizing text brain dumps with Claude;
 - routing concrete actions to tasks and exploratory material to the idea inbox;
 - correcting task-to-idea misclassifications conversationally;
-- writing dated source captures into Obsidian;
 - creating tasks from Telegram;
 - listing open tasks;
 - selecting up to three tasks for today;
 - completing the correct task by name;
-- retaining task lifecycle events for later pattern learning;
-- projecting the current task state into a Trellis-owned block in Obsidian.
+- retaining task lifecycle events for later pattern learning.
 
 The current build does not yet implement voice transcription, working reminders, Garmin, training plans or curriculum learning.
 

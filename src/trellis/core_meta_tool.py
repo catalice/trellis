@@ -131,7 +131,7 @@ def handle_save_preferences(
     now: datetime,
     *,
     preferences_repository,
-    brain_changed=None,   # () -> None: refresh the vault's Brain pages
+    brain_changed=None,   # optional hook after a change (none wired today)
     guard: LineGuard | None = None,
 ) -> str:
     action = str(input_dict.get("action", "add")).strip()
@@ -323,7 +323,7 @@ def rules_waiting(preferences_repository):
 def meta_tools(
     context_service: CurrentContextService,
     preferences_repository,
-    brain_changed=None,   # (user_id) -> None: refresh the vault's Brain pages
+    brain_changed=None,   # (user_id) -> None: optional hook after a change (none wired today)
     guard: LineGuard | None = None,
 ) -> list[tuple[dict, callable]]:
     def _refresh(uid):

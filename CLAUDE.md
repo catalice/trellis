@@ -50,7 +50,7 @@ Corollaries:
 - Prompts and tool text say "the user / they / their" — never a name, never a gender.
 - Examples in prompts and tests are generic ("confirm the electrician is coming"),
   never real people, meds, or places from anyone's life.
-- Personal data lives only in the DB, the vault, and `.env` — all outside git.
+- Personal data lives only in the DB and `.env` — both outside git.
 - `scripts/check_public_hygiene.sh` is the mechanical backstop: it greps the tree
   for a personal-marker denylist and the pre-push hook blocks the push if it hits.
   The denylist itself lives in `.hygiene-denylist` (gitignored — the markers ARE
@@ -157,7 +157,6 @@ infra_anthropic.py   # the Anthropic connector — the ONLY module that imports 
 infra_embeddings.py  # local embedder (fastembed/bge-small) — memory + routing share it
 infra_garmin.py      # Garmin (python-garminconnect): one session holder, sync, push, connection management
 infra_memory.py      # the Trellis-wide meaning index (embed-on-write, recall)
-infra_obsidian.py    # vault projection
 infra_postgres.py    # DB connection + migrate() only — no repo classes here
 infra_router.py      # SemanticRouter — houses scored by best-matching room
 infra_search.py      # web search (Tavily)
@@ -399,7 +398,6 @@ Garmin sync runs two ways: automatically in the background daily, and via the `s
 - Never edited in place. A correction is a new entry that supersedes, with why. Retired with why.
 - A press on a week changes nothing here. Tested.
 - Live entries ride Move context (a cut of 20); `move_get athlete` is the whole record, chain and all.
-- Projected to Training/Plan.md under "Athlete".
 - No word caps: what the coach writes here is the coach's. Only always-loaded slots are shaped by Python.
 
 **The coach's own notes do not ride the planning turn (22 Nov 2026)**
@@ -572,8 +570,7 @@ The snapshot does not grow. Any new line must pass: *does this tell Claude somet
 
 - **The database is the record.** Everything else is a copy or a view.
 - **The search index is rebuilt from it.** One rule per kind decides what is indexed (an open seed, with its current words); `MemoryIndex.reconcile` repairs missing, stale, never-embedded and orphaned rows; `scripts/backfill_embeddings.py` runs it and fails loudly if it can't finish.
-- **Trellis's own vault text is rebuilt from it** — tracking pages, tasks, the plan, Brain pages, the marked region of a map. An entry for another day rewrites THAT day and month, not just the current ones.
-- **Writing done by hand in the vault is its own authority.** It is never deleted, overwritten or "repaired". Only text that still reads exactly as Trellis wrote it is ever removed.
+- **There is no second output** (2 Dec 2026). The Obsidian vault projection was retired — nobody read it. Every house keeps its optional `projection` seam (`VaultProjection`, `MapProjection`, the Watcher's page, the Move plan hook); nothing is wired into it. A future view — a web front end, a vault again — plugs in there and is REBUILT from the database, never the other way round. Writing done by hand in any such view is its own authority: never deleted, overwritten or "repaired".
 - **Conversation summaries are narrative, not state.** Each one reads the record it replaces and carries open threads forward; none says what is currently true.
 - **Each kind of memory has one home.** Their account of a workout: the activity, or held until it arrives. What was agreed about training: the stored week, by their press. A circumstance with an end: the life-context log. How to talk to them: preference rows. What was discussed: summaries. What was said, word for word: the turns, read back with `recall since=`.
 - **When one store can't be updated, the result says so** (`core_actions.Erased.uncertain`, a `partial` outcome) — never a clean success the stores can't vouch for.
@@ -605,7 +602,7 @@ The snapshot does not grow. Any new line must pass: *does this tell Claude somet
   then three weeks of the 4-minute family after the one worked example was "6x400m" (15 Nov 2026).
   Tool text teaches the GRAMMAR (step kinds, durations, repeats) with placeholders, never a session.
 - **max_tokens too low truncates JSON silently.** Always set 16000+ for structured responses (on Sonnet 5, thinking shares the max_tokens cap).
-- **Preferences are rows.** One rule, one row, one id (migration 021) — add/list/update/remove individually; a new rule can never touch an old one. They project to Atlas/Brain/Preferences.md, where the user reviews them.
+- **Preferences are rows.** One rule, one row, one id (migration 021) — add/list/update/remove individually; a new rule can never touch an old one. The user reviews them with `/prefs`.
 - **A rule is theirs to approve (migration 034).** add, update and remove are held. The card shows the wording, where it applies, what it replaces. Only their press makes it a rule. A rule changed since it was proposed is not overwritten. A pending rule is not loaded as a preference; its wording is still in the conversation history, marked unapproved.
 - **What decides whether a save needs their press is what the record will DO.** Kept because they said it: saved at once. A standing rule, or an agreement: their press. Every approval goes through one seam (`core_actions.Decisions`).
 - **Python shapes what the model writes into always-loaded slots.** Context lines and preference rules: 10 words, refused if longer, never trimmed; a near-repeat is saved and named (`LineGuard`). Narrative memory never states what is currently true — stores and computed lines do; summaries are dated and past-tense.
@@ -625,7 +622,7 @@ The snapshot does not grow. Any new line must pass: *does this tell Claude somet
 - Runs via Docker Compose: `docker compose up --build`
 - `.env` is gitignored — contains live bot token, API key, secrets. Never log or expose.
 - DB reset (full wipe): `docker compose down -v && docker compose up --build -d`
-- Nightly DB backup: `scripts/backup_db.sh` (launchd, dumps into the vault's `.backups/`)
+- Nightly DB backup: `scripts/backup_db.sh` (cron/launchd, dumps into `~/trellis-backups/` or `TRELLIS_BACKUP_DIR`). On the managed server the server's own snapshots and daily backup do this.
 - Embedding backfill (safe to re-run, bot STOPPED — a write landing mid-run is undone): `docker compose stop trellis`, `uv run python scripts/backfill_embeddings.py`, check exit 0, `docker compose start trellis`
 - Tests: `.venv/bin/pytest tests/ -q`
 - Whole conversations (`tests/test_planning_conversations.py`): run through `core_main.wire()` — the app as deployed, real database — and judged on what is in the database, not on wording.

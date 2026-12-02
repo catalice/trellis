@@ -21,14 +21,14 @@ What exists in code now. Working rules: `../CLAUDE.md`. Direction: `DIRECTION.md
 - **Shape control** — what the model writes into always-loaded slots is limited to 10 words by Python; near-repeats are named.
 - **History** — the last 24 hours verbatim (capped), plus dated past-tense summaries per house.
 - **Computed lines** — countdowns, cycle, and what was logged in the last 30 days come from Python, so they cannot go stale.
-- **Obsidian projection** (`infra_obsidian`) — daily notes, tasks, tracking, training plan, maps, and the Brain pages (profile, context, preferences).
 - **Telegram** (`core_telegram`) — text and voice, per-user turn lock, reminder loop, background Garmin sync.
+- **No second output.** The Obsidian vault projection was retired on 2 Dec 2026 (nobody read it). Every house keeps an optional `projection` seam; the database is the one record, and a front end reads it directly.
 
 ## Operations
 
 - Deploy: `docker compose up --build` (postgres + bot — two containers).
 - Migrations: `src/trellis/migrations/001–037`, applied on start.
-- Nightly DB backup: `scripts/backup_db.sh` → vault `.backups/`.
+- Nightly DB backup: `scripts/backup_db.sh` → `~/trellis-backups/` (or `TRELLIS_BACKUP_DIR`). On the managed server, the server's own snapshots and daily backup do this.
 - Tests: `.venv/bin/pytest tests/ -q`.
 - Before a push: `scripts/check_public_hygiene.sh` (also the pre-push hook).
 

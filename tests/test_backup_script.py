@@ -1,5 +1,5 @@
 """The nightly backup must never make things worse: a failed run leaves earlier
-dumps intact, and rotation survives a vault path with spaces. Runs the real
+dumps intact, and rotation survives a backup path with spaces. Runs the real
 script against a stand-in `docker` executable."""
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def _run(tmp_path: Path, vault: Path, *, docker_ok: bool) -> subprocess.Complete
     fake = bin_dir / "docker"
     fake.write_text(f"#!/usr/bin/env bash\n" + (f'cat "{dump}"\n' if docker_ok else "echo 'connection refused' >&2\nexit 1\n"))
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "OBSIDIAN_VAULT": str(vault)}
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TRELLIS_BACKUP_DIR": str(vault / ".backups")}
     return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
 
 
@@ -61,7 +61,7 @@ def test_truncated_dump_is_rejected(tmp_path):
     fake = bin_dir / "docker"
     fake.write_text("#!/usr/bin/env bash\nprintf -- '-- PostgreSQL database dump\\n%.0s' {1..400}\n")   # no completion marker
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "OBSIDIAN_VAULT": str(vault)}
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TRELLIS_BACKUP_DIR": str(vault / ".backups")}
     result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
     assert result.returncode != 0
     assert _dumps(vault) == []
@@ -146,28 +146,21 @@ def _snapshot(tmp_path: Path, vault: Path, *, docker_ok: bool = True):
     fake = bin_dir / "docker"
     fake.write_text("#!/usr/bin/env bash\n" + (f'cat "{dump}"\n' if docker_ok else "exit 1\n"))
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "OBSIDIAN_VAULT": str(vault),
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TRELLIS_BACKUP_DIR": str(vault / ".backups"),
            "SNAPSHOT_ROOT": str(tmp_path / "snapshots")}
     return subprocess.run(["bash", str(SNAPSHOT)], env=env, capture_output=True, text=True)
 
 
-def test_a_release_snapshot_is_timestamped_separate_and_holds_the_vault(tmp_path):
-    import tarfile
-    vault = tmp_path / "my vault"
-    (vault / "Atlas/Maps").mkdir(parents=True)
-    (vault / "Atlas/Maps/Rome.md").write_text("hand-written\n")
-    (vault / ".backups").mkdir()
+def test_a_release_snapshot_is_timestamped_and_separate_from_the_nightly_dumps(tmp_path):
+    vault = tmp_path / "my backups"
+    (vault / ".backups").mkdir(parents=True)
     (vault / ".backups/trellis-2026-01-01.sql.gz").write_bytes(b"old nightly dump")
     result = _snapshot(tmp_path, vault)
     assert result.returncode == 0, result.stderr
     (folder,) = (tmp_path / "snapshots").iterdir()
     names = sorted(p.name for p in folder.iterdir())
-    assert [n.split("-")[0] for n in names] == ["README.txt", "trellis", "vault"]
+    assert [n.split("-")[0] for n in names] == ["README.txt", "trellis"]
     assert gzip.decompress(next(folder.glob("trellis-*.sql.gz")).read_bytes()).decode().rstrip().endswith("dump complete")
-    with tarfile.open(next(folder.glob("vault-*.tar.gz"))) as archive:
-        members = archive.getnames()
-    assert "my vault/Atlas/Maps/Rome.md" in members
-    assert not any(".backups" in m for m in members)                 # the dumps aren't copied into the copy
     assert not os.access(folder / names[1], os.W_OK)                 # read-only: nothing replaces it by accident
     assert list((vault / ".backups").iterdir()) == [vault / ".backups/trellis-2026-01-01.sql.gz"]   # nightly untouched
     os.system(f'chmod -R u+w "{tmp_path / "snapshots"}"')            # let pytest clean up

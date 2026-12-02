@@ -163,7 +163,7 @@ def handle_learn_add(user_id: UUID, input_dict: dict, now: datetime, *, learn_se
 
     if what == "thread":
         thread = learn_service.find_or_create_thread(user_id, title, now)
-        return done(f"Thread '{thread.title}' is open. Its map lives in the vault (Atlas/Maps).", confirm=f"Thread open: {thread.title}")
+        return done(f"Thread '{thread.title}' is open.", confirm=f"Thread open: {thread.title}")
 
     thread = next(
         (t for t in learn_service.list_threads(user_id)

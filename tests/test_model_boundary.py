@@ -110,7 +110,7 @@ def test_credentials_are_required_only_for_the_selected_provider(tmp_path):
     import pytest
     from trellis.core_config import Settings
     base = dataclasses.replace(
-        Settings.from_env(), telegram_bot_token="t", database_url="dsn", obsidian_vault=tmp_path,
+        Settings.from_env(), telegram_bot_token="t", database_url="dsn",
         telegram_allowed_users=frozenset({1}), anthropic_api_key="")
     with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
         dataclasses.replace(base, model_provider="anthropic").validate()

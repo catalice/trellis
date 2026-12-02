@@ -37,7 +37,7 @@ class HealthReader(Protocol):
 
 
 class VaultProjection(Protocol):
-    """Write-only Obsidian view. Must never raise — a failed vault write must not
+    """Write-only projected view (none wired today). Must never raise — a failed write must not
     break the bot."""
     def state_logged(self, log: StateLog) -> None: ...
     def tracking_changed(self, user_id: UUID) -> None: ...
@@ -86,7 +86,7 @@ class SenseService:
         return log
 
     def _refresh_views(self, user_id: UUID, when: datetime, now: datetime | None) -> None:
-        """Rewrite the vault views an entry lands in. An entry for another day (a
+        """Rewrite the projected views an entry lands in. An entry for another day (a
         backdated account, a correction) belongs on THAT day's note and THAT
         month's page — refreshing only the current ones left it off both."""
         day = when.astimezone(self._tz).date()
@@ -205,9 +205,9 @@ class SenseService:
 
     def erase_entry(self, user_id: UUID, entry_id: UUID) -> Erased:
         """Remove a state log or tracking event (whichever the id matches), and
-        rewrite the vault views it was IN — the day and month it was felt, which
-        for an old entry is not the current one. The result names any page that
-        could not be rewritten: the erased words may still be on it."""
+        have any projection rewrite the views it was IN — the day and month it
+        was felt, which for an old entry is not the current one. The result names
+        any page that could not be rewritten: the erased words may still be on it."""
         felt = self._repo.entry_day(user_id, entry_id)
         deleted = self._repo.delete_state(user_id, entry_id) or self._repo.delete_event(user_id, entry_id)
         if not deleted:
@@ -219,10 +219,10 @@ class SenseService:
                     stale = list(self._projection.tracking_entry_erased(
                         user_id, felt.astimezone(self._tz).date()) or [])
                 elif self._projection.tracking_changed(user_id) is False:
-                    stale = ["the tracking pages in the vault"]
+                    stale = ["the projected tracking pages"]
             except Exception:
-                _log.warning("tracking erase: vault views not refreshed", exc_info=True)
-                stale = ["the tracking pages in the vault"]
+                _log.warning("tracking erase: projected views not refreshed", exc_info=True)
+                stale = ["the projected tracking pages"]
         return Erased(erased=True, uncertain=tuple(stale))
 
     def delete_entry(self, user_id: UUID, entry_id: UUID) -> bool:

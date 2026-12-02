@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -41,7 +40,6 @@ class Settings:
     anthropic_api_key: str
     anthropic_model: str
     database_url: str
-    obsidian_vault: Path
     timezone: ZoneInfo
     trellis_secret_key: str
     groq_api_key: str = ""
@@ -72,9 +70,6 @@ class Settings:
                 "claude-sonnet-5-5",
             ),
             database_url=database_dsn(),
-            obsidian_vault=Path(
-                os.getenv("OBSIDIAN_VAULT", "./vault")
-            ).expanduser(),
             timezone=ZoneInfo(os.getenv("TRELLIS_TIMEZONE", "UTC")),
             trellis_secret_key=os.getenv("TRELLIS_SECRET_KEY", ""),
             groq_api_key=os.getenv("GROQ_API_KEY", ""),
@@ -99,11 +94,9 @@ class Settings:
                 f"(available: {', '.join(MODEL_PROVIDERS)})")
         if self.model_provider == "anthropic" and not self.anthropic_api_key:
             raise ValueError("ANTHROPIC_API_KEY is required")
-        if not self.obsidian_vault.is_dir():
-            raise ValueError(f"Obsidian vault does not exist: {self.obsidian_vault}")
         if len(self.telegram_allowed_users) > 1:
-            # One vault, one set of Brain pages, one life. A second person's
-            # notes would be projected into the first person's vault.
+            # One brain, one life. A second person's notes would land in the
+            # first person's profile, context and preferences.
             raise ValueError(
                 "TELEGRAM_ALLOWED_USERS names more than one person. Trellis serves "
                 "one person per instance — run a separate instance for each.")

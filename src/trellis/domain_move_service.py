@@ -383,7 +383,7 @@ class MoveService:
         garmin_read: GarminActivityPort | None = None,
         garmin_sync: GarminSyncPort | None = None,
         health_repo=None,  # stored activity details (fetch-through cache)
-        projection=None,   # vault view with .plan_changed(user_id); best-effort
+        projection=None,   # optional view with .plan_changed(user_id); none wired today
     ) -> None:
         self._repo = repo
         self._goals = goals
@@ -399,7 +399,7 @@ class MoveService:
         return self._tz
 
     def _project_plan(self, user_id: UUID) -> None:
-        """Refresh the vault's Training/Plan.md. Never raises — a failed vault
+        """Refresh the projected plan page, if a view is wired. Never raises — a failed
         write must not break the bot."""
         if self._projection is None:
             return
@@ -1405,7 +1405,7 @@ class MoveService:
         except Exception:
             _log.warning("sync_garmin: attaching held words failed", exc_info=True)
             attached = []
-        # New activities tick off planned sessions in the vault.
+        # New activities tick off planned sessions in any projected view.
         self._project_plan(user_id)
         return {
             "words_attached": [(note.on_date, workout.name or workout.activity_type) for note, workout in attached],

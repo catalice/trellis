@@ -194,7 +194,6 @@ class TestAWaitingRuleIsNotAPreference:
         from trellis.core_main import wire
         for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "TRELLIS_SECRET_KEY"):
             monkeypatch.setenv(key, "")
-        monkeypatch.setenv("OBSIDIAN_VAULT", str(tmp_path / "vault"))
         from trellis.core_profile import PostgresUserProfileRepository, UserProfile
         PostgresUserProfileRepository(pg_database).upsert(UserProfile(          # past onboarding
             user_id=pg_user, name="Sam", physical_notes=None, cognitive_notes=None, updated_at=T1))

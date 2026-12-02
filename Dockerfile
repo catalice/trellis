@@ -14,6 +14,4 @@ RUN pip install --no-cache-dir .
 ENV FASTEMBED_CACHE_PATH=/app/.fastembed_cache
 RUN python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')"
 
-ENV OBSIDIAN_VAULT=/vault
-
 CMD ["trellis"]

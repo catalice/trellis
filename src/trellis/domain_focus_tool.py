@@ -246,8 +246,8 @@ DELETE_ENTRY_TOOL: dict = {
     "name": "delete_entry",
     "description": (
         "Erase a record that should never have existed — a duplicate, a wrong "
-        "tracking entry, a mis-capture. Removes the record, its search entry and "
-        "the text Trellis wrote in the vault; the result says what is still held "
+        "tracking entry, a mis-capture. Removes the record and its search entry; "
+        "the result says what is still held "
         "elsewhere — tell them that, never 'gone completely'. A decision is not a "
         "mistake: a task they decided against is focus_update status='dropped'. "
         "Corrections are erase + re-log. Erasing a capture leaves the tasks "
@@ -610,7 +610,7 @@ def handle_update_task(
         return refused(f"Invalid task_id: {task_id_str!r}")
 
     # status='done' routes through complete(): it owns completed_at, the task
-    # event, and the vault refresh — a plain status write would skip all three.
+    # event, and the projection refresh — a plain status write would skip all three.
     completed = None
     if input_dict.get("status") == "done":
         try:
@@ -867,7 +867,7 @@ def _erased_message(result: "Erased"):
             parts.append("Its text is still on " + ", ".join(result.left_in_vault)
                          + " — that text was changed by hand, so I left it; remove it there if you want it gone.")
         return partial(" ".join(parts) + " " + still)
-    return done("Erased: the record, its search entry, and the text I had written into the vault. " + still, confirm="Erased")
+    return done("Erased: the record and its search entry. " + still, confirm="Erased")
 
 
 def handle_delete_entry(
@@ -899,9 +899,9 @@ def handle_delete_entry(
     verdict = (effort_service.delete_if_empty(user_id, entry_id, capture_service)
                if effort_service is not None else "not_found")
     if verdict == "deleted":
-        return done("Erased (empty effort, page removed).", confirm="Erased")
+        return done("Erased (empty effort).", confirm="Erased")
     if verdict == "deleted_page_kept":
-        return partial("Erased the effort record. Its vault page has writing on it that "
+        return partial("Erased the effort record. Its projected page has writing on it that "
                        "Trellis didn't put there, so the page was left where it is.")
     if verdict == "not_empty":
         return refused("That effort still has notes filed on it — move them first "
@@ -1087,13 +1087,13 @@ def handle_focus_update(
         try:
             renamed = effort_service.rename(user_id, UUID(rec_id), new_title)
         except PageTaken as exc:
-            return failed(f"Not renamed — the vault already has a page at {exc.path} "
-                          "(another effort, or a note written by hand). Nothing changed; pick another title.")
+            return failed(f"Not renamed — another effort already has that title ({exc.path}). "
+                          "Nothing changed; pick another title.")
         except ValueError:
             return refused(f"Invalid id: {rec_id!r}")
         if renamed is None:
             return refused("No effort with that id.")
-        return done(f"Renamed to '{renamed.title}' — its vault page moved with it.", confirm=f"Renamed: {renamed.title}")
+        return done(f"Renamed to '{renamed.title}'.", confirm=f"Renamed: {renamed.title}")
     return refused(f"Unknown what: {what!r}. Use: task, goal, reminder, effort.")
 
 
@@ -1116,7 +1116,7 @@ def handle_save_to_effort(
 
     # A typo must not silently spawn a second effort: say when one was created,
     # and flag a near-miss against the existing names so a slip is caught in
-    # the result, not months later in the vault.
+    # the result, not months later.
     existing_titles = []
     try:
         existing_titles = [e.title for e in effort_service.list_all(user_id)]

@@ -120,7 +120,6 @@ class _Watch:
 def app(pg_database, pg_user, tmp_path, monkeypatch):
     for key in ("TAVILY_API_KEY", "GUARDIAN_API_KEY", "GROQ_API_KEY", "TRELLIS_SECRET_KEY"):
         monkeypatch.setenv(key, "")
-    monkeypatch.setenv("OBSIDIAN_VAULT", str(tmp_path / "vault"))
     settings = Settings.from_env()
 
     PostgresUserProfileRepository(pg_database).upsert(UserProfile(

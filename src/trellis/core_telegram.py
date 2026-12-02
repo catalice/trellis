@@ -80,7 +80,7 @@ class TelegramTrellis:
         decisions=None,          # what is waiting for a button press, and what a press does
         tasks: TaskService | None = None,   # with reminders: /task and /remind save without a turn
         preferences=None,        # the preference rows: /prefs and /pref
-        brain_changed=None,      # re-projects the vault's Brain pages after a rule changes
+        brain_changed=None,      # optional hook after a rule or life line changes (none wired today)
         context=None,            # life-context lines: /brain
         athlete=None,            # the coach's memory (MoveService): /brain
     ):
@@ -747,7 +747,7 @@ class QuickWrites:
         self._tz = tz
         self._history = history                  # for /clear (née /fresh); None = the command says it can't
         self._prefs = preferences                # the preference rows; None = /prefs and /pref say they can't
-        self._brain_changed = brain_changed      # re-projects the vault after a rule changes; may be None
+        self._brain_changed = brain_changed      # optional hook after a rule changes; may be None
         self._context = context                  # life-context lines (CurrentContextService); None = /brain says it can't
         self._athlete = athlete                  # the coach's memory (MoveService.athlete / retire_entry); may be None
         self._offers: dict[str, tuple] = {}     # token -> (user_id, label, kind, recurrence, (when, ...), offered_at)
@@ -820,7 +820,7 @@ class QuickWrites:
         try:
             self._brain_changed(user_id)
         except Exception:
-            logging.getLogger(__name__).warning("vault refresh after a rule change failed", exc_info=True)
+            logging.getLogger(__name__).warning("the after-change hook failed", exc_info=True)
 
     # --- the brain: what Trellis holds about them, a ✕ each (23 Nov 2026) ----------------
     # Trust needs sight. The two stores the model writes about the person and reads back

@@ -1,6 +1,6 @@
 """Learn service — thin. The teaching happens in the oracle turn (guidance in
 domain_learn_claude); this persists threads/entries, enforces source-in-truth,
-and projects each thread's map into the vault. Typed data only."""
+and projects each thread's map into any wired view. Typed data only."""
 from __future__ import annotations
 
 import logging
@@ -15,7 +15,7 @@ _log = logging.getLogger(__name__)
 
 
 class MapProjection(Protocol):
-    """Write-only vault view: one map page per thread. Must never raise."""
+    """Write-only projected view: one map page per thread. Must never raise."""
     def learn_map(self, title: str, body: str, thread_id=None) -> None: ...
 
 
@@ -121,12 +121,10 @@ class LearnService:
             self._project(user_id, thread)
         return ok
 
-    # -- vault map page (write-only, never raises) ----------------------------
+    # -- projected map page (write-only, never raises; no projection is wired today) --
 
     def project_all(self, user_id: UUID) -> int:
-        """Re-project every map page. Returns how many threads were projected.
-        Run after an upgrade (scripts/backfill_vault.py) so pages written before
-        a format change convert while they still match what Trellis wrote."""
+        """Re-project every map page. Returns how many threads were projected."""
         threads = self._repo.list_threads(user_id)
         for thread in threads:
             self._project(user_id, thread)

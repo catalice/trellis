@@ -5,7 +5,7 @@ entry — when, their words, and a FACTS map ({"mood": 3, "energy": 2},
 dimension is a new key: data, never schema.
 
 StateLog and TrackingEvent survive as VIEWS composed from the rows (the
-logbook pattern), so every consumer — service, vault, Watcher — reads the
+logbook pattern), so every consumer — service, projection, Watcher — reads the
 shapes it always has. States = rows carrying feeling facts or bare words;
 events = rows carrying meds/sleep/period facts.
 """

@@ -36,9 +36,6 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      OBSIDIAN_VAULT: /vault
-    volumes:
-      - ${OBSIDIAN_VAULT:-./vault}:/vault
     depends_on:
       postgres:
         condition: service_healthy
