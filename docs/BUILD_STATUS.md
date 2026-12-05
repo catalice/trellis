@@ -21,7 +21,9 @@ What exists in code now. Working rules: `../CLAUDE.md`. Direction: `DIRECTION.md
 - **Shape control** — what the model writes into always-loaded slots is limited to 10 words by Python; near-repeats are named.
 - **History** — the last 24 hours verbatim (capped), plus dated past-tense summaries per house.
 - **Computed lines** — countdowns, cycle, and what was logged in the last 30 days come from Python, so they cannot go stale.
-- **Telegram** (`core_telegram`) — text and voice, per-user turn lock, reminder loop, background Garmin sync.
+- **Telegram** (`core_telegram`) — a door: text and voice in, replies, cards and buttons out.
+- **The clock** (`core_clock`) — what runs whichever door is open: reminders and check-ins, background Garmin sync, the Watcher's tick, one turn at a time per person.
+- **Commands** (`core_commands`) — what is done directly with no model turn: `/task`, `/remind`, `/prefs`, `/brain` and the rest, and the reading of times.
 - **No second output.** The Obsidian vault projection was retired on 2 Dec 2026 (nobody read it). Every house keeps an optional `projection` seam; the database is the one record, and a front end reads it directly.
 
 ## Operations

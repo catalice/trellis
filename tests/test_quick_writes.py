@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from trellis.core_telegram import (
+from trellis.core_commands import (
     COMMANDS, QuickWrites, _after_command, _name_of, command_for, help_text, parse_when, remind_offers,
 )
 
