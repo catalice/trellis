@@ -52,7 +52,7 @@ from harness import ScriptedModel, Step
 from trellis.core_config import Settings
 from trellis.core_main import wire
 from trellis.core_profile import PostgresPreferencesRepository, PostgresUserProfileRepository, UserProfile
-from trellis.core_telegram import _check_in_message
+from trellis.core_clock import _check_in_message
 from trellis.domain_focus_models import Goal
 from trellis.domain_focus_repo import PostgresGoalRepository
 from trellis.domain_move_tool import render_proposal

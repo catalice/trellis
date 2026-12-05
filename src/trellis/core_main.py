@@ -20,6 +20,7 @@ from trellis.core_oracle import Oracle
 from trellis.infra_anthropic import AnthropicConnector
 from trellis.core_registry import TrellisRegistry
 from trellis.core_summariser import make_summariser
+from trellis.core_clock import Clock
 from trellis.core_telegram import TelegramTrellis, make_transcriber
 from trellis.core_watcher import (
     PATTERN_RESPONSE_TOOL,
@@ -461,7 +462,7 @@ def main() -> None:
     w = wire(settings, database, build_model(settings))
     garmin_sync, move_service, watcher = w.garmin_sync, w.move_service, w.watcher
 
-    # Background Garmin refresh (every 6h — see core_telegram) — keeps each
+    # Background Garmin refresh (every 6h — see core_clock) — keeps each
     # connected user's health/readiness and recent runs current without them
     # asking. Same path as the on-demand sync_garmin tool. Only wired when
     # Garmin sync is configured. Not-connected is expected (debug); anything
@@ -484,22 +485,31 @@ def main() -> None:
 
     if w.news_feeds is not None:
         w.news_feeds.warm()
+    # What runs on the clock belongs to no door: reminders and check-ins, the
+    # Garmin refresh, the Watcher's tick, one turn at a time. Telegram is the
+    # door it sends through.
+    clock = Clock(
+        database,
+        w.assembler,
+        w.reminder_service,
+        garmin_sync=background_garmin_sync,
+        watcher_tick=lambda: [
+            watcher.tick(uid, datetime.now(timezone.utc))
+            for uid, _tg in database.list_users()
+        ],
+    )
     application = TelegramTrellis(
         settings,
         database,
         w.assembler,
         w.reminder_service,
+        clock=clock,
         tasks=w.task_service,
         preferences=w.preferences,
         context=w.context_service,
         athlete=w.move_service,
         transcriber=w.transcriber,
         memory=w.memory,
-        garmin_sync=background_garmin_sync,
-        watcher_tick=lambda: [
-            watcher.tick(uid, datetime.now(timezone.utc))
-            for uid, _tg in database.list_users()
-        ],
         message_log=w.history,
         decisions=w.decisions,
     ).build()

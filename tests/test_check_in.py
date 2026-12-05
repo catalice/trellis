@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
-from trellis.core_telegram import TelegramTrellis, _check_in_message
+from trellis.core_clock import Clock, _check_in_message
+from trellis.core_telegram import TelegramTrellis
 from trellis.domain_focus_models import Reminder
 
 
@@ -84,8 +85,7 @@ def _handler(reminders, assembler):
     h = TelegramTrellis.__new__(TelegramTrellis)
     h.settings, h.database, h.assembler, h.reminders = settings, database, assembler, reminders
     h._message_log = None
-    h._turn_locks = {}
-    h._check_ins_running = set()
+    h.clock = Clock(database, assembler, reminders)
     import logging
     h.logger = logging.getLogger("test")
     return h, uid
@@ -99,7 +99,8 @@ def _reminder(label, kind, *, recurrence=None, status="scheduled", claimed_minut
 
 
 def _tick(h, bot):
-    return asyncio.run(h._deliver_due_reminders_once(SimpleNamespace(bot=bot)))
+    h._application = SimpleNamespace(bot=bot)      # the door: Telegram sends what the clock hands it
+    return asyncio.run(h.clock.deliver_due_reminders_once(h))
 
 
 class TestCheckInDelivery(unittest.TestCase):
@@ -126,7 +127,7 @@ class TestCheckInDelivery(unittest.TestCase):
         self.assertEqual(reminders.rescheduled, [rem.id])       # rescheduled once, at the claim
         # A brief reads its map, searches, reads sources and files them: a
         # scheduled turn gets its own tool-round budget; a message keeps the cap.
-        from trellis.core_telegram import CHECK_IN_TOOL_ROUNDS
+        from trellis.core_clock import CHECK_IN_TOOL_ROUNDS
         self.assertEqual(assembler.rounds, CHECK_IN_TOOL_ROUNDS)
         self.assertGreater(CHECK_IN_TOOL_ROUNDS, 8)
 
@@ -150,7 +151,7 @@ class TestSentMeansAccepted(unittest.TestCase):
         self.assertEqual(reminders.rows[rem.id].status, "accepted")
 
     def test_retries_are_bounded_and_end_as_undelivered(self):
-        from trellis.core_telegram import _MAX_DELIVERY_ATTEMPTS
+        from trellis.core_clock import _MAX_DELIVERY_ATTEMPTS
         rem = _reminder("clean your shoes", "remind")
         reminders = _Reminders([rem])
         h, _ = _handler(reminders, _Assembler())
@@ -230,7 +231,7 @@ class TestACheckInsActionsNeverRunTwice(unittest.TestCase):
         rem = _reminder("weekly review", "check_in", status="claimed", claimed_minutes_ago=30)
         reminders = _Reminders([rem])
         h, _ = _handler(reminders, _Assembler())
-        h._check_ins_running.add(rem.id)
+        h.clock._check_ins_running.add(rem.id)
         bot = _Bot()
         _tick(h, bot)
         self.assertEqual(bot.sent, [])

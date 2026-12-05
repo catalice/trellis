@@ -9,6 +9,7 @@ from datetime import timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
+from trellis.core_clock import Clock
 from trellis.core_telegram import TelegramTrellis
 from trellis.domain_move_tool import Decision, Pressed
 
@@ -42,7 +43,7 @@ def _app(decisions, allowed=frozenset({12345})):
     app = TelegramTrellis.__new__(TelegramTrellis)
     app.settings = SimpleNamespace(telegram_allowed_users=allowed, timezone=timezone.utc)
     app.database = SimpleNamespace(ensure_user=lambda telegram_id, tz: UID)
-    app._decisions, app._message_log, app._turn_locks = decisions, None, {}
+    app._decisions, app._message_log, app.clock = decisions, None, Clock()
     app.logger = logging.getLogger("test")
     return app
 

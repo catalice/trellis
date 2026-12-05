@@ -270,9 +270,10 @@ class TestTurnFeedback:
     def _bot(reply="the reply"):
         import asyncio
         from unittest.mock import MagicMock, AsyncMock
+        from trellis.core_clock import Clock
         from trellis.core_telegram import TelegramTrellis
         bot = TelegramTrellis.__new__(TelegramTrellis)
-        bot._turn_locks = {}
+        bot.clock = Clock()
         bot._message_log = None
         bot.logger = MagicMock()
         bot.assembler = MagicMock(handle_turn=MagicMock(return_value=reply))

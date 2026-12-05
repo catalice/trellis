@@ -166,7 +166,7 @@ class Assembler:
 
     def handle_turn(self, user_id: UUID, message: str, *, rounds: int | None = None) -> str:
         """One turn. `rounds` is the tool-round budget — None is the ordinary
-        cap; a scheduled check-in passes its own (core_telegram), because a
+        cap; a scheduled check-in passes its own (core_clock), because a
         brief reads several sources and files what it found, and an ordinary
         message does not."""
         now = self._clock()
