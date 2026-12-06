@@ -137,12 +137,13 @@ Every file in `src/trellis/` must be exactly one of these categories. Flat struc
 
 ```
 # Core — runtime infrastructure (the big brain's plumbing)
+core_api.py          # the app's door: the same turn and presses as Telegram, handed over as information (a reply in its parts, cards, the conversation) — no logic of its own
 core_assembler.py    # one turn end to end: routing, context tiers, tool binding
 core_clock.py        # what runs on the clock, whichever door is open: reminders + check-ins, Garmin refresh, Watcher tick, one turn at a time
 core_commands.py     # what is done directly, no model turn: the commands (QuickWrites) and the reading of times — any door passes the words in
 core_config.py
 core_history.py
-core_main.py         # the ONE place houses are registered and wired — wire() builds the app; main() runs it
+core_main.py         # the ONE place houses are registered and wired — wire() builds the app; main() runs it: run() opens whichever doors are configured, starts the clock, closes all in turn
 core_meta_tool.py    # always-on tools: update_current_context, save_preferences
 core_model.py        # the model boundary: what Trellis needs from a model, in its own terms — no provider
 core_onboarding.py

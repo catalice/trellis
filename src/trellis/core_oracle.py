@@ -30,9 +30,15 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class OracleResult:
-    text: str
+    text: str                                   # everything below, joined — what a door that sends one message sends
     tool_calls: tuple[ToolCall, ...] = ()
     actions: tuple[ActionRecord, ...] = ()      # what was attempted and how each went — from the record
+    # The same reply in its parts, for a door that shows them separately. `text`
+    # is these four, in this order, joined by blank lines.
+    said: str = ""                              # the model's words
+    beside: str = ""                            # the fixed line that points at a decision sent beside the reply
+    confirmed: str = ""                         # ✓ lines: what was kept or scheduled, said by the record
+    correction: str = ""                        # what did not cleanly succeed, said by the record
 
     def trace(self) -> str | None:
         """Compact record of actions taken, for conversation history."""
@@ -59,6 +65,7 @@ class Oracle:
         actions: ActionLog | None = None,       # where attempts are recorded; in memory if none given
         read_only: frozenset[str] | set[str] = frozenset(),   # tools that change nothing
         rounds: int | None = None,              # tool rounds allowed; None = the ordinary cap
+        on_step: Callable[[str], None] | None = None,   # told each tool's name as the turn reaches for it
     ) -> OracleResult:
         cap = rounds or _MAX_TOOL_ITERATIONS
         log = actions or InMemoryActionLog()
@@ -100,6 +107,7 @@ class Oracle:
                     spoken.append(reply.text)
                 outcomes = []
                 for request in reply.tool_requests:
+                    _tell(on_step, request.name)
                     result = self._attempt(request.name, request.input, handlers, log, done)
                     if result is None:          # a blind retry, refused — not an action, not in the trace
                         outcomes.append(ToolOutcome(request=request, content=_NOT_RETRIED))
@@ -178,8 +186,10 @@ class Oracle:
         # What was kept or scheduled, said by the record — beside the reply,
         # not in place of it.
         confirmed = confirmed_lines(done or [])
-        text = "\n\n".join(part for part in (text, beside, confirmed, correction) if part)
-        return OracleResult(text, tuple(calls), tuple(done or ()))
+        said = text
+        text = "\n\n".join(part for part in (said, beside, confirmed, correction) if part)
+        return OracleResult(text, tuple(calls), tuple(done or ()),
+                            said=said, beside=beside, confirmed=confirmed, correction=correction)
 
     def _rewritten(self, draft: str, correction: str) -> str:
         """The second bounded guard (after the silent-turn nudge): one call, only
@@ -250,6 +260,17 @@ class Oracle:
         except Exception:
             _log.exception("tool %s failed", name)
             return unknown(_OUTCOME_UNKNOWN)
+
+
+def _tell(on_step: Callable[[str], None] | None, name: str) -> None:
+    """Say what the turn is reaching for, to whoever is showing it. Never raises:
+    a door that can't show progress must not cost the turn."""
+    if on_step is None:
+        return
+    try:
+        on_step(name)
+    except Exception:
+        _log.warning("oracle: could not report a step", exc_info=True)
 
 
 # An exception is not a failure: the action may have taken effect before it

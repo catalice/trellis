@@ -165,10 +165,17 @@ class Assembler:
             self._router = keyword_router
 
     def handle_turn(self, user_id: UUID, message: str, *, rounds: int | None = None) -> str:
-        """One turn. `rounds` is the tool-round budget — None is the ordinary
-        cap; a scheduled check-in passes its own (core_clock), because a
-        brief reads several sources and files what it found, and an ordinary
-        message does not."""
+        """One turn, as the one message a door like Telegram sends."""
+        return self.take_turn(user_id, message, rounds=rounds).text
+
+    def take_turn(self, user_id: UUID, message: str, *, rounds: int | None = None,
+                  on_step: Callable[[str], None] | None = None):
+        """One turn, whole: the reply joined (`text`) and in its parts (what was
+        said, the ✓ lines, what did not happen). `rounds` is the tool-round
+        budget — None is the ordinary cap; a scheduled check-in passes its own
+        (core_clock), because a brief reads several sources and files what it
+        found, and an ordinary message does not. `on_step` is told each tool's
+        name as the turn reaches for it, so a door can show what is happening."""
         now = self._clock()
 
         if self._onboarding_check and self._onboarding_check(user_id):
@@ -214,7 +221,8 @@ class Assembler:
         actions = self._action_log(user_id) if self._action_log is not None else None
         try:
             result = self._oracle.run(system, messages, tool_schemas, bound_handlers,
-                                      actions=actions, read_only=READ_ONLY_TOOLS, rounds=rounds)
+                                      actions=actions, read_only=READ_ONLY_TOOLS, rounds=rounds,
+                                      **({"on_step": on_step} if on_step is not None else {}))
         except Exception:
             # The record outlives the model: say what the turn HAD done, from
             # the record, not a guess that something might have.
@@ -230,7 +238,7 @@ class Assembler:
 
         self._maybe_summarise(user_id, domains)
 
-        return result.text
+        return result
 
     def _carried_domains(self, user_id: UUID, now: datetime) -> set[str]:
         """The houses of the person's previous message, if it was recent enough
@@ -250,7 +258,7 @@ class Assembler:
 
     # --- Onboarding mode ----------------------------------------------------
 
-    def _handle_onboarding_turn(self, user_id: UUID, message: str, now: datetime) -> str:
+    def _handle_onboarding_turn(self, user_id: UUID, message: str, now: datetime):
         system = self._onboarding_system or _SYSTEM_BASE
         schemas = [schema for schema, _ in self._onboarding_tools]
         handlers = {
@@ -265,7 +273,7 @@ class Assembler:
         result = self._oracle.run(system, messages, schemas, handlers)
         self._history.append(user_id, "user", message)
         self._save_assistant_turn(user_id, result)
-        return result.text
+        return result
 
     # --- Context assembly ---------------------------------------------------
 
@@ -399,7 +407,14 @@ class Assembler:
         trace = result.trace()
         if trace:
             content = f"{content}\n{trace}" if content else trace
-        self._history.append(user_id, "assistant", content)
+        # The parts ride the row, so a door that shows them separately can read
+        # the conversation back the way it showed it. Only when there are any.
+        parts = {name: value for name in ("said", "beside", "confirmed", "correction")
+                 if (value := getattr(result, name, ""))}
+        if parts:
+            self._history.append(user_id, "assistant", content, metadata={"parts": parts})
+        else:
+            self._history.append(user_id, "assistant", content)
 
     @staticmethod
     def _safe_load(

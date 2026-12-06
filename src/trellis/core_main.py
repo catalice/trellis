@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import signal
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from telegram import Update
-
 from trellis.core_actions import Decisions, PostgresActionLog
+from trellis.core_api import ApiTrellis
 from trellis.core_assembler import Assembler, constitution_lines
 from trellis.core_config import Settings
 from trellis.core_history import PostgresConversationHistory
@@ -486,8 +487,7 @@ def main() -> None:
     if w.news_feeds is not None:
         w.news_feeds.warm()
     # What runs on the clock belongs to no door: reminders and check-ins, the
-    # Garmin refresh, the Watcher's tick, one turn at a time. Telegram is the
-    # door it sends through.
+    # Garmin refresh, the Watcher's tick, one turn at a time.
     clock = Clock(
         database,
         w.assembler,
@@ -498,7 +498,9 @@ def main() -> None:
             for uid, _tg in database.list_users()
         ],
     )
-    application = TelegramTrellis(
+    # The doors. Each is opened only if it is configured: Telegram by its bot
+    # token, the app's door by its own token. Either alone, or both.
+    telegram = TelegramTrellis(
         settings,
         database,
         w.assembler,
@@ -512,8 +514,46 @@ def main() -> None:
         memory=w.memory,
         message_log=w.history,
         decisions=w.decisions,
-    ).build()
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    ) if settings.telegram_bot_token else None
+    api = ApiTrellis(settings, database, w.assembler, clock,
+                     decisions=w.decisions, history=w.history) if settings.api_token else None
+    # Reminders and check-ins go out through Telegram while it is open: the
+    # app's door cannot deliver yet (it answers; it does not call).
+    asyncio.run(run([door for door in (telegram, api) if door is not None], clock, delivers=telegram))
+
+
+async def run(doors: list, clock: Clock, *, delivers=None, stop: asyncio.Event | None = None) -> None:
+    """Trellis, running: open each door, start the clock, wait to be told to
+    stop, then close everything in turn. Start-up owns this — no door does —
+    so Trellis runs the same whichever doors are open. A door that cannot open
+    stops the start: half a Trellis is not started quietly."""
+    log = logging.getLogger(__name__)
+    stop = stop or asyncio.Event()
+    loop = asyncio.get_running_loop()
+    signals = []
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGABRT):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+            signals.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass                                  # no signals here (not the main thread): `stop` is the way
+    opened = []
+    try:
+        for door in doors:
+            await door.open()
+            opened.append(door)
+        clock.start(delivers)
+        log.info("Trellis is running: %s", ", ".join(type(door).__name__ for door in opened) or "no door")
+        await stop.wait()
+    finally:
+        await clock.stop()
+        for door in reversed(opened):
+            try:
+                await door.close()
+            except Exception:
+                log.warning("a door did not close cleanly", exc_info=True)
+        for sig in signals:
+            loop.remove_signal_handler(sig)
 
 
 if __name__ == "__main__":

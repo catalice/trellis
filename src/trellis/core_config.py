@@ -33,6 +33,9 @@ def database_dsn() -> str:
     )
 
 
+API_TOKEN_MIN_CHARS = 32   # a guessable token is an open door
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
@@ -52,6 +55,13 @@ class Settings:
     # (summaries). Credentials are required only for the provider selected.
     model_provider: str = "anthropic"
     small_model: str = "claude-haiku-4-5-20251001"
+    # The app's door (core_api). No token, no door. It listens on this machine
+    # only unless told otherwise; `api_origins` are the web addresses an app may
+    # call it from (none = only an app served from the door's own address).
+    api_token: str = ""
+    api_host: str = "127.0.0.1"
+    api_port: int = 8080
+    api_origins: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -80,14 +90,27 @@ class Settings:
             marker_hour=int(os.getenv("TRELLIS_MORNING_MARKER_HOUR", "-1") or -1),
             model_provider=os.getenv("TRELLIS_MODEL_PROVIDER", "anthropic").strip().lower() or "anthropic",
             small_model=os.getenv("TRELLIS_SMALL_MODEL", "claude-haiku-4-5-20251001"),
+            api_token=os.getenv("TRELLIS_API_TOKEN", "").strip(),
+            api_host=os.getenv("TRELLIS_API_HOST", "127.0.0.1").strip() or "127.0.0.1",
+            api_port=int(os.getenv("TRELLIS_API_PORT", "8080") or 8080),
+            api_origins=tuple(o.strip().rstrip("/") for o in os.getenv("TRELLIS_API_ORIGINS", "").split(",") if o.strip()),
         )
 
     def validate(self) -> None:
         if not self.database_url:
             raise ValueError(
                 "No database credentials: set POSTGRES_PASSWORD in .env (or a full DATABASE_URL)")
-        if not self.telegram_bot_token:
-            raise ValueError("TELEGRAM_BOT_TOKEN is required")
+        if not self.telegram_bot_token and not self.api_token:
+            # A door is how anyone reaches Trellis; with neither there is nobody to serve.
+            raise ValueError("TELEGRAM_BOT_TOKEN is required (or TRELLIS_API_TOKEN, to run with the app's door alone)")
+        if self.api_token and len(self.api_token) < API_TOKEN_MIN_CHARS:
+            raise ValueError(
+                f"TRELLIS_API_TOKEN is too short: {API_TOKEN_MIN_CHARS} characters at least. "
+                "Make one with: python -c \"import secrets; print(secrets.token_urlsafe(48))\"")
+        if self.api_token and len(self.telegram_allowed_users) != 1:
+            raise ValueError(
+                "TRELLIS_API_TOKEN is set but TELEGRAM_ALLOWED_USERS does not name one person. "
+                "The app's door serves the person named there — it is how Trellis knows whose data this is.")
         if self.model_provider not in MODEL_PROVIDERS:
             raise ValueError(
                 f"TRELLIS_MODEL_PROVIDER={self.model_provider!r} is not supported "

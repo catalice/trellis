@@ -97,10 +97,14 @@ class Clock:
     def turn_lock(self, user_id) -> asyncio.Lock:
         return self._turn_locks.setdefault(user_id, asyncio.Lock())
 
-    def start(self, door: Door) -> None:
-        """Start what is configured. Called once the door can send."""
-        if self.reminders is not None:
+    def start(self, door: Door | None = None) -> None:
+        """Start what is configured. `door` is the one reminders and check-ins
+        go out through, once it can send; with none, nothing due is claimed or
+        run — it waits, on the record, for a door that can deliver it."""
+        if self.reminders is not None and door is not None:
             self._tasks.append(asyncio.create_task(self._deliver_due_reminders_loop(door)))
+        elif self.reminders is not None:
+            self.logger.warning("no door can deliver reminders or check-ins: what comes due waits until one can")
         if self._garmin_sync is not None:
             self._tasks.append(asyncio.create_task(self._garmin_sync_loop()))
         if self._watcher_tick is not None:

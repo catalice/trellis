@@ -21,7 +21,9 @@ What exists in code now. Working rules: `../CLAUDE.md`. Direction: `DIRECTION.md
 - **Shape control** — what the model writes into always-loaded slots is limited to 10 words by Python; near-repeats are named.
 - **History** — the last 24 hours verbatim (capped), plus dated past-tense summaries per house.
 - **Computed lines** — countdowns, cycle, and what was logged in the last 30 days come from Python, so they cannot go stale.
-- **Telegram** (`core_telegram`) — a door: text and voice in, replies, cards and buttons out.
+- **Telegram** (`core_telegram`) — a door: text and voice in, replies, cards and buttons out. Open when `TELEGRAM_BOT_TOKEN` is set.
+- **The app's door** (`core_api`) — a second door, for an app: a message runs the same turn and comes back in its parts (what was said, ✓ lines, what did not happen, cards), with each step told as it happens; a card's button; the conversation read back. Open when `TRELLIS_API_TOKEN` is set. It does not deliver reminders or check-ins yet — those go out through Telegram.
+- **Start-up** (`core_main.run`) — opens whichever doors are configured, starts the clock, closes everything in turn. No door owns the running.
 - **The clock** (`core_clock`) — what runs whichever door is open: reminders and check-ins, background Garmin sync, the Watcher's tick, one turn at a time per person.
 - **Commands** (`core_commands`) — what is done directly with no model turn: `/task`, `/remind`, `/prefs`, `/brain` and the rest, and the reading of times.
 - **No second output.** The Obsidian vault projection was retired on 2 Dec 2026 (nobody read it). Every house keeps an optional `projection` seam; the database is the one record, and a front end reads it directly.

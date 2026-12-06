@@ -68,6 +68,7 @@ class TelegramTrellis:
         self.memory = memory
         self.clock = clock if clock is not None else Clock()
         self._application: Application | None = None   # set once Telegram is up: how the clock's messages go out
+        self._running: Application | None = None        # the open door, while it is open
         self._message_log = message_log
         self._decisions = decisions
         self._chat_ttl_hours = getattr(settings, "chat_ttl_hours", 0)
@@ -86,8 +87,6 @@ class TelegramTrellis:
             .connect_timeout(_TELEGRAM_TIMEOUT)
             .read_timeout(_TELEGRAM_TIMEOUT)
             .write_timeout(_TELEGRAM_TIMEOUT)
-            .post_init(self._post_init)
-            .post_shutdown(self._post_shutdown)
             .build()
         )
         application.add_handler(CommandHandler("start", self.start))
@@ -111,6 +110,34 @@ class TelegramTrellis:
         application.add_error_handler(self._on_error)
         return application
 
+    # --- the door as start-up opens and closes it (core_main) ----------------------
+
+    async def open(self) -> None:
+        """Open the door: connect, say what the commands are, begin listening.
+        The same steps, in the same order, the library's own run-forever took —
+        but start-up owns the running now, so Telegram is one door among doors."""
+        application = self.build()
+        await application.initialize()
+        await self._post_init(application)
+
+        def polling_error(exc) -> None:     # a hiccup fetching updates goes to the registered error handler
+            application.create_task(application.process_error(error=exc, update=None))
+
+        await application.updater.start_polling(allowed_updates=Update.ALL_TYPES, error_callback=polling_error)
+        await application.start()
+        self._running = application
+
+    async def close(self) -> None:
+        application, self._running = getattr(self, "_running", None), None
+        if application is None:
+            return
+        if application.updater.running:
+            await application.updater.stop()
+        if application.running:
+            await application.stop()
+        await application.shutdown()
+        await self._post_shutdown(application)
+
     async def _on_error(self, update, context) -> None:
         """Registered handler: polling/network hiccups get one WARNING line
         instead of a naked 'No error handlers are registered' traceback."""
@@ -122,7 +149,6 @@ class TelegramTrellis:
         except Exception:
             self.logger.warning("could not register the command menu", exc_info=True)
         self._application = application
-        self.clock.start(self)   # reminders, check-ins, Garmin, the Watcher: the clock's, sent through this door
         if self._marker_hour >= 0 and self._message_log is not None:
             self._marker_task = asyncio.create_task(self._marker_loop(application))
         if self._chat_ttl_hours > 0 and self._message_log is not None:
@@ -131,7 +157,6 @@ class TelegramTrellis:
             )
 
     async def _post_shutdown(self, application: Application) -> None:
-        await self.clock.stop()
         for attr in ("_marker_task", "_chat_sweep_task"):
             task = getattr(self, attr)
             if task is None:

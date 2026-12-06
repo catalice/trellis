@@ -22,6 +22,7 @@ class ConversationTurn:
     role: str
     content: str
     created_at: datetime
+    parts: dict | None = None      # a reply's parts (said / beside / confirmed / correction), when it was saved with them
 
 
 class PostgresConversationHistory:
@@ -111,6 +112,29 @@ class PostgresConversationHistory:
                 id=row[0], user_id=row[1], role=row[2],
                 content=row[3], created_at=row[4],
             )
+            for row in reversed(rows)
+        ]
+
+    def transcript(self, user_id: UUID, *, before: datetime | None = None, limit: int = 50) -> list[ConversationTurn]:
+        """The conversation as it was had, for a door that shows it: the newest
+        `limit` turns older than `before` (the newest of all when None), oldest
+        first, each reply with its parts when it was saved with them. This is
+        the record, not the model's window: a fresh start does not hide it."""
+        with self.database.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, user_id, role, content, created_at, metadata->'parts'
+                    FROM conversation_turns
+                    WHERE user_id = %s AND created_at < COALESCE(%s::timestamptz, 'infinity')
+                    ORDER BY created_at DESC LIMIT %s
+                    """,
+                    (user_id, before, limit),
+                )
+                rows = cur.fetchall()
+        return [
+            ConversationTurn(id=row[0], user_id=row[1], role=row[2], content=row[3], created_at=row[4],
+                             parts=row[5] if isinstance(row[5], dict) else None)
             for row in reversed(rows)
         ]
 

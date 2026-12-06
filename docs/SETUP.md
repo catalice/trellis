@@ -104,6 +104,32 @@ uv sync
 uv run trellis
 ```
 
+## The app's door (optional)
+
+A second way in beside Telegram, for an app (`core_api`). It is closed unless
+`TRELLIS_API_TOKEN` is set in `.env` — a long random one:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+With it set, Trellis also listens on `127.0.0.1:8080` (`TRELLIS_API_HOST`,
+`TRELLIS_API_PORT`). Every request carries `Authorization: Bearer <token>`:
+
+| Request | What it does |
+|---|---|
+| `POST /turn` `{"text": "…"}` | The same turn Telegram runs. Answers as a stream: `working`, a `step` for each thing the turn reaches for, then `reply` — the text whole and in its parts, with any card left waiting. |
+| `GET /cards` | Cards no door has shown yet (a check-in can leave one). |
+| `POST /press` `{"data": "…"}` | A card's button. Decided in Python, no turn. |
+| `GET /conversation?before=&limit=` | The conversation read back, oldest first. |
+
+Either door runs alone: leave `TELEGRAM_BOT_TOKEN` empty and only the app's door
+opens. `TELEGRAM_ALLOWED_USERS` still names the person — it is how Trellis knows
+whose data this is. Reminders and check-ins go out through Telegram only, for now.
+
+The token opens everything Trellis holds. Do not publish the port to the
+internet without something in front of it that checks who is asking.
+
 ## Garmin (optional)
 
 Health data (sleep, HRV, body battery) and workout push need a Garmin
