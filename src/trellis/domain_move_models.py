@@ -115,6 +115,8 @@ class WeekTotal:
     last_day: date
     whole: bool                   # False = the stretch covers only part of this week
     sports: tuple[SportTotal, ...]
+    steps: int | None = None      # the watch's steps over the days it recorded; None = none recorded
+    steps_days: int = 0           # how many of the week's days carry a step reading
 
 
 @dataclass(frozen=True)

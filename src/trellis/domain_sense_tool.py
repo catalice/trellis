@@ -106,7 +106,7 @@ SENSE_GET_TOOL: dict = {
     "name": "sense_get",
     "description": (
         "Read the tracked history beyond what context carries. what=days: one line "
-        "per day over a range — mood, energy, meds, sleep, every tracked kind. "
+        "per day over a range — mood, energy, meds, sleep, steps, the watch's calorie estimate, every tracked kind. "
         "Body battery is only here, never in context: the day's last reading as of a sync — never a curve, never 'now'. "
         "what=cycle: every period start, average length, next expected window — "
         "Python's maths. The last 7 days already ride your context; reach for this "

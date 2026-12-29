@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Protocol
 from uuid import UUID, uuid4
@@ -711,9 +711,13 @@ class MoveService:
             if d in planned or d in done
         )
         first_week, cover = self._weeks_window(user_id, monday)
+        weeks = by_week([w for w in every if w.ran_on >= first_week], max(first_week, begins), today)
+        if self._health is not None:
+            weeks = with_steps(weeks, {r.observed_on: r.steps for r in self._health.daily_health_since(
+                user_id, since=first_week) if r.steps is not None})
         return Background(
             today=today, begins=begins, days=days,
-            weeks=by_week([w for w in every if w.ran_on >= first_week], max(first_week, begins), today),
+            weeks=weeks,
             months=by_month(every, far, today),
             awaiting=tuple((note, len(fits)) for note, fits in self.held_words(user_id)),
             marks=self.marks(user_id, now=now),
@@ -1874,6 +1878,17 @@ def by_week(workouts: list[RunLog], first: date, last: date) -> tuple[WeekTotal,
                              whole=(lo == monday and hi == sunday),
                              sports=by_sport(held.get(monday, []))))
         monday -= timedelta(days=7)
+    return tuple(out)
+
+
+def with_steps(weeks: tuple[WeekTotal, ...], steps: dict[date, int]) -> tuple[WeekTotal, ...]:
+    """Each week with the watch's steps over the days that have a reading. A day
+    with none is unknown, never zero — the count of days read says how much it covers."""
+    out = []
+    for wk in weeks:
+        read = [steps[d] for d in (wk.first_day + timedelta(days=i) for i in range((wk.last_day - wk.first_day).days + 1))
+                if d in steps]
+        out.append(replace(wk, steps=sum(read) if read else None, steps_days=len(read)))
     return tuple(out)
 
 
