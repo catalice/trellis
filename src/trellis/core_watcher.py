@@ -193,8 +193,8 @@ class _RunRepo(Protocol):
 # collides with one is stored as tracked_<kind> instead of overwriting it.
 _FRAME_COLUMNS = frozenset({
     "body_battery", "cycle_day", "energy", "hrv", "logged", "meds", "meds_names", "mood", "notes",
-    "phase", "ran", "ran_km", "resting_hr", "run_avg_hr", "sleep_hours", "sleep_score", "stress",
-    "tasks_done", "watch",
+    "phase", "ran", "ran_km", "resting_hr", "run_avg_hr", "sleep_hours", "sleep_score", "steps", "stress",
+    "tasks_done", "watch", "watch_calories",
 })
 
 
@@ -288,6 +288,10 @@ def build_daily_frame(user_id: UUID, *, states, events, health_rows, runs,
             row(d)["resting_hr"] = h.resting_heart_rate
         if h.average_stress is not None:
             row(d)["stress"] = h.average_stress
+        if getattr(h, "steps", None) is not None:
+            row(d)["steps"] = h.steps
+        if getattr(h, "calories", None) is not None:
+            row(d)["watch_calories"] = h.calories     # the watch's own estimate of the whole day
 
     for r in runs:
         row(r.ran_on)["ran"] = True

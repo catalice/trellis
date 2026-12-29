@@ -829,6 +829,9 @@ def _fmt_week(week) -> str:
         which = week.first_day.strftime('%a') + ("" if one_day else f"–{week.last_day.strftime('%a')}")
         days += f" (part week: {which} only)"
     done = " · ".join(_fmt_total(t) for t in week.sports) if week.sports else "nothing recorded"
+    if week.steps is not None:
+        span = (week.last_day - week.first_day).days + 1
+        done += f" · steps {week.steps:,} (read on {week.steps_days} of {span} days)"
     return f"  {days}: {done}"
 
 
